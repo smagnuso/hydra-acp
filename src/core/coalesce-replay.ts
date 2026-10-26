@@ -10,6 +10,8 @@ import type { HistoryEntry } from "./history-store.js";
 //    concatenated into the first occurrence; the rest are dropped.
 //    A chunk separated from its run by an event of a different kind
 //    (e.g. a tool_call) ends the run, matching how clients render.
+//    Only text blocks merge: a non-text chunk (image, audio, resource)
+//    is emitted as-is and ends the run, since it has no text to fold.
 //  - tool_call_update: per toolCallId, only the last update is emitted,
 //    carrying the content of the last update that had any. ACP's content
 //    replaces the call's collection, and agents stream a command's output
@@ -90,6 +92,11 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
       kind === "agent_thought_chunk" ||
       kind === "user_message_chunk"
     ) {
+      if (!isTextBlock(upd.content)) {
+        out.push(entry);
+        chunkRun = null;
+        continue;
+      }
       if (chunkRun && chunkRun.kind === kind) {
         appendChunkText(out, chunkRun.outIndex, readChunkText(upd.content));
         // The merged frame now carries this chunk's text, so it must also
@@ -162,6 +169,14 @@ function readUpdate(entry: HistoryEntry): Record<string, unknown> | undefined {
     return undefined;
   }
   return update as Record<string, unknown>;
+}
+
+function isTextBlock(content: unknown): boolean {
+  if (!content || typeof content !== "object") {
+    return false;
+  }
+  const c = content as Record<string, unknown>;
+  return c.type === "text" && typeof c.text === "string";
 }
 
 function readChunkText(content: unknown): string {
