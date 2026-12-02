@@ -1286,6 +1286,10 @@ async function dispatchToTerminalHost(
   }
 }
 
+// Unsent composer text per session, so switching away and back (^p,
+// ctrl+up/down, /session) restores what was being typed.
+const sessionDrafts = new Map<string, { text: string; attachments: Attachment[] }>();
+
 export async function runTuiApp(opts: TuiOptions): Promise<void> {
   installCrashLogging();
   // Tabs this process opens inherit the mode, so an index-shaped workspace
@@ -3905,9 +3909,13 @@ async function runSession(
     history: buildCombinedHistory(globalHistory, displayHistory),
   });
   dispatcherRef = dispatcher;
+  const savedDraft = sessionDrafts.get(resolvedSessionId);
+  sessionDrafts.delete(resolvedSessionId);
   if (opts.initialDraft) {
     dispatcher.setBuffer(opts.initialDraft.text, opts.initialDraft.attachments);
     delete opts.initialDraft;
+  } else if (savedDraft) {
+    dispatcher.setBuffer(savedDraft.text, savedDraft.attachments);
   }
   // Gates recording of peer user-text events into prompt history.
   // Flipped to true after the initial attach-replay drain completes —
@@ -6294,6 +6302,13 @@ async function runSession(
     // Set first so any inbound notification/request that lands between
     // here and stream.close() bails before touching the screen.
     teardownStarted = true;
+    const draftText = dispatcher.expandedText();
+    const draftAttachments = dispatcher.state().attachments;
+    if (draftText.trim().length > 0 || draftAttachments.length > 0) {
+      sessionDrafts.set(resolvedSessionId, { text: draftText, attachments: [...draftAttachments] });
+    } else {
+      sessionDrafts.delete(resolvedSessionId);
+    }
     elicitations.cancelAll();
     stopWatchingFocus?.();
     stopWatchingFocus = null;
