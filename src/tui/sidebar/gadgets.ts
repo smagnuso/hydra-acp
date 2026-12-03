@@ -849,10 +849,10 @@ const UNREAD_MARK = "●";
 // most-recently-used first. Shared with session cycling so the keys walk
 // the rows in the order they are drawn.
 export function sortLiveSessions<
-  T extends { blocked: boolean; busy: boolean; armed: boolean },
+  T extends { blocked: boolean; busy: boolean; armed: boolean; cold?: boolean },
 >(sessions: readonly T[], idOf: (e: T) => string): T[] {
   const rank = (e: T): number =>
-    (e.blocked ? 0 : 3) + (e.busy ? 0 : e.armed ? 1 : 2);
+    (e.cold === true ? 6 : 0) + (e.blocked ? 0 : 3) + (e.busy ? 0 : e.armed ? 1 : 2);
   // The daemon lists by updatedAt, which a switch itself bumps; without a
   // fixed tie-break equal-rank rows reshuffle and the cycle never wraps.
   return [...sessions].sort((a, b) => {
@@ -871,7 +871,7 @@ export function sortLiveSessions<
 // is slotted back in where it would sort; stepping from a guessed index
 // would skip a neighbour, and with one other live session never move.
 export function stepLiveSession(
-  live: readonly { id: string; blocked: boolean; busy: boolean; armed: boolean }[],
+  live: readonly { id: string; blocked: boolean; busy: boolean; armed: boolean; cold?: boolean }[],
   currentId: string,
   direction: "next" | "prev",
 ): string | undefined {
@@ -902,14 +902,19 @@ export const sessionsGadget: Gadget = {
       return undefined;
     }
     const blocked = s.liveSessions.filter((p) => p.blocked).length;
-    return blocked > 0 ? `${blocked} blocked` : `${s.liveSessions.length} live`;
+    const live = s.liveSessions.filter((p) => p.cold !== true).length;
+    const cold = s.liveSessions.length - live;
+    if (blocked > 0) {
+      return `${blocked} blocked`;
+    }
+    return cold > 0 ? `${live} live, ${cold} unread` : `${live} live`;
   },
   versionKey: (s, ctx) =>
     `${ctx.width}|` +
     s.liveSessions
       .map(
         (p) =>
-          `${p.blocked ? "w" : ""}${p.busy ? "b" : ""}${p.armed ? "r" : ""}${p.current ? "c" : ""}${p.unread ? "u" : ""}` +
+          `${p.blocked ? "w" : ""}${p.busy ? "b" : ""}${p.armed ? "r" : ""}${p.current ? "c" : ""}${p.unread ? "u" : ""}${p.cold ? "k" : ""}` +
           `:${p.sessionId}:${p.label}`,
       )
       .join("\u0000"),
@@ -963,7 +968,9 @@ export const sessionsGadget: Gadget = {
             : "status-active"
           : entry.current
             ? "sidebar-value-current"
-            : "sidebar-value",
+            : entry.cold
+              ? "status-idle"
+              : "sidebar-value",
         body: `${" ".repeat(gap)}${marker}`,
         // Shares status-active with the banner and the activity gadget, so
         // the three surfaces cannot drift apart. Blocked has its own token

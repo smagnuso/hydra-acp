@@ -409,6 +409,9 @@ export interface SessionListFilter {
   // throw away all but the handful actually running. Anything POLLING
   // for live state must pass it, or poll listSince() with a cursor.
   status?: "warm" | "cold";
+  // Only rows whose read state matches. Combines with status, so
+  // status=cold + unread=true is "went cold before anyone read it".
+  unread?: boolean;
 }
 
 // A listing and the store cursor it was read at. See SessionStore.cursor()
@@ -6586,7 +6589,7 @@ export class SessionManager {
   async listing(filter: SessionListFilter = {}): Promise<SessionListing> {
     const key =
       `${filter.cwd ?? ""}|${filter.includeNonInteractive ? "1" : "0"}` +
-      `|${filter.status ?? ""}`;
+      `|${filter.status ?? ""}|${filter.unread ?? ""}`;
     const now = Date.now();
     const cached = this.listCache.get(key);
     if (cached && cached.expiresAt > now) {
@@ -6654,7 +6657,16 @@ export class SessionManager {
     const changed = await this.store.listChangedSince(sinceMs);
     entries.push(...(await this.coldRows(changed.records, liveIds, filter)));
     entries.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
-    return { entries, removed: changed.removed, cursor: changed.cursor };
+    // A changed record the filter now rejects (read, revived, ...) has left
+    // the set; without naming it, a client resuming from a cursor keeps it.
+    const kept = new Set(entries.map((e) => e.sessionId));
+    const removed = [...changed.removed];
+    for (const r of changed.records) {
+      if (!kept.has(r.sessionId)) {
+        removed.push(r.sessionId);
+      }
+    }
+    return { entries, removed, cursor: changed.cursor };
   }
 
   // Seed the store's change index and fold in deletions recorded before
@@ -6769,6 +6781,9 @@ export class SessionManager {
         ...readStateFields(session),
       });
     }
+    if (filter.unread !== undefined) {
+      return { entries: entries.filter((e) => e.unread === filter.unread), liveIds };
+    }
     return { entries, liveIds };
   }
 
@@ -6779,7 +6794,10 @@ export class SessionManager {
   ): Promise<SessionListEntry[]> {
     const entries: SessionListEntry[] = [];
     const coldRecords = records.filter(
-      (r) => !liveIds.has(r.sessionId) && matchesCwdFilter(filter.cwd, r),
+      (r) =>
+        !liveIds.has(r.sessionId) &&
+        matchesCwdFilter(filter.cwd, r) &&
+        (filter.unread === undefined || readStateFields(r).unread === filter.unread),
     );
     const coldStats = await Promise.all(
       coldRecords.map((r) => historyStatus(r.sessionId)),

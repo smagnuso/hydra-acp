@@ -44,3 +44,11 @@ describe("SessionStreamDiff", () => {
     expect(d.next([row("a")], ["zzz"], 2)).toBeNull();
   });
 });
+
+describe("SessionStreamDiff resume", () => {
+  it("forwards every removal in the first frame, for a client resuming with since", () => {
+    const d = new SessionStreamDiff(false);
+    expect(d.next([], ["held-from-before"], 1)?.removed).toEqual(["held-from-before"]);
+    expect(d.next([], ["held-from-before"], 2)).toBeNull();
+  });
+});

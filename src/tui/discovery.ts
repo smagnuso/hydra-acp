@@ -168,6 +168,9 @@ export interface ListOptions {
   // install with a long history — so anything POLLING for live state must
   // set it. Callers that display cold sessions (the picker) must not.
   status?: "warm" | "cold";
+  // Only rows whose read state matches. A daemon that predates the filter
+  // ignores it, so callers that depend on it filter the rows again.
+  unread?: boolean;
   // Optional caller-cancellation signal. The picker passes one driven by
   // its layer lifetime so a stuck refresh aborts when the picker tears
   // down or when the user fires a fresh refresh.
@@ -210,6 +213,9 @@ export async function listSessionsPage(
   }
   if (opts.status) {
     url.searchParams.set("status", opts.status);
+  }
+  if (opts.unread !== undefined) {
+    url.searchParams.set("unread", String(opts.unread));
   }
   if (opts.since !== undefined) {
     url.searchParams.set("since", String(opts.since));
@@ -387,6 +393,10 @@ export interface SessionStreamOptions {
   sessionId?: string;
   includeNonInteractive?: boolean;
   status?: "warm" | "cold";
+  unread?: boolean;
+  // Resume from a cursor an earlier stream or list returned, so the first
+  // frame is a delta rather than everything the filter matches.
+  since?: number;
   signal: AbortSignal;
   // Called for every frame, in order. The first frame after a (re)connect is
   // the daemon's catch-up from the cursor, so there is nothing to refetch.
@@ -425,7 +435,7 @@ export async function streamSessionPages(
 ): Promise<"unsupported" | "aborted"> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const sleep = opts.sleep ?? sleepUnlessAborted;
-  let cursor: number | undefined;
+  let cursor: number | undefined = opts.since;
   let failures = 0;
   while (!opts.signal.aborted) {
     try {
@@ -440,6 +450,9 @@ export async function streamSessionPages(
         }
         if (opts.status) {
           url.searchParams.set("status", opts.status);
+        }
+        if (opts.unread !== undefined) {
+          url.searchParams.set("unread", String(opts.unread));
         }
         if (cursor !== undefined) {
           url.searchParams.set("since", String(cursor));

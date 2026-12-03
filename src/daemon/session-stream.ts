@@ -18,12 +18,15 @@ function signature(entry: SessionRow): string {
 // only rows that changed and ids that left.
 export class SessionStreamDiff {
   private known = new Map<string, string>();
+  private primed = false;
 
   constructor(private readonly warmOnly: boolean) {}
 
-  // `deleted` is the store's own deletion list; it is only trusted for an
-  // unfiltered stream. A warm-only stream infers departures instead, since
-  // a session going cold deletes nothing.
+  // `deleted` names ids that left: deleted, or changed so the filter no
+  // longer matches. A warm-only stream infers departures instead, since a
+  // session going cold writes nothing. Later frames forward only ids this
+  // client was sent; the first forwards all, because a client resuming
+  // with `since` holds rows from an earlier connection.
   next(
     entries: SessionRow[],
     deleted: string[],
@@ -49,11 +52,12 @@ export class SessionStreamDiff {
       }
     } else {
       for (const id of deleted) {
-        if (this.known.delete(id)) {
+        if (this.known.delete(id) || !this.primed) {
           removed.push(id);
         }
       }
     }
+    this.primed = true;
     if (sessions.length === 0 && removed.length === 0) {
       return null;
     }

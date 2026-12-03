@@ -92,6 +92,7 @@ import {
   forkSession,
   killSession,
   listSessions,
+  listSessionsPage,
   listAgents,
   listRemoteNames,
   fetchRemoteInfo,
@@ -907,6 +908,11 @@ interface ViewPrefs {
   // session switch so the new sidebar opens with the list already in it
   // instead of an empty block that fills in after its first fetch.
   liveSessionRows: DiscoveredSession[];
+  // Cold sessions nobody has read, listed after the warm rows, and the
+  // cursor they were read at: a switch resumes from it instead of making
+  // the daemon read every cold record again.
+  coldUnreadRows: DiscoveredSession[];
+  coldUnreadCursor?: number;
   // In-process memory of the last agent the user picked in the new-session
   // agent prompt (including the picker composer's click-to-switch label).
   // Used to highlight that row first on the next prompt so they don't have
@@ -1402,6 +1408,7 @@ export async function runTuiApp(opts: TuiOptions): Promise<void> {
     sidebarVisible: config.tui.sidebar.enabled,
     sidebarCollapsed: [],
     liveSessionRows: [],
+    coldUnreadRows: [],
   };
   // Picker filter toggles (cwd-only, host) are mutated in place by the
   // picker so re-opening via ^p restores the same filtered view the
@@ -6850,15 +6857,14 @@ async function runSession(
   const cycleLiveSession = async (direction: "next" | "prev" = "next"): Promise<boolean> => {
     if (!finishSession)
       return false;
-    // status=warm: this only ever looks at live sessions, so there's no
-    // reason to make the daemon walk the store for the cold ones.
-    const live = await listSessions(target, { status: "warm" });
+    const live = await sessionsWantingAttention();
     const nextId = stepLiveSession(
       live.map((s) => ({
         id: s.sessionId,
         busy: s.busy === true,
         armed: (s.armedTasks ?? 0) > 0,
         blocked: s.awaitingInput === true,
+        cold: s.status === "cold",
       })),
       resolvedSessionId,
       direction,
@@ -6873,9 +6879,8 @@ async function runSession(
     // (each retaining the whole closure through the persistent process
     // reference). See teardown() below.
     teardown();
-    // Live sessions are by definition agent-bound, so dropping any
-    // pending readonly state matches what the user expects when
-    // bouncing between active work.
+    // A plain attach, cold unread sessions included: it revives them ready
+    // to work, and Alt+K parks one again.
     const nextOpts: TuiOptions = {
       ...opts,
       sessionId: next.sessionId,
@@ -9602,12 +9607,44 @@ async function runSession(
     viewPrefs.liveSessionRows = rows;
   };
 
+  let coldUnreadRows: DiscoveredSession[] = viewPrefs.coldUnreadRows;
+
+  const setColdUnread = (rows: DiscoveredSession[], cursor: number): void => {
+    // An older daemon ignores `unread`, so filter again here.
+    coldUnreadRows = rows.filter((s) => s.status === "cold" && s.unread === true);
+    viewPrefs.coldUnreadRows = coldUnreadRows;
+    viewPrefs.coldUnreadCursor = cursor;
+  };
+
+  // Warm sessions, then cold ones still unread. A session in both (revived
+  // since the cold set was read) counts as warm.
+  const attentionRows = (): DiscoveredSession[] => {
+    const warm = new Set(liveRows.map((s) => s.sessionId));
+    return [...liveRows, ...coldUnreadRows.filter((s) => !warm.has(s.sessionId))];
+  };
+
+  // Brings the cold unread set up to date from its cursor; reads every cold
+  // record only the first time.
+  const refreshColdUnread = async (): Promise<void> => {
+    const since = viewPrefs.coldUnreadCursor;
+    const page = await listSessionsPage(target, {
+      status: "cold",
+      unread: true,
+      ...(since !== undefined ? { since } : {}),
+    });
+    setColdUnread(
+      since === undefined ? page.sessions : mergeSessionStreamFrame(coldUnreadRows, page),
+      page.cursor,
+    );
+  };
+
   const publishLiveSessions = (): void => {
     const entries: SidebarLiveSession[] = [];
-    for (const s of liveRows) {
+    for (const s of attentionRows()) {
       entries.push({
         sessionId: s.sessionId,
         current: s.sessionId === resolvedSessionId,
+        cold: s.status === "cold",
         // Titles are what the picker shows and what the user named the
         // work; the short id is only a fallback for the untitled.
         label:
@@ -9632,6 +9669,7 @@ async function runSession(
   // connection is down, the poll runs at its fast cadence as before.
   let liveStreamAbort: AbortController | null = null;
   let liveStreamHealthy = false;
+  let coldUnreadStreamHealthy = false;
 
   const startLiveSessionsStream = (): void => {
     if (liveStreamAbort !== null) {
@@ -9655,12 +9693,46 @@ async function runSession(
         liveStreamHealthy = false;
       }
     });
+    const since = viewPrefs.coldUnreadCursor;
+    void streamSessionPages(target, {
+      status: "cold",
+      unread: true,
+      ...(since !== undefined ? { since } : {}),
+      signal: abort.signal,
+      onFrame: (frame) => {
+        coldUnreadStreamHealthy = true;
+        const base = viewPrefs.coldUnreadCursor === undefined ? [] : coldUnreadRows;
+        setColdUnread(mergeSessionStreamFrame(base, frame), frame.cursor);
+        publishLiveSessions();
+      },
+      onDisconnect: () => {
+        coldUnreadStreamHealthy = false;
+      },
+    }).then((outcome) => {
+      if (outcome === "unsupported") {
+        coldUnreadStreamHealthy = false;
+      }
+    });
   };
 
   const stopLiveSessionsStream = (): void => {
     liveStreamAbort?.abort();
     liveStreamAbort = null;
     liveStreamHealthy = false;
+    coldUnreadStreamHealthy = false;
+  };
+
+  // What the next/prev cycle steps through. With both streams up the rows
+  // are already here, so a hop costs no request.
+  const sessionsWantingAttention = async (): Promise<DiscoveredSession[]> => {
+    if (!(liveStreamHealthy && coldUnreadStreamHealthy)) {
+      const [warm] = await Promise.all([
+        listSessions(target, { status: "warm" }),
+        refreshColdUnread().catch(() => undefined),
+      ]);
+      setLiveRows(warm);
+    }
+    return attentionRows();
   };
 
   const pollLiveSessionsOnce = (): void => {
@@ -9670,7 +9742,10 @@ async function runSession(
     liveSessionsPollInFlight = true;
     void (async (): Promise<void> => {
       try {
-        setLiveRows(await listSessions(target, { status: "warm" }));
+        await Promise.all([
+          listSessions(target, { status: "warm" }).then(setLiveRows),
+          coldUnreadStreamHealthy ? undefined : refreshColdUnread(),
+        ]);
         publishLiveSessions();
       } catch {
         // Daemon unreachable or slow: keep the last known list rather than

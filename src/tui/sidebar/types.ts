@@ -323,6 +323,9 @@ export interface SidebarLiveSession {
   blocked: boolean;
   // Finished a turn nobody has looked at yet. Only shown while quiet.
   unread?: boolean;
+  // Went cold with that turn still unread. Listed after the live rows
+  // until someone reads it.
+  cold?: boolean;
 }
 
 export interface Gadget {

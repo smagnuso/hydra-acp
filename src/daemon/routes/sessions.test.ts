@@ -314,6 +314,30 @@ describe("session routes: termination broadcasts session_closed", () => {
       expect((await row(id))?.unread).toBe(false);
     });
 
+    it("filters by unread, and names a cold session in removed once it is read", async () => {
+      const unread = await harness.manager.create({ cwd: "/w", agentId: "claude-code" });
+      endTurn(unread);
+      const quiet = await harness.manager.create({ cwd: "/w", agentId: "claude-code" });
+      await settleTracked();
+      await unread.close({ deleteRecord: false });
+      await quiet.close({ deleteRecord: false });
+
+      const url = `${harness.baseUrl}/v1/sessions?includeNonInteractive=true&status=cold&unread=true`;
+      const first = (await (await fetch(url)).json()) as {
+        sessions: Array<{ sessionId: string }>;
+        cursor: number;
+      };
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([unread.sessionId]);
+
+      expect((await patchRead(unread.sessionId, true)).status).toBe(204);
+      const delta = (await (await fetch(`${url}&since=${first.cursor}`)).json()) as {
+        sessions: unknown[];
+        removed: string[];
+      };
+      expect(delta.sessions).toEqual([]);
+      expect(delta.removed).toEqual([unread.sessionId]);
+    });
+
     it("rejects a read that is not a boolean, and an unknown session", async () => {
       const session = await harness.manager.create({ cwd: "/w", agentId: "claude-code" });
       expect((await patchRead(session.sessionId, "yes")).status).toBe(400);

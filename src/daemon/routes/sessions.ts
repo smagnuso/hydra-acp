@@ -81,6 +81,27 @@ function resolveHydraHost(defaults: SessionRouteDefaults): string | undefined {
   return undefined;
 }
 
+// Like `status`, an unrecognised value is ignored rather than rejected.
+function parseUnreadFilter(raw: string | undefined): boolean | undefined {
+  if (raw === "true" || raw === "1") {
+    return true;
+  }
+  if (raw === "false" || raw === "0") {
+    return false;
+  }
+  return undefined;
+}
+
+function matchUnread<T extends { unread?: boolean }>(
+  rows: T[],
+  unread: boolean | undefined,
+): T[] {
+  if (unread === undefined) {
+    return rows;
+  }
+  return rows.filter((r) => (r.unread === true) === unread);
+}
+
 export function registerSessionRoutes(
   app: FastifyInstance,
   manager: SessionManager,
@@ -109,6 +130,7 @@ export function registerSessionRoutes(
           cwd?: string;
           includeNonInteractive?: string;
           status?: string;
+          unread?: string;
           since?: string;
         }
       | undefined;
@@ -141,10 +163,12 @@ export function registerSessionRoutes(
       query?.status === "warm" || query?.status === "cold"
         ? query.status
         : undefined;
+    const unread = parseUnreadFilter(query?.unread);
     const filter: SessionListFilter = {
       cwd: query?.cwd,
       includeNonInteractive,
       ...(status ? { status: status as "warm" | "cold" } : {}),
+      ...(unread !== undefined ? { unread } : {}),
     };
     // Peer merge applies to any plain (non-cwd-scoped) call, whether
     // incremental or not — `cwd` is a local-filesystem filter that
@@ -155,7 +179,10 @@ export function registerSessionRoutes(
     // in practice, not a deliberate scope cut).
     const foreign =
       foreignSessions && !filter.cwd
-        ? foreignSessions.list({ includeNonInteractive, ...(status ? { status } : {}) })
+        ? matchUnread(
+          foreignSessions.list({ includeNonInteractive, ...(status ? { status } : {}) }),
+          unread,
+        )
         : [];
     if (since !== undefined) {
       const delta = await manager.listSince(filter, since);
@@ -263,6 +290,7 @@ export function registerSessionRoutes(
           cwd?: string;
           includeNonInteractive?: string;
           status?: string;
+          unread?: string;
           since?: string;
         }
       | undefined;
@@ -282,10 +310,12 @@ export function registerSessionRoutes(
       query?.status === "warm" || query?.status === "cold"
         ? query.status
         : undefined;
+    const unread = parseUnreadFilter(query?.unread);
     const filter: SessionListFilter = {
       cwd: query?.cwd,
       includeNonInteractive,
       ...(status ? { status } : {}),
+      ...(unread !== undefined ? { unread } : {}),
     };
     const diff = new SessionStreamDiff(status === "warm");
     let cursor = since;
@@ -296,10 +326,13 @@ export function registerSessionRoutes(
     await serveSse(request, reply, "hydra sessions stream", async () => {
       const foreign =
         foreignSessions && !filter.cwd
-          ? foreignSessions.list({
+          ? matchUnread(
+            foreignSessions.list({
               includeNonInteractive,
               ...(status ? { status } : {}),
-            })
+            }),
+            unread,
+          )
           : [];
       let entries: SessionRow[];
       let deleted: string[] = [];
