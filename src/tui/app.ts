@@ -2203,8 +2203,10 @@ async function runSession(
   // Wall clock of the moment the session last went quiet, i.e. the last
   // transition to zero pending turns. Feeds the sidebar's idle counter;
   // null until the first turn completes (a freshly attached session shows
-  // "ready", not "idle 0s").
-  let lastTurnEndedAt: number | null = null;
+  // "ready", not "idle 0s"). Seeded from the row a switch already holds, so
+  // the first paint has the idle clock instead of "ready" until a request
+  // made after the replay comes back.
+  let lastTurnEndedAt: number | null = ctx.resolved?.lastTurnEndedAt ?? null;
   // False until the attach handshake has finished replaying history. The
   // turn transitions that replay drives are HISTORICAL — the turn they
   // report ended whenever it ended, not now — so they must not stamp
@@ -4972,6 +4974,7 @@ async function runSession(
   screen.setSidebarWidth(config.tui.sidebar.width ?? null);
   screen.setSidebarBorder(config.tui.sidebar.border);
   screen.setSidebarSnapshot({
+    lastTurnEndedAt,
     usage: { ...usage },
     model: initialModel ?? null,
     mode: initialMode ?? null,

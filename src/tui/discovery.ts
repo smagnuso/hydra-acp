@@ -135,6 +135,8 @@ export interface DiscoveredSession {
   interactive?: boolean;
   // ISO time the session was created. Kept across a park and revival.
   createdAt?: string;
+  // Epoch ms the last turn ended, live or cold. Absent before any turn.
+  lastTurnEndedAt?: number;
   // User-set sort weight. >0 floats the session to the top of the
   // picker; absent / 0 means normal priority. Toggled from the picker
   // with `*`.
@@ -279,6 +281,7 @@ export function parseSessionPage(raw: unknown): SessionListPage {
         originatingClient: s.originatingClient,
         interactive: s.interactive,
         createdAt: s.createdAt,
+        lastTurnEndedAt: s.lastTurnEndedAt,
         priority: s.priority,
         tags: s.tags,
         compactionState: s.compactionState,
