@@ -87,6 +87,17 @@ fs.writeFileSync(
 process.env.GIT_CONFIG_GLOBAL = gitConfigFile;
 process.env.GIT_CONFIG_SYSTEM = gitConfigFile;
 
+// The developer's display sessions are the same kind of leak. TUI tests
+// that finish a mouse selection reach the real writeClipboard, which
+// spawns wl-copy / xclip against whatever DISPLAY / WAYLAND_DISPLAY the
+// runner inherited, so every full run overwrote the developer's
+// clipboard and filled their clipboard manager with fixture text. Tests
+// that exercise the Linux backends inject their own env and spawn, so
+// none of them needs the real sessions.
+delete process.env.DISPLAY;
+delete process.env.WAYLAND_DISPLAY;
+delete process.env.WAYLAND_SOCKET;
+
 // Mint a fresh empty HYDRA_ACP_HOME before every test. Doing this
 // globally (instead of in each test's own beforeEach) means tests can't
 // accidentally inherit one another's leftover state — every test boots
