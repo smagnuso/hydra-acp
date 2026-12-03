@@ -1006,3 +1006,116 @@ describe("Linux clipboard backend fallback", () => {
     expect(calls.at(-1)?.args).toEqual(["--primary", "-n"]);
   });
 });
+
+describe("Linux clipboard with Wayland data-control", () => {
+  const env = { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" };
+  const dataControl = async () => true;
+  const noDataControl = async () => false;
+
+  it("writes with wl-copy before xclip when the compositor offers data-control", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-copy"], code: 0 },
+      { cmd: "wl-copy", args: [], code: 0 },
+      { cmd: "wl-copy", args: ["--primary"], code: 0 },
+    ]);
+    const result = await writeClipboard("text", {
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, method: "wl-copy" });
+    expect(calls.map((call) => [call.cmd, call.args])).toEqual([
+      ["which", ["wl-copy"]],
+      ["wl-copy", ["--type", "text/plain;charset=utf-8"]],
+      ["wl-copy", ["--primary", "--type", "text/plain;charset=utf-8"]],
+    ]);
+  });
+
+  it("keeps xclip first without data-control", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+    ]);
+    const result = await writeClipboard("text", {
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: noDataControl,
+    });
+    expect(result).toEqual({ ok: true, method: "xclip" });
+    expect(calls[0]).toMatchObject({ cmd: "which", args: ["xclip"] });
+  });
+
+  it("falls back to xclip when data-control is offered but wl-copy is missing", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-copy"], code: 1 },
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+    ]);
+    const result = await writeClipboard("text", {
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, method: "xclip" });
+    expect(calls.map((call) => call.cmd)).toEqual(["which", "which", "xclip", "xclip"]);
+  });
+
+  it("reads the clipboard with wl-paste before xclip when the compositor offers data-control", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-paste"], code: 0 },
+      { cmd: "wl-paste", args: ["--list-types"], code: 0, stdout: Buffer.from("text/plain\n") },
+      { cmd: "wl-paste", args: ["-n"], code: 0, stdout: Buffer.from("text") },
+    ]);
+    const result = await readClipboard({
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, kind: "text", text: "text" });
+    expect(calls.map((call) => [call.cmd, call.args])).toEqual([
+      ["which", ["wl-paste"]],
+      ["wl-paste", ["--list-types"]],
+      ["wl-paste", ["-n"]],
+    ]);
+  });
+
+  it("reads PRIMARY with wl-paste before xclip when the compositor offers data-control", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-paste"], code: 0 },
+      { cmd: "wl-paste", args: ["--primary", "-n"], code: 0, stdout: Buffer.from("sel") },
+    ]);
+    const result = await readPrimarySelection({
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, kind: "text", text: "sel" });
+    expect(calls.map((call) => call.cmd)).toEqual(["which", "wl-paste"]);
+  });
+
+  it("does not probe the compositor outside a Wayland session", async () => {
+    let probed = false;
+    const { spawn } = makeSpawnFake([
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+    ]);
+    await writeClipboard("text", {
+      platform: "linux",
+      env: { DISPLAY: ":0" },
+      spawn,
+      waylandDataControl: async () => {
+        probed = true;
+        return true;
+      },
+    });
+    expect(probed).toBe(false);
+  });
+});

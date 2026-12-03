@@ -10,7 +10,12 @@
 //   - macOS: shell out to `osascript` with «class PNGf» (writes to
 //     temp PNG); if that fails, run `pbpaste` for text. The coercion
 //     converts JPEG/TIFF/PDF clipboard images to PNG transparently.
-//   - Linux: prefer `xclip` (X11/XWayland), then `wl-paste` (Wayland). First ask
+//   - Linux: `wl-paste` / `wl-copy` when the Wayland compositor offers
+//     data-control (wayland-data-control.ts), else `xclip` (X11/XWayland),
+//     else wl-clipboard anyway. Without data-control wl-clipboard maps a
+//     surface to get focus, which flickers focus away from the terminal;
+//     with it, xclip is the worse choice, because compositors may ignore
+//     selections owned by an unfocused X client. First ask
 //     the tool which mimes the clipboard advertises, pick a supported
 //     image type (png > jpeg > gif > webp), and only then fetch. This
 //     matters because xclip, asked for `-t image/png` on a text-only
@@ -30,6 +35,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { hasWaylandDataControl } from "./wayland-data-control.js";
 import {
   MAX_ATTACHMENT_BYTES,
   formatSize,
@@ -71,6 +77,9 @@ export interface ClipboardEnv {
   // write was accepted (i.e., the sink is a usable TTY). Defaults to
   // probing process.stderr / process.stdout for a TTY at call time.
   ttyWrite?: (data: string) => boolean;
+  // Whether the Wayland compositor offers data-control. Defaults to
+  // asking the compositor (hasWaylandDataControl).
+  waylandDataControl?: (env: NodeJS.ProcessEnv) => Promise<boolean>;
 }
 
 const defaultEnv: ClipboardEnv = {
@@ -116,7 +125,10 @@ export async function readPrimarySelection(
     cmd = "pbpaste";
     args = [];
   } else if (env.platform === "linux") {
-    if (env.env.DISPLAY && (await which(env, "xclip"))) {
+    if (await waylandFirst(env, "wl-paste")) {
+      cmd = "wl-paste";
+      args = ["--primary", "-n"];
+    } else if (env.env.DISPLAY && (await which(env, "xclip"))) {
       cmd = "xclip";
       args = ["-selection", "primary", "-o"];
     } else if (env.env.WAYLAND_DISPLAY && (await which(env, "wl-paste"))) {
@@ -219,7 +231,19 @@ async function writeNative(
   if (env.platform === "linux") {
     const wantClip = target === "clipboard" || target === "both";
     const wantPrim = target === "primary" || target === "both";
-    // wl-copy's fallback surface steals focus on compositors without data-control.
+    const wlCopy = () =>
+      writeLinuxSelections(
+        env,
+        buf,
+        "wl-copy",
+        ["--type", "text/plain;charset=utf-8"],
+        ["--primary", "--type", "text/plain;charset=utf-8"],
+        wantClip,
+        wantPrim,
+      );
+    if (await waylandFirst(env, "wl-copy")) {
+      return wlCopy();
+    }
     if (env.env.DISPLAY && (await which(env, "xclip"))) {
       return writeLinuxSelections(
         env,
@@ -232,15 +256,7 @@ async function writeNative(
       );
     }
     if (env.env.WAYLAND_DISPLAY && (await which(env, "wl-copy"))) {
-      return writeLinuxSelections(
-        env,
-        buf,
-        "wl-copy",
-        ["--type", "text/plain;charset=utf-8"],
-        ["--primary", "--type", "text/plain;charset=utf-8"],
-        wantClip,
-        wantPrim,
-      );
+      return wlCopy();
     }
     return {
       ok: false,
@@ -609,7 +625,20 @@ interface LinuxTool {
   textArgs: string[];
 }
 
+const WL_PASTE_TOOL: LinuxTool = {
+  cmd: "wl-paste",
+  listTargetsArgs: ["--list-types"],
+  imageArgs: (mime) => ["-t", mime],
+  // -n: drop trailing newline wl-paste adds by default. We further
+  // normalize line endings below, but this avoids a spurious
+  // empty trailing row from a single-line clipboard text.
+  textArgs: ["-n"],
+};
+
 async function detectLinuxTool(env: ClipboardEnv): Promise<LinuxTool | null> {
+  if (await waylandFirst(env, "wl-paste")) {
+    return WL_PASTE_TOOL;
+  }
   if (env.env.DISPLAY && (await which(env, "xclip"))) {
     return {
       cmd: "xclip",
@@ -619,17 +648,26 @@ async function detectLinuxTool(env: ClipboardEnv): Promise<LinuxTool | null> {
     };
   }
   if (env.env.WAYLAND_DISPLAY && (await which(env, "wl-paste"))) {
-    return {
-      cmd: "wl-paste",
-      listTargetsArgs: ["--list-types"],
-      imageArgs: (mime) => ["-t", mime],
-      // -n: drop trailing newline wl-paste adds by default. We further
-      // normalize line endings below, but this avoids a spurious
-      // empty trailing row from a single-line clipboard text.
-      textArgs: ["-n"],
-    };
+    return WL_PASTE_TOOL;
   }
   return null;
+}
+
+// True when wl-clipboard should be tried before xclip: a Wayland session
+// whose compositor offers data-control, and the tool is installed. The
+// probe runs before `which`, so a "no" costs no extra spawn.
+async function waylandFirst(
+  env: ClipboardEnv,
+  tool: "wl-copy" | "wl-paste",
+): Promise<boolean> {
+  if (!env.env.WAYLAND_DISPLAY) {
+    return false;
+  }
+  const probe = env.waylandDataControl ?? hasWaylandDataControl;
+  if (!(await probe(env.env))) {
+    return false;
+  }
+  return which(env, tool);
 }
 
 // Preference order matters: PNG is lossless and the format every agent
