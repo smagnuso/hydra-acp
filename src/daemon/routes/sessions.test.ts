@@ -335,7 +335,13 @@ describe("session routes: termination broadcasts session_closed", () => {
         removed: string[];
       };
       expect(delta.sessions).toEqual([]);
-      expect(delta.removed).toEqual([unread.sessionId]);
+      // The cursor is the newest mtime and a row stamped at it is re-sent,
+      // so `quiet` (closed last) can come back too; the filter rejects it,
+      // which names it in removed as well.
+      expect(delta.removed).toContain(unread.sessionId);
+      expect(
+        delta.removed.filter((id) => id !== unread.sessionId && id !== quiet.sessionId),
+      ).toEqual([]);
     });
 
     it("rejects a read that is not a boolean, and an unknown session", async () => {
