@@ -3999,6 +3999,13 @@ async function runSession(
     syncHintsExhausted();
     screenRef?.clearHintReveal();
   };
+  // A turn the replay counted that the daemon says is not running: one cut
+  // off by a crash or restart, whose turn_complete was never recorded.
+  // Dropped here, before the first paint, or every attach flashes busy
+  // until the post-drain reconcile below catches it.
+  if (initialTurnStartedAt === undefined && pendingTurns > 0) {
+    adjustPendingTurns(-pendingTurns);
+  }
   // Replay catch-up: history replay may have already incremented
   // pendingTurns before the dispatcher existed (notification handler
   // skips the dispatcher call when dispatcherRef is null). If we're
