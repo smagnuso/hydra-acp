@@ -158,6 +158,12 @@ import {
   type FormClickTarget,
   type PermissionClickTarget,
 } from "./screen.js";
+import {
+  OLDER_HISTORY_PAGE_TURNS,
+  fetchHistoryPage,
+  oldestEntrySeq,
+  renderableUpdates,
+} from "./older-history.js";
 import { formatApproxTokens } from "../core/compaction-heuristic.js";
 import { formatTokens } from "./bar/fields.js";
 import { collectScriptCommands, createScriptRunner } from "./bar/scripts.js";
@@ -1069,7 +1075,7 @@ const HELP_ENTRIES_TAIL: ReadonlyArray<readonly [string, string] | null> = [
   ["^O", "session options (tools · plan · thoughts · diffs · mouse · enter · sidebar)"],
   null,
   ["^R", "history reverse search (^S walks forward once engaged)"],
-  ["PgUp / PgDn", "scroll scrollback"],
+  ["PgUp / PgDn", "scroll scrollback; at the top, load older history"],
   ["Alt+PgUp / Alt+PgDn", "jump to previous / next prompt"],
   ["Mouse wheel", "scroll scrollback (when mouse capture is on)"],
   ["Middle-click", "paste PRIMARY selection (terminal-style)"],
@@ -2065,9 +2071,10 @@ async function runSession(
     event: RenderEvent;
     rawUpdate?: unknown;
     recordedAt?: number;
+    seq?: number;
   }> = [];
   let applyRenderEvent:
-    | ((event: RenderEvent, rawUpdate?: unknown, recordedAt?: number) => void)
+    | ((event: RenderEvent, rawUpdate?: unknown, recordedAt?: number, seq?: number) => void)
     | null = null;
   // Flips true the moment teardown starts. Notification/request handlers
   // check this and bail before touching the screen — otherwise updates
@@ -2085,6 +2092,7 @@ async function runSession(
     event: RenderEvent | null,
     rawUpdate?: unknown,
     recordedAt?: number,
+    seq?: number,
   ): void => {
     if (!event) {
       return;
@@ -2099,9 +2107,9 @@ async function runSession(
       flushPendingSteers();
     }
     if (applyRenderEvent) {
-      applyRenderEvent(event, rawUpdate, recordedAt);
+      applyRenderEvent(event, rawUpdate, recordedAt, seq);
     } else {
-      bufferedEvents.push({ event, rawUpdate, recordedAt });
+      bufferedEvents.push({ event, rawUpdate, recordedAt, seq });
     }
   };
 
@@ -2324,6 +2332,9 @@ async function runSession(
     origin?: TurnOrigin | null,
     originLabel?: string | null,
   ): void => {
+    if (renderingOlder) {
+      return;
+    }
     const before = pendingTurns;
     pendingTurns = Math.max(0, pendingTurns + delta);
     // Every other signal needed to debug a stuck banner is already in this
@@ -2440,6 +2451,12 @@ async function runSession(
   // of the message for good. Stays undefined against a daemon that
   // doesn't stamp seq, leaving the messageId path in charge.
   let lastSeenSeq: number | undefined = undefined;
+  // Lowest seq rendered so far: where paging in older history resumes when
+  // no turn on screen carries its own (see loadOlderHistory).
+  let oldestSeenSeq: number | undefined = undefined;
+  // True while older history renders into the staging buffer. Those turns
+  // finished long ago, so they must not move the live turn accounting.
+  let renderingOlder = false;
   // When non-null, session/update notifications get parked here instead of
   // running. Set by onReconnect before issuing session/attach with
   // after_message so the daemon's replay (delivered via notify() during
@@ -2496,6 +2513,9 @@ async function runSession(
       const seq = extractFrameSeq(params);
       if (seq !== undefined) {
         lastSeenSeq = seq;
+        if (oldestSeenSeq === undefined || seq < oldestSeenSeq) {
+          oldestSeenSeq = seq;
+        }
       }
     }
     if (rawTag === "prompt_received") {
@@ -2550,7 +2570,7 @@ async function runSession(
       // Future: tick a counter for the picker badge.
       return;
     }
-    appendRender(event, update, recordedAt);
+    appendRender(event, update, recordedAt, extractFrameSeq(params));
     maybeDismissPermissionByToolUpdate(update);
   };
   conn.onNotification("session/update", (params) => {
@@ -10134,6 +10154,7 @@ async function runSession(
     event: RenderEvent,
     rawUpdate?: unknown,
     recordedAt?: number,
+    seq?: number,
   ): void => {
     if (event.kind === "available-commands") {
       agentCommands = event.commands;
@@ -10281,6 +10302,12 @@ async function runSession(
         // see the FormattedLine.recordedAt doc comment.
         if (recordedAt !== undefined) {
           formatted[0]!.recordedAt = recordedAt;
+        }
+        if (
+          seq !== undefined &&
+          (rawUpdate as { sessionUpdate?: unknown } | undefined)?.sessionUpdate === "prompt_received"
+        ) {
+          formatted[0]!.seq = seq;
         }
         screen.appendLines(formatted);
       }
@@ -10640,6 +10667,172 @@ async function runSession(
     }
   };
 
+  // What handleSessionUpdate consumes without rendering, dropped from
+  // older history for the same reason.
+  const OLDER_HISTORY_SKIP_KINDS = new Set([
+    ...STATE_UPDATE_KINDS,
+    "permission_resolved",
+    "elicitation_resolved",
+  ]);
+  let olderHistoryBusy = false;
+  let olderHistoryExhausted = false;
+  // Scrolling up past the top of scrollback. Attach replays only the live
+  // history file (and scrollback trims its own head), so older turns come
+  // a page at a time from the daemon, which reads its archives. They are
+  // drawn by the same renderer into a staging buffer that is spliced in on
+  // top, with the renderer's per-turn state set aside so the live turn
+  // carries on untouched.
+  const loadOlderHistory = async (): Promise<void> => {
+    if (olderHistoryBusy || teardownStarted) {
+      return;
+    }
+    // Resume from the oldest turn opener whose seq we know. Anything above
+    // it on screen is a partial turn the page will draw whole.
+    const anchor = screen.firstSeqLine();
+    const beforeSeq = anchor?.seq ?? oldestSeenSeq;
+    if (olderHistoryExhausted || beforeSeq === undefined) {
+      screen.notify("start of session history");
+      return;
+    }
+    olderHistoryBusy = true;
+    let page: Awaited<ReturnType<typeof fetchHistoryPage>>;
+    try {
+      page = await fetchHistoryPage(target, resolvedSessionId, beforeSeq, OLDER_HISTORY_PAGE_TURNS);
+    } catch (err) {
+      screen.notify(`couldn't load older history: ${err instanceof Error ? err.message : String(err)}`);
+      olderHistoryBusy = false;
+      return;
+    }
+    olderHistoryBusy = false;
+    if (teardownStarted) {
+      return;
+    }
+    if (!page.hasMore) {
+      olderHistoryExhausted = true;
+    }
+    if (page.entries.length === 0) {
+      screen.notify("start of session history");
+      return;
+    }
+    const pageOldest = oldestEntrySeq(page.entries);
+    if (pageOldest !== undefined && (oldestSeenSeq === undefined || pageOldest < oldestSeenSeq)) {
+      oldestSeenSeq = pageOldest;
+    }
+    renderOlderEntries(page.entries, anchor?.line);
+  };
+
+  const renderOlderEntries = (
+    entries: Parameters<typeof renderableUpdates>[0],
+    keepFrom: FormattedLine | undefined,
+  ): void => {
+    const saved = {
+      lastWorkerTaskId,
+      agentBuffer,
+      agentKey,
+      agentBlockWorkerTaskId,
+      thoughtBuffer,
+      thoughtKey,
+      thoughtBlockWorkerTaskId,
+      toolStates: new Map(toolStates),
+      exitPlanStates: new Map(exitPlanStates),
+      toolCallOrder: [...toolCallOrder],
+      toolsBlockStartedAt,
+      toolsBlockEndedAt,
+      toolsBlockStopReason,
+      currentToolsKey,
+      upstreamInterruptedSeen,
+      unsolicitedTurnOpen,
+      lastPlanEvent,
+      planOverride,
+      planKeyStale,
+      planFingerprint,
+      currentTurnEcho,
+      currentHeadMessageId,
+      livePeerHistoryRecording,
+      replayDraining,
+    };
+    lastWorkerTaskId = undefined;
+    closeAgentText();
+    closeThought();
+    toolStates.clear();
+    exitPlanStates.clear();
+    toolCallOrder.length = 0;
+    toolsBlockStartedAt = null;
+    toolsBlockEndedAt = null;
+    toolsBlockStopReason = null;
+    upstreamInterruptedSeen = false;
+    unsolicitedTurnOpen = false;
+    lastPlanEvent = null;
+    planOverride = null;
+    planKeyStale = false;
+    planFingerprint = null;
+    currentTurnEcho = null;
+    livePeerHistoryRecording = false;
+    replayDraining = true;
+    renderingOlder = true;
+    const lineCountBefore = screen.lineCount();
+    screen.beginPrepend();
+    try {
+      let lastRecordedAt: number | undefined;
+      for (const { update, recordedAt, seq } of renderableUpdates(entries, OLDER_HISTORY_SKIP_KINDS)) {
+        const event = mapUpdate(update, { cwd: resolvedCwd });
+        if (event) {
+          applyRenderEvent?.(event, update, recordedAt, seq);
+        }
+        lastRecordedAt = recordedAt ?? lastRecordedAt;
+      }
+      // A page can end mid-turn when it meets the start of the attach
+      // replay. Freeze that block at its last recorded moment rather than
+      // leave it reading as still running.
+      if (toolsBlockStartedAt !== null && toolsBlockEndedAt === null) {
+        toolsBlockEndedAt = lastRecordedAt ?? toolsBlockStartedAt;
+        renderToolsBlock();
+        snapshotToolsBlock();
+      }
+    } finally {
+      screen.endPrepend(keepFrom);
+      renderingOlder = false;
+      lastWorkerTaskId = saved.lastWorkerTaskId;
+      agentBuffer = saved.agentBuffer;
+      agentKey = saved.agentKey;
+      agentBlockWorkerTaskId = saved.agentBlockWorkerTaskId;
+      thoughtBuffer = saved.thoughtBuffer;
+      thoughtKey = saved.thoughtKey;
+      thoughtBlockWorkerTaskId = saved.thoughtBlockWorkerTaskId;
+      toolStates.clear();
+      for (const [k, v] of saved.toolStates) {
+        toolStates.set(k, v);
+      }
+      exitPlanStates.clear();
+      for (const [k, v] of saved.exitPlanStates) {
+        exitPlanStates.set(k, v);
+      }
+      toolCallOrder.length = 0;
+      toolCallOrder.push(...saved.toolCallOrder);
+      toolsBlockStartedAt = saved.toolsBlockStartedAt;
+      toolsBlockEndedAt = saved.toolsBlockEndedAt;
+      toolsBlockStopReason = saved.toolsBlockStopReason;
+      currentToolsKey = saved.currentToolsKey;
+      upstreamInterruptedSeen = saved.upstreamInterruptedSeen;
+      unsolicitedTurnOpen = saved.unsolicitedTurnOpen;
+      lastPlanEvent = saved.lastPlanEvent;
+      planOverride = saved.planOverride;
+      planKeyStale = saved.planKeyStale;
+      planFingerprint = saved.planFingerprint;
+      currentTurnEcho = saved.currentTurnEcho;
+      currentHeadMessageId = saved.currentHeadMessageId;
+      livePeerHistoryRecording = saved.livePeerHistoryRecording;
+      replayDraining = saved.replayDraining;
+      onSidebarRelevantChange();
+    }
+    // Room for the usual amount of new output before trimming eats into
+    // what the user just asked to see.
+    const added = screen.lineCount() - lineCountBefore;
+    if (added > 0) {
+      screen.setMaxScrollbackLines(screen.lineCount() + config.tui.maxScrollbackLines);
+    }
+  };
+
   // Drain anything that arrived during the attach handshake (history replay,
   // early usage updates, etc.) into the freshly initialized screen. Pause
   // repaints while draining so a long session doesn't visibly scroll
@@ -10674,8 +10867,8 @@ async function runSession(
   }
   replayDraining = true;
   try {
-    for (const { event, rawUpdate, recordedAt } of buffered) {
-      applyRenderEvent(event, rawUpdate, recordedAt);
+    for (const { event, rawUpdate, recordedAt, seq } of buffered) {
+      applyRenderEvent(event, rawUpdate, recordedAt, seq);
     }
     // Still inside the repaint pause, so this lands in the same first
     // frame as the replay instead of visibly jumping after attach.
@@ -10686,6 +10879,9 @@ async function runSession(
     replayDraining = false;
     screen.resumeRepaint();
   }
+  screen.setOnScrollPastTop(() => {
+    void loadOlderHistory();
+  });
   if (replayedPromptTexts.length > 0) {
     const merged = mergeReplayedEntries(history, replayedPromptTexts);
     if (merged !== history) {

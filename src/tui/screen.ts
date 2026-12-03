@@ -740,6 +740,22 @@ export class Screen {
   private readonly painter: RowPainter;
   private readonly scheduler: RepaintScheduler;
   private maxScrollbackLines: number;
+  // Set between beginPrepend and endPrepend: the real scrollback, parked
+  // while the renderer appends older history into an empty staging buffer.
+  private prependStash: {
+    lines: FormattedLine[];
+    keyedBlocks: Map<string, { start: number; count: number }>;
+    stickyBottomKey: string | null;
+    streamingActive: boolean;
+    scrollOffset: number;
+  } | null = null;
+  // Called when the user pushes up against the top of scrollback, so the
+  // app can page in older history.
+  private onScrollPastTop: (() => void) | null = null;
+  // Rows the input that last pushed past the top asked to move. Applied
+  // once the older history it triggered lands, so a wheel tick still moves
+  // three rows rather than a page.
+  private pastTopRows = 0;
   // Wrap memoization: each FormattedLine that lands in this.lines gets a
   // monotonic id assigned via trackLine(); wrapCache holds the pre-wrapped
   // FormattedLine[] for that id at wrapCacheWidth. Width changes flush the
@@ -1724,7 +1740,7 @@ export class Screen {
       out += text.slice(lastEnd, m.index);
       const code = m[1];
       if (code === "64") {
-        this.scrollBy(3);
+        this.userScrollBy(3);
       } else {
         this.scrollBy(-3);
       }
@@ -2477,6 +2493,9 @@ export class Screen {
   // blocks whose lines fully fell off the head are dropped (a later
   // upsert for that key will start a fresh block at the bottom).
   private trimScrollback(): void {
+    if (this.prependStash !== null) {
+      return;
+    }
     const overflow = this.lines.length - this.maxScrollbackLines;
     if (overflow <= 0) {
       return;
@@ -4055,7 +4074,7 @@ export class Screen {
     }
     if (name === "PAGE_UP") {
       this.chordMatcher.clear();
-      this.scrollBy(this.scrollPageSize());
+      this.userScrollBy(this.scrollPageSize());
       return;
     }
     if (name === "PAGE_DOWN") {
@@ -4162,7 +4181,7 @@ export class Screen {
       ) {
         return;
       }
-      this.scrollBy(delta);
+      this.userScrollBy(delta);
       return;
     }
     // When the terminal window doesn't have keyboard focus, drop every
@@ -6312,6 +6331,41 @@ export class Screen {
     this.repaint();
   }
 
+  // Scroll from user input. Pushing up while already at the top asks the
+  // app for older history instead; drag autoscroll deliberately doesn't.
+  private userScrollBy(delta: number): void {
+    if (
+      delta > 0 &&
+      this.onScrollPastTop !== null &&
+      this.settledScrollOffset() >= this.maxScrollOffset()
+    ) {
+      this.firePastTop(delta);
+      return;
+    }
+    this.scrollBy(delta);
+  }
+
+  setOnScrollPastTop(fn: (() => void) | null): void {
+    this.onScrollPastTop = fn;
+  }
+
+  private firePastTop(rows: number): void {
+    if (this.onScrollPastTop === null) {
+      return;
+    }
+    this.pastTopRows = rows;
+    this.onScrollPastTop();
+  }
+
+  lineCount(): number {
+    return this.lines.length;
+  }
+
+  // Applies to later appends only; lowering it does not trim on the spot.
+  setMaxScrollbackLines(n: number): void {
+    this.maxScrollbackLines = n;
+  }
+
   scrollToBottom(): void {
     this.cancelSlide();
     if (this.scrollbackSearch !== null) {
@@ -6331,6 +6385,7 @@ export class Screen {
     }
     const max = this.maxScrollOffset();
     if (this.scrollOffset === max) {
+      this.firePastTop(this.scrollPageSize());
       return;
     }
     this.scrollOffset = max;
@@ -6349,6 +6404,10 @@ export class Screen {
     // Stops ascend with age, so the first one above where we are now is the
     // nearest older prompt.
     const target = stops.find((o) => o > from);
+    if (target === undefined && from >= this.maxScrollOffset() && this.onScrollPastTop !== null) {
+      this.firePastTop(this.scrollPageSize());
+      return;
+    }
     this.stepToTurnStop(target ?? this.maxScrollOffset());
   }
 
@@ -6379,7 +6438,7 @@ export class Screen {
     if (this.turnScrollOffsets().length > 0) {
       return false;
     }
-    this.scrollBy(dir * this.scrollPageSize());
+    this.userScrollBy(dir * this.scrollPageSize());
     return true;
   }
 
@@ -6532,6 +6591,82 @@ export class Screen {
       anchors[anchors.length - 1]!;
     this.setScrollOffset(landing.offset);
     this.notifyTurnPosition(landing.offset);
+  }
+
+  // The oldest line carrying a turn's prompt_received seq, which is where
+  // paging in older history resumes from.
+  firstSeqLine(): { line: FormattedLine; seq: number } | undefined {
+    for (const line of this.lines) {
+      if (line.seq !== undefined) {
+        return { line, seq: line.seq };
+      }
+    }
+    return undefined;
+  }
+
+  // Redirect appends into an empty staging buffer so the app's append-only
+  // renderer can produce older history; endPrepend splices it in on top.
+  beginPrepend(): void {
+    if (this.prependStash !== null) {
+      return;
+    }
+    if (this.scrollbackSearch !== null) {
+      this.acceptScrollbackSearch();
+    }
+    this.pauseRepaint();
+    this.prependStash = {
+      lines: this.lines,
+      keyedBlocks: this.keyedBlocks,
+      stickyBottomKey: this.stickyBottomKey,
+      streamingActive: this.streamingActive,
+      // Appends while scrolled up push this up to hold the view still,
+      // which staged lines must not do.
+      scrollOffset: this.scrollOffset,
+    };
+    this.lines = [];
+    this.keyedBlocks = new Map();
+    this.stickyBottomKey = null;
+    this.streamingActive = false;
+  }
+
+  // Put the staged lines above scrollback. Existing lines above `keepFrom`
+  // are dropped: they are the tail of a turn the staged history renders in
+  // full. The viewport keeps its distance from the bottom, then moves up by
+  // whatever the scroll that asked for this history wanted. Staged keyed blocks stay keyed (a
+  // click can still expand them); a live key wins on collision.
+  endPrepend(keepFrom?: FormattedLine): void {
+    const stash = this.prependStash;
+    if (stash === null) {
+      return;
+    }
+    this.prependStash = null;
+    const staged = this.lines;
+    const stagedKeys = this.keyedBlocks;
+    const drop = keepFrom === undefined ? 0 : Math.max(0, stash.lines.indexOf(keepFrom));
+    const removed = stash.lines.slice(0, drop);
+    for (const line of removed) {
+      this.forgetLine(line);
+    }
+    this.invalidateSelectionIfTouches(removed);
+    this.lines = staged.concat(stash.lines.slice(drop));
+    const shift = staged.length - drop;
+    this.keyedBlocks = stagedKeys;
+    for (const [key, range] of stash.keyedBlocks) {
+      if (range.start < drop) {
+        continue;
+      }
+      this.keyedBlocks.set(key, { start: range.start + shift, count: range.count });
+    }
+    this.stickyBottomKey = stash.stickyBottomKey;
+    this.streamingActive = stash.streamingActive;
+    this.cancelSlide();
+    this.scrollOffset = Math.min(
+      this.maxScrollOffset(),
+      stash.scrollOffset + this.pastTopRows,
+    );
+    this.pastTopRows = 0;
+    this.repaint();
+    this.resumeRepaint();
   }
 
   // Ease the viewport to `target` instead of teleporting. A jump that

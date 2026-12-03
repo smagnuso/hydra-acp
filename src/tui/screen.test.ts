@@ -4798,6 +4798,193 @@ describe("Screen.scrollToTurnAt", () => {
   });
 });
 
+describe("Screen scrolling past the top", () => {
+  function getScrollOffset(screen: Screen): number {
+    return (screen as unknown as { scrollOffset: number }).scrollOffset;
+  }
+
+  function maxScrollOffset(screen: Screen): number {
+    return (screen as unknown as { maxScrollOffset: () => number }).maxScrollOffset();
+  }
+
+  function press(screen: Screen, name: string): void {
+    (
+      screen as unknown as {
+        handleKey: (n: string, d: { isCharacter?: boolean }) => void;
+      }
+    ).handleKey(name, {});
+  }
+
+  function filled(lines: number, opts: { maxScrollbackLines?: number } = {}): Screen {
+    const screen = makeScreen(opts);
+    for (let i = 0; i < lines; i++) {
+      screen.appendLines([{ prefix: "  ", body: `l${i}`, bodyStyle: "agent" }]);
+    }
+    return screen;
+  }
+
+  it("asks for older history on PgUp only once already at the top", () => {
+    const screen = filled(40);
+    const onTop = vi.fn();
+    screen.setOnScrollPastTop(onTop);
+    while (getScrollOffset(screen) < maxScrollOffset(screen)) {
+      press(screen, "PAGE_UP");
+    }
+    expect(onTop).not.toHaveBeenCalled();
+    press(screen, "PAGE_UP");
+    expect(onTop).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks from scrollToTop and Alt+PgUp when nothing older is on screen", () => {
+    const screen = filled(40);
+    const onTop = vi.fn();
+    screen.setOnScrollPastTop(onTop);
+    screen.scrollToTop();
+    expect(onTop).not.toHaveBeenCalled();
+    screen.scrollToTop();
+    press(screen, "ALT_PAGE_UP");
+    expect(onTop).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks even when the transcript is shorter than the viewport", () => {
+    const screen = filled(1);
+    const onTop = vi.fn();
+    screen.setOnScrollPastTop(onTop);
+    press(screen, "PAGE_UP");
+    expect(onTop).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not page in history from a programmatic scroll", () => {
+    const screen = filled(40);
+    const onTop = vi.fn();
+    screen.setOnScrollPastTop(onTop);
+    screen.scrollBy(10_000);
+    screen.scrollBy(10);
+    expect(onTop).not.toHaveBeenCalled();
+  });
+
+  it("lifting the cap stops trimming", () => {
+    const screen = filled(30, { maxScrollbackLines: 20 });
+    expect(screen.lineCount()).toBe(20);
+    screen.setMaxScrollbackLines(Number.POSITIVE_INFINITY);
+    for (let i = 0; i < 30; i++) {
+      screen.appendLines([{ prefix: "  ", body: `m${i}`, bodyStyle: "agent" }]);
+    }
+    expect(screen.lineCount()).toBe(50);
+  });
+
+  it("finds the oldest line carrying a seq", () => {
+    const screen = filled(3);
+    expect(screen.firstSeqLine()).toBeUndefined();
+    screen.appendLines([{ body: "u1", bodyStyle: "user", seq: 7 }]);
+    screen.appendLines([{ body: "u2", bodyStyle: "user", seq: 9 }]);
+    expect(screen.firstSeqLine()?.seq).toBe(7);
+  });
+});
+
+describe("Screen prepend staging", () => {
+  function getScrollOffset(screen: Screen): number {
+    return (screen as unknown as { scrollOffset: number }).scrollOffset;
+  }
+
+  function bodies(screen: Screen): string[] {
+    return getLines(screen).map((l) => l.body);
+  }
+
+  it("splices staged lines above scrollback and leaves live keyed blocks addressable", () => {
+    const screen = makeScreen();
+    screen.appendLines([{ body: "live0" }]);
+    screen.upsertLines("tools:2", [{ body: "live-tools" }]);
+    screen.beginPrepend();
+    screen.appendLines([{ body: "old0" }]);
+    screen.upsertLines("tools:1", [{ body: "old-tools" }]);
+    expect(bodies(screen)).toEqual(["old0", "old-tools"]);
+    screen.endPrepend();
+    expect(bodies(screen)).toEqual(["old0", "old-tools", "live0", "live-tools"]);
+    screen.upsertLines("tools:2", [{ body: "live-tools'" }]);
+    screen.upsertLines("tools:1", [{ body: "old-tools'" }]);
+    expect(bodies(screen)).toEqual(["old0", "old-tools'", "live0", "live-tools'"]);
+  });
+
+  it("drops the existing lines above keepFrom", () => {
+    const screen = makeScreen();
+    screen.appendLines([{ body: "fragment" }]);
+    screen.upsertLines("frag", [{ body: "fragment-block" }]);
+    const opener: FormattedLine = { body: "turn", bodyStyle: "user", seq: 5 };
+    screen.appendLines([opener, { body: "after" }]);
+    screen.beginPrepend();
+    screen.appendLines([{ body: "whole-turn" }]);
+    screen.endPrepend(opener);
+    expect(bodies(screen)).toEqual(["whole-turn", "turn", "after"]);
+    expect(screen.hasKey("frag")).toBe(false);
+  });
+
+  it("a live key wins over a staged one of the same name", () => {
+    const screen = makeScreen();
+    screen.upsertLines("plan", [{ body: "live-plan" }]);
+    screen.beginPrepend();
+    screen.upsertLines("plan", [{ body: "old-plan" }]);
+    screen.endPrepend();
+    screen.upsertLines("plan", [{ body: "live-plan'" }]);
+    expect(bodies(screen)).toEqual(["old-plan", "live-plan'"]);
+  });
+
+  it("does not trim while staging", () => {
+    const screen = makeScreen({ maxScrollbackLines: 5 });
+    screen.beginPrepend();
+    for (let i = 0; i < 10; i++) {
+      screen.appendLines([{ body: `o${i}` }]);
+    }
+    expect(screen.lineCount()).toBe(10);
+    screen.endPrepend();
+  });
+
+  function loadOnTop(screen: Screen, trigger: () => void): { before: number; after: number } {
+    for (let i = 0; i < 40; i++) {
+      screen.appendLines([{ body: `live${i}` }]);
+    }
+    screen.scrollToTop();
+    const before = getScrollOffset(screen);
+    screen.setOnScrollPastTop(() => {
+      screen.beginPrepend();
+      for (let i = 0; i < 40; i++) {
+        screen.appendLines([{ body: `old${i}` }]);
+      }
+      screen.endPrepend();
+    });
+    trigger();
+    return { before, after: getScrollOffset(screen) };
+  }
+
+  it("moves up by the wheel's step when a wheel tick loaded the history", () => {
+    const screen = makeScreen();
+    const { before, after } = loadOnTop(screen, () =>
+      (screen as unknown as { userScrollBy: (d: number) => void }).userScrollBy(3),
+    );
+    expect(after - before).toBe(3);
+  });
+
+  it("moves up a page when PgUp loaded the history", () => {
+    const screen = makeScreen();
+    const page = (screen as unknown as { scrollPageSize: () => number }).scrollPageSize();
+    const { before, after } = loadOnTop(screen, () => screen.scrollToTop());
+    expect(after - before).toBe(page);
+  });
+
+  it("keeps the view still when nothing asked to move", () => {
+    const screen = makeScreen();
+    for (let i = 0; i < 40; i++) {
+      screen.appendLines([{ body: `live${i}` }]);
+    }
+    screen.scrollToTop();
+    const before = getScrollOffset(screen);
+    screen.beginPrepend();
+    screen.appendLines([{ body: "old" }]);
+    screen.endPrepend();
+    expect(getScrollOffset(screen)).toBe(before);
+  });
+});
+
 describe("Screen turn-jump slide", () => {
   function getScrollOffset(screen: Screen): number {
     return (screen as unknown as { scrollOffset: number }).scrollOffset;

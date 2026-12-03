@@ -192,6 +192,10 @@ export interface FormattedLine {
   // reads it to answer "which turn was live at timestamp T" for
   // scrollToTurnAt — everything else leaves it undefined.
   recordedAt?: number;
+  // seq of the prompt_received behind that same line: where paging in
+  // older history resumes. Absent on prompts typed in this TUI, since the
+  // daemon never echoes prompt_received back to its sender.
+  seq?: number;
   // Optional finer-grained hover identifier within a keyed block. When two
   // rows share blockKey but differ on hoverSubKey, hover highlight scopes
   // to the matching subKey (e.g. tools: one block per turn but one
