@@ -5,8 +5,9 @@ import type { InputDispatcher } from "../input.js";
 import { Screen } from "../screen.js";
 import type { BarSideConfig } from "../../core/config.js";
 import { expandSide } from "./slots.js";
+import { FIELDS } from "./fields.js";
 import { DEFAULT_HINT_ITEMS } from "./types.js";
-import type { BarLayoutConfig } from "./types.js";
+import type { BarLayoutConfig, FieldContext } from "./types.js";
 import { makeCaptureTerm } from "./test-harness.js";
 
 // Asserts POSIX display (~ shortening, backslash escapes); Windows is covered in paths.test.
@@ -1210,5 +1211,26 @@ describe("script slot entries", () => {
     });
     expect(r.top).toContain("me");
     expect(r.sessionbar).toContain("me");
+  });
+});
+
+describe("scroll field", () => {
+  const ctx = (scrollOffset: number, scrollTurn?: { n: number; m: number } | null) =>
+    ({ scrollOffset, ...(scrollTurn !== undefined ? { scrollTurn } : {}) }) as unknown as FieldContext;
+
+  it("shows the turn under the viewport out of the total", () => {
+    expect(FIELDS["scroll"]!.resolve(ctx(120, { n: 3, m: 42 }))).toEqual([
+      { text: "↑ turn 3/42", token: "bar-indicator" },
+    ]);
+  });
+
+  it("falls back to rows when scrollback has no turns", () => {
+    expect(FIELDS["scroll"]!.resolve(ctx(120, null))).toEqual([
+      { text: "↑ 120", token: "bar-indicator" },
+    ]);
+  });
+
+  it("is absent at the live tail", () => {
+    expect(FIELDS["scroll"]!.resolve(ctx(0, { n: 42, m: 42 }))).toBeNull();
   });
 });

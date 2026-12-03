@@ -172,6 +172,8 @@ export interface FieldContext {
   session: SessionInfo;
   banner: BannerInfo;
   scrollOffset: number;
+  /** Turn under the viewport's top row, out of the turns in scrollback. */
+  scrollTurn?: { n: number; m: number } | null;
   transient: TransientInfo | null;
   /**
    * Last-known stdout of each `script` slot entry, keyed by the literal

@@ -231,10 +231,15 @@ export const FIELDS: Record<string, FieldDef> = {
   },
   scroll: {
     priority: 30,
-    resolve: (ctx) =>
-      ctx.scrollOffset > 0
-        ? [{ text: `↑ ${ctx.scrollOffset}`, token: "bar-indicator" }]
-        : null,
+    resolve: (ctx) => {
+      if (ctx.scrollOffset <= 0) {
+        return null;
+      }
+      const text = ctx.scrollTurn
+        ? `↑ turn ${ctx.scrollTurn.n}/${ctx.scrollTurn.m}`
+        : `↑ ${ctx.scrollOffset}`;
+      return [{ text, token: "bar-indicator" }];
+    },
   },
   usage: {
     priority: 45,

@@ -6488,15 +6488,25 @@ export class Screen {
   // the movement itself is invisible — the counter is what tells you that
   // you moved, and which way.
   private notifyTurnPosition(offset: number): void {
+    const pos = this.turnPosition(offset);
+    if (pos === null) {
+      return;
+    }
+    this.notify(`turn ${pos.n}/${pos.m}`, 1500);
+  }
+
+  // Which turn (1 = oldest in scrollback) is under the viewport's top row
+  // at `offset`, out of how many turns scrollback holds.
+  private turnPosition(offset: number): { n: number; m: number } | null {
     const tops = this.turnScrollOffsets();
     if (tops.length === 0) {
-      return;
+      return null;
     }
     // Turn k spans offsets (tops[k-1], tops[k]], so the turn under the
     // viewport's top row is the first whose prompt sits at or above it.
     const fromNewest = tops.findIndex((o) => o >= offset);
-    const nth = fromNewest === -1 ? 1 : tops.length - fromNewest;
-    this.notify(`turn ${nth}/${tops.length}`, 1500);
+    const n = fromNewest === -1 ? 1 : tops.length - fromNewest;
+    return { n, m: tops.length };
   }
 
   private turnScrollOffsets(): number[] {
@@ -7146,6 +7156,7 @@ export class Screen {
       session: this.sessionbar,
       banner: this.banner,
       scrollOffset: this.scrollOffset,
+      ...(this.scrollOffset > 0 ? { scrollTurn: this.turnPosition(this.scrollOffset) } : {}),
       transient: this.bannerRightContent(),
       hovered: this.focus.focused ? this.hoveredBarHit : null,
       hintsRevealed: this.hintsRevealed(),
