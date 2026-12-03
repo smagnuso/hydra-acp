@@ -326,6 +326,8 @@ export interface SidebarLiveSession {
   // Not live, but kept for a turn nobody has read or for high priority.
   // Sorted as if idle, where it lands once revived.
   cold?: boolean;
+  // ISO time the session was created; the list's sort key.
+  createdAt?: string;
 }
 
 export interface Gadget {

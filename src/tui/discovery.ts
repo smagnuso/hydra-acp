@@ -133,6 +133,8 @@ export interface DiscoveredSession {
   // helper. The picker uses this to render hints; the daemon already
   // applied the filter when constructing the list.
   interactive?: boolean;
+  // ISO time the session was created. Kept across a park and revival.
+  createdAt?: string;
   // User-set sort weight. >0 floats the session to the top of the
   // picker; absent / 0 means normal priority. Toggled from the picker
   // with `*`.
@@ -276,6 +278,7 @@ export function parseSessionPage(raw: unknown): SessionListPage {
         agentPid: s.agentPid,
         originatingClient: s.originatingClient,
         interactive: s.interactive,
+        createdAt: s.createdAt,
         priority: s.priority,
         tags: s.tags,
         compactionState: s.compactionState,

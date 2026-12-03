@@ -1,54 +1,44 @@
 import { describe, expect, it } from "vitest";
 import { sortLiveSessions, stepLiveSession } from "./gadgets.js";
 
-const row = (id: string, o: Partial<{ blocked: boolean; busy: boolean; armed: boolean }> = {}) => ({
-  id,
-  blocked: false,
-  busy: false,
-  armed: false,
-  ...o,
-});
+const at = (day: number) => `2026-12-0${day}T00:00:00.000Z`;
+const row = (id: string, day?: number) =>
+  day === undefined ? { id } : { id, createdAt: at(day) };
+const ids = (l: { id: string; createdAt?: string }[]) =>
+  sortLiveSessions(l, (e) => e.id).map((e) => e.id);
 
 describe("sortLiveSessions", () => {
-  it("orders by state, then by id, whatever order the daemon listed them in", () => {
-    const a = [row("c"), row("a"), row("b", { busy: true })];
-    const b = [row("a"), row("b", { busy: true }), row("c")];
-    const ids = (l: typeof a) => sortLiveSessions(l, (e) => e.id).map((e) => e.id);
-    expect(ids(a)).toEqual(["b", "a", "c"]);
-    expect(ids(b)).toEqual(["b", "a", "c"]);
+  it("orders oldest first, whatever order the daemon listed them in", () => {
+    expect(ids([row("c", 3), row("a", 1), row("b", 2)])).toEqual(["a", "b", "c"]);
+    expect(ids([row("b", 2), row("c", 3), row("a", 1)])).toEqual(["a", "b", "c"]);
+  });
+
+  it("puts rows with no creation time last, by id", () => {
+    expect(ids([row("z"), row("y"), row("m", 1)])).toEqual(["m", "y", "z"]);
   });
 });
 
 describe("stepLiveSession", () => {
-  const live = [row("b", { busy: true }), row("a"), row("d")];
+  const live = [row("b", 2), row("a", 1), row("d", 4)];
 
-  it("steps through the sorted order and wraps", () => {
-    expect(stepLiveSession(live, "a", "next")).toBe("d");
-    expect(stepLiveSession(live, "d", "next")).toBe("b");
-    expect(stepLiveSession(live, "b", "prev")).toBe("d");
+  it("steps through creation order and wraps", () => {
+    expect(stepLiveSession(live, row("a", 1), "next")).toBe("b");
+    expect(stepLiveSession(live, row("d", 4), "next")).toBe("a");
+    expect(stepLiveSession(live, row("a", 1), "prev")).toBe("d");
   });
 
-  it("steps from where a cold current session would sort", () => {
-    expect(stepLiveSession(live, "c", "next")).toBe("d");
-    expect(stepLiveSession(live, "c", "prev")).toBe("a");
+  it("steps from where an absent cold current session would sort", () => {
+    expect(stepLiveSession(live, row("c", 3), "next")).toBe("d");
+    expect(stepLiveSession(live, row("c", 3), "prev")).toBe("b");
   });
 
   it("leaves a cold session for the only live one", () => {
-    expect(stepLiveSession([row("a")], "c", "next")).toBe("a");
-    expect(stepLiveSession([row("a")], "c", "prev")).toBe("a");
+    expect(stepLiveSession([row("a", 1)], row("c", 3), "next")).toBe("a");
+    expect(stepLiveSession([row("a", 1)], row("c", 3), "prev")).toBe("a");
   });
 
   it("has nowhere to go when the current session is the only one", () => {
-    expect(stepLiveSession([row("a")], "a", "next")).toBeUndefined();
-    expect(stepLiveSession([], "c", "next")).toBeUndefined();
-  });
-});
-
-describe("cold unread rows", () => {
-  it("sort where they will land once revived, so a jump to one does not move it", () => {
-    const live = [row("z"), { ...row("a"), cold: true }, row("m", { busy: true })];
-    expect(sortLiveSessions(live, (e) => e.id).map((e) => e.id)).toEqual(["m", "a", "z"]);
-    expect(stepLiveSession(live, "m", "next")).toBe("a");
-    expect(stepLiveSession(live, "a", "next")).toBe("z");
+    expect(stepLiveSession([row("a", 1)], row("a", 1), "next")).toBeUndefined();
+    expect(stepLiveSession([], row("c", 3), "next")).toBeUndefined();
   });
 });

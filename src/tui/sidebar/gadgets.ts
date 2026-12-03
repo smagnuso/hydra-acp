@@ -844,21 +844,23 @@ const IDLE_MARK = "○";
 const BLOCKED_MARK = "◦";
 const UNREAD_MARK = "●";
 
-// Anything blocked on the user first, then whatever is working, mid-turn
-// above merely armed. Stable within a group, so callers pass them
-// most-recently-used first. Shared with session cycling so the keys walk
-// the rows in the order they are drawn.
-export function sortLiveSessions<
-  T extends { blocked: boolean; busy: boolean; armed: boolean },
->(sessions: readonly T[], idOf: (e: T) => string): T[] {
-  const rank = (e: T): number =>
-    (e.blocked ? 0 : 3) + (e.busy ? 0 : e.armed ? 1 : 2);
-  // The daemon lists by updatedAt, which a switch itself bumps; without a
-  // fixed tie-break equal-rank rows reshuffle and the cycle never wraps.
+// Oldest first by creation time, which never changes, so a row keeps its
+// slot through turns, a park and a revival. Ordering by state moved rows
+// under the next/prev cycle, which walks them in the order they are drawn.
+// A row with no creation time goes last; the id breaks ties.
+export function sortLiveSessions<T extends { createdAt?: string }>(
+  sessions: readonly T[],
+  idOf: (e: T) => string,
+): T[] {
+  const created = (e: T): number => {
+    const ms = e.createdAt === undefined ? NaN : Date.parse(e.createdAt);
+    return Number.isNaN(ms) ? Infinity : ms;
+  };
   return [...sessions].sort((a, b) => {
-    const d = rank(a) - rank(b);
-    if (d !== 0) {
-      return d;
+    const ca = created(a);
+    const cb = created(b);
+    if (ca !== cb) {
+      return ca < cb ? -1 : 1;
     }
     const ia = idOf(a);
     const ib = idOf(b);
@@ -867,22 +869,20 @@ export function sortLiveSessions<
 }
 
 // The id a next/prev cycle lands on, or undefined when there is nowhere
-// else to go. A cold current session is absent from the live list, so it
-// is slotted back in where it would sort; stepping from a guessed index
-// would skip a neighbour, and with one other live session never move.
+// else to go. A cold current session can be absent from the list, so it is
+// slotted back in where it would sort; stepping from a guessed index would
+// skip a neighbour, and with one other live session never move.
 export function stepLiveSession(
-  live: readonly { id: string; blocked: boolean; busy: boolean; armed: boolean }[],
-  currentId: string,
+  live: readonly { id: string; createdAt?: string }[],
+  current: { id: string; createdAt?: string },
   direction: "next" | "prev",
 ): string | undefined {
-  const rows = live.some((e) => e.id === currentId)
-    ? live
-    : [...live, { id: currentId, blocked: false, busy: false, armed: false }];
+  const rows = live.some((e) => e.id === current.id) ? live : [...live, current];
   const ids = sortLiveSessions(rows, (e) => e.id).map((e) => e.id);
   if (ids.length <= 1) {
     return undefined;
   }
-  const idx = ids.indexOf(currentId);
+  const idx = ids.indexOf(current.id);
   const step = direction === "prev" ? -1 : 1;
   return ids[(idx + step + ids.length) % ids.length];
 }
@@ -893,8 +893,8 @@ export const sessionsGadget: Gadget = {
   pageSize: SIDEBAR_PAGE_SIZE,
   relevant: (s) => s.liveSessions.length > 0,
   // Only when folded. Open, a "1 blocked" counter restates what the rows
-  // already say — blocked sorts to the top and each row carries its own
-  // marker — so it just competed with them for the eye. Folded, the rows are
+  // already say (each blocked row carries its own colour and marker), so
+  // it just competed with them for the eye. Folded, the rows are
   // gone and this is the only thing left that can tell you something is
   // blocked on you.
   titleNote: (s, _ctx, folded) => {

@@ -1458,6 +1458,7 @@ describe("sessions gadget", () => {
       blocked?: boolean;
       current?: boolean;
       unread?: boolean;
+      createdAt?: string;
     } = {},
   ): SidebarLiveSession => ({
     sessionId: `hydra_session_${label}`,
@@ -1467,6 +1468,7 @@ describe("sessions gadget", () => {
     busy: opts.busy === true,
     armed: opts.armed === true,
     blocked: opts.blocked === true,
+    ...(opts.createdAt !== undefined ? { createdAt: opts.createdAt } : {}),
   });
 
   it("hides itself when there are no other live sessions", () => {
@@ -1519,28 +1521,28 @@ describe("sessions gadget", () => {
     expect(row(live("both", { armed: true, blocked: true })).body.slice(-2)).toBe("◦•");
   });
 
-  // A turn in flight outranks a mere armed task, and an armed task outranks
-  // quiet — otherwise a session that will restart itself sinks in with the
-  // ones that are done.
-  it("sorts waiting first, then busy, then armed, then quiet", () => {
+  // State never reorders the rows: the next/prev cycle walks them in this
+  // order, and a row that jumped on every turn would move under it.
+  it("sorts oldest first whatever each session is doing", () => {
+    const at = (day: number) => `2026-12-0${day}T00:00:00.000Z`;
     const lines = sessionsGadget.render(
       snap({
         liveSessions: [
-          live("quiet"),
-          live("justarmed", { armed: true }),
-          live("justbusy", { busy: true }),
-          live("justwaiting", { blocked: true }),
-          live("both", { busy: true, blocked: true }),
+          live("quiet", { createdAt: at(1) }),
+          live("justarmed", { armed: true, createdAt: at(5) }),
+          live("justbusy", { busy: true, createdAt: at(3) }),
+          live("justwaiting", { blocked: true, createdAt: at(2) }),
+          live("both", { busy: true, blocked: true, createdAt: at(4) }),
         ],
       }),
       ctx(26),
     );
     expect(lines.map((l) => l.doubleAction!.value.split("_").pop())).toEqual([
-      "both",
+      "quiet",
       "justwaiting",
       "justbusy",
+      "both",
       "justarmed",
-      "quiet",
     ]);
   });
 

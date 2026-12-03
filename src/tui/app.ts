@@ -6858,14 +6858,10 @@ async function runSession(
     if (!finishSession)
       return false;
     const live = await sessionsWantingAttention();
+    const current = sessionRows.find((s) => s.sessionId === resolvedSessionId);
     const nextId = stepLiveSession(
-      live.map((s) => ({
-        id: s.sessionId,
-        busy: s.busy === true,
-        armed: (s.armedTasks ?? 0) > 0,
-        blocked: s.awaitingInput === true,
-      })),
-      resolvedSessionId,
+      live.map((s) => ({ id: s.sessionId, createdAt: s.createdAt })),
+      { id: resolvedSessionId, createdAt: current?.createdAt },
       direction,
     );
     const next = live.find((s) => s.sessionId === nextId);
@@ -9623,6 +9619,7 @@ async function runSession(
         sessionId: s.sessionId,
         current: s.sessionId === resolvedSessionId,
         cold: s.status === "cold",
+        createdAt: s.createdAt,
         // Titles are what the picker shows and what the user named the
         // work; the short id is only a fallback for the untitled.
         label:
