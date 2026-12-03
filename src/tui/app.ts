@@ -1069,6 +1069,7 @@ const HELP_ENTRIES_TAIL: ReadonlyArray<readonly [string, string] | null> = [
   ["^P", "switch session (picker)"],
   ["Alt+N / Alt+Tab / ^↓", "next warm session (list order)"],
   ["Alt+P / ^↑", "previous warm session (list order)"],
+  ["Alt+K", "park this session (send it cold) and go to the next warm one"],
   ["^T", "transpose chars mid-line; otherwise show / hide thoughts"],
   ["^S", "show / hide sidebar (with an empty draft; amends otherwise)"],
   ["^V", "paste image from clipboard"],
@@ -6846,9 +6847,9 @@ async function runSession(
     }
   };
 
-  const cycleLiveSession = async (direction: "next" | "prev" = "next"): Promise<void> => {
+  const cycleLiveSession = async (direction: "next" | "prev" = "next"): Promise<boolean> => {
     if (!finishSession)
-      return;
+      return false;
     // status=warm: this only ever looks at live sessions, so there's no
     // reason to make the daemon walk the store for the cold ones.
     const live = await listSessions(target, { status: "warm" });
@@ -6864,7 +6865,7 @@ async function runSession(
     );
     const next = live.find((s) => s.sessionId === nextId);
     if (!next)
-      return;
+      return false;
     const resume = finishSession;
     finishSession = null;
     // Full teardown: without it, SIGCONT/timer/screen listeners registered
@@ -6885,6 +6886,22 @@ async function runSession(
     if (next.agentId !== undefined)
       nextOpts.agentId = next.agentId;
     resume(nextOpts);
+    return true;
+  };
+
+  // Alt+K: send this session cold and move on to the next live one.
+  const parkSession = async (): Promise<void> => {
+    if (opts.readonly === true) {
+      screen.notify("view-only: cannot park this session");
+      return;
+    }
+    if (pendingTurns > 0) {
+      screen.notify("a turn is running; cancel it before parking");
+      return;
+    }
+    await killSession(target, resolvedSessionId);
+    if (!(await cycleLiveSession("next")))
+      screen.notify("parked; no other live session");
   };
 
   // A rewind dropped turns this screen shows, and the scrollback cannot
@@ -7131,6 +7148,11 @@ async function runSession(
         return;
       case "prev-live-session":
         void cycleLiveSession("prev").catch(() => undefined);
+        return;
+      case "park-session":
+        void parkSession().catch((err: Error) => {
+          screen.notify(`park failed: ${err.message}`);
+        });
         return;
       case "toggle-options":
         toggleOptionsModal();

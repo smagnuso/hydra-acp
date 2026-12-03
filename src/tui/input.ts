@@ -16,6 +16,7 @@ export type KeyName =
   | "alt-f"
   | "alt-n"
   | "alt-p"
+  | "alt-k"
   | "alt-tab"
   | "ctrl-up"
   | "ctrl-down"
@@ -133,6 +134,7 @@ export type InputEffect =
   | { type: "switch-session" }
   | { type: "next-live-session" }
   | { type: "prev-live-session" }
+  | { type: "park-session" }
   | { type: "toggle-options" }
   | { type: "toggle-questions" }
   | { type: "toggle-thoughts" }
@@ -697,6 +699,8 @@ export class InputDispatcher {
       case "alt-p":
       case "ctrl-up":
         return [{ type: "prev-live-session" }];
+      case "alt-k":
+        return [{ type: "park-session" }];
       case "ctrl-r":
         return this.startHistorySearch();
       case "ctrl-s":

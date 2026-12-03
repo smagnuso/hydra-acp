@@ -11527,6 +11527,9 @@ export function mapKeyName(name: string): KeyName | null {
     case "ALT_P":
     case "META_P":
       return "alt-p";
+    case "ALT_K":
+    case "META_K":
+      return "alt-k";
     case "ALT_TAB":
     case "META_TAB":
       return "alt-tab";
@@ -11792,6 +11795,9 @@ export function mapCsiUToKeyName(code: number, mod: number): KeyName | null {
     }
     if (code === 112 || code === 80) {
       return "alt-p";
+    }
+    if (code === 107 || code === 75) {
+      return "alt-k";
     }
     if (code === 95) {
       return "alt-underscore";
