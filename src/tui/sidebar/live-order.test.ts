@@ -45,10 +45,10 @@ describe("stepLiveSession", () => {
 });
 
 describe("cold unread rows", () => {
-  it("sort after every live row and join the cycle", () => {
+  it("sort where they will land once revived, so a jump to one does not move it", () => {
     const live = [row("z"), { ...row("a"), cold: true }, row("m", { busy: true })];
-    expect(sortLiveSessions(live, (e) => e.id).map((e) => e.id)).toEqual(["m", "z", "a"]);
-    expect(stepLiveSession(live, "z", "next")).toBe("a");
-    expect(stepLiveSession(live, "a", "next")).toBe("m");
+    expect(sortLiveSessions(live, (e) => e.id).map((e) => e.id)).toEqual(["m", "a", "z"]);
+    expect(stepLiveSession(live, "m", "next")).toBe("a");
+    expect(stepLiveSession(live, "a", "next")).toBe("z");
   });
 });

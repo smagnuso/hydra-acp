@@ -908,7 +908,7 @@ interface ViewPrefs {
   // session switch so the new sidebar opens with the list already in it
   // instead of an empty block that fills in after its first fetch.
   liveSessionRows: DiscoveredSession[];
-  // Cold sessions nobody has read, listed after the warm rows, and the
+  // Cold sessions nobody has read, listed with the warm rows, and the
   // cursor they were read at: a switch resumes from it instead of making
   // the daemon read every cold record again.
   coldUnreadRows: DiscoveredSession[];
@@ -6864,7 +6864,6 @@ async function runSession(
         busy: s.busy === true,
         armed: (s.armedTasks ?? 0) > 0,
         blocked: s.awaitingInput === true,
-        cold: s.status === "cold",
       })),
       resolvedSessionId,
       direction,

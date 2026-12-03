@@ -323,8 +323,8 @@ export interface SidebarLiveSession {
   blocked: boolean;
   // Finished a turn nobody has looked at yet. Only shown while quiet.
   unread?: boolean;
-  // Went cold with that turn still unread. Listed after the live rows
-  // until someone reads it.
+  // Went cold with that turn still unread. Sorted as if idle, where it
+  // lands once revived, and listed until someone reads it.
   cold?: boolean;
 }
 

@@ -849,10 +849,10 @@ const UNREAD_MARK = "●";
 // most-recently-used first. Shared with session cycling so the keys walk
 // the rows in the order they are drawn.
 export function sortLiveSessions<
-  T extends { blocked: boolean; busy: boolean; armed: boolean; cold?: boolean },
+  T extends { blocked: boolean; busy: boolean; armed: boolean },
 >(sessions: readonly T[], idOf: (e: T) => string): T[] {
   const rank = (e: T): number =>
-    (e.cold === true ? 6 : 0) + (e.blocked ? 0 : 3) + (e.busy ? 0 : e.armed ? 1 : 2);
+    (e.blocked ? 0 : 3) + (e.busy ? 0 : e.armed ? 1 : 2);
   // The daemon lists by updatedAt, which a switch itself bumps; without a
   // fixed tie-break equal-rank rows reshuffle and the cycle never wraps.
   return [...sessions].sort((a, b) => {
@@ -871,7 +871,7 @@ export function sortLiveSessions<
 // is slotted back in where it would sort; stepping from a guessed index
 // would skip a neighbour, and with one other live session never move.
 export function stepLiveSession(
-  live: readonly { id: string; blocked: boolean; busy: boolean; armed: boolean; cold?: boolean }[],
+  live: readonly { id: string; blocked: boolean; busy: boolean; armed: boolean }[],
   currentId: string,
   direction: "next" | "prev",
 ): string | undefined {
