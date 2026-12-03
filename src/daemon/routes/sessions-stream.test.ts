@@ -168,6 +168,25 @@ describe("GET /v1/sessions/stream", () => {
     }
   });
 
+  it("brings a resumed unfiltered stream up to date on a session that cooled while it was away", async () => {
+    const a = await manager.create({ cwd: "/w", agentId: "claude-code" });
+    const list = await fetch(`${baseUrl}/v1/sessions?includeNonInteractive=true`);
+    const { cursor } = (await list.json()) as { cursor: number };
+    await a.close({ deleteRecord: false });
+
+    const res = await fetch(
+      `${baseUrl}/v1/sessions/stream?includeNonInteractive=true&since=${cursor}`,
+    );
+    const frames = frameReader(res);
+    try {
+      const first = await frames.next();
+      expect(first.sessions.find((s) => s.sessionId === a.sessionId)?.status).toBe("cold");
+      expect(first.removed).not.toContain(a.sessionId);
+    } finally {
+      await frames.stop();
+    }
+  });
+
   it("emits a row when an attached client count changes", async () => {
     const a = await manager.create({ cwd: "/w", agentId: "claude-code" });
     const res = await fetch(

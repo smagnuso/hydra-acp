@@ -907,7 +907,7 @@ export const sessionsGadget: Gadget = {
     if (blocked > 0) {
       return `${blocked} blocked`;
     }
-    return cold > 0 ? `${live} live, ${cold} unread` : `${live} live`;
+    return cold > 0 ? `${live} live, ${cold} cold` : `${live} live`;
   },
   versionKey: (s, ctx) =>
     `${ctx.width}|` +

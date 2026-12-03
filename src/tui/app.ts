@@ -98,6 +98,7 @@ import {
   fetchRemoteInfo,
   createSessionOnRemote,
   markSessionRead,
+  mergeSessionListPage,
   mergeSessionStreamFrame,
   pickMostRecent,
   renameSession,
@@ -904,15 +905,12 @@ interface ViewPrefs {
   // carried in the prefs container like every other toggle, or ^S is
   // silently undone by the next session switch.
   sidebarVisible: boolean;
-  // The warm rows behind the sidebar's sessions block. Carried across a
-  // session switch so the new sidebar opens with the list already in it
-  // instead of an empty block that fills in after its first fetch.
-  liveSessionRows: DiscoveredSession[];
-  // Cold sessions nobody has read, listed with the warm rows, and the
-  // cursor they were read at: a switch resumes from it instead of making
-  // the daemon read every cold record again.
-  coldUnreadRows: DiscoveredSession[];
-  coldUnreadCursor?: number;
+  // Every session, as the session stream last left it, and the cursor it
+  // was read at. Carried across a switch so the next session resumes the
+  // stream from the cursor instead of reading every record again, and its
+  // sidebar opens with the list already in it.
+  sessionRows: DiscoveredSession[];
+  sessionCursor?: number;
   // In-process memory of the last agent the user picked in the new-session
   // agent prompt (including the picker composer's click-to-switch label).
   // Used to highlight that row first on the next prompt so they don't have
@@ -1407,8 +1405,7 @@ export async function runTuiApp(opts: TuiOptions): Promise<void> {
     defaultEnterAction: config.tui.defaultEnterAction,
     sidebarVisible: config.tui.sidebar.enabled,
     sidebarCollapsed: [],
-    liveSessionRows: [],
-    coldUnreadRows: [],
+    sessionRows: [],
   };
   // Picker filter toggles (cwd-only, host) are mutated in place by the
   // picker so re-opening via ^p restores the same filtered view the
@@ -4099,16 +4096,12 @@ async function runSession(
     onSidebarCollapseChange: (gadget, collapsed) => {
       viewPrefs.sidebarCollapsed = screenRef?.sidebarCollapsedIds() ?? [];
       if (collapsed) {
-        if (gadget === "sessions") {
-          stopLiveSessionsStream();
-        }
         return;
       }
       if (gadget === "git") {
         pollGitOnce();
       } else if (gadget === "sessions") {
-        startLiveSessionsStream();
-        pollLiveSessionsOnce();
+        publishLiveSessions();
       } else if (gadget === "resources") {
         // Drop the CPU baseline: it was taken before the fold, so
         // differencing against it would spread however long the gadget
@@ -4570,8 +4563,15 @@ async function runSession(
     return blocks;
   };
 
-  // Warmed now so the first "@" already has sessions to offer.
-  const sessionSource = createSessionSource(() => listSessions(target));
+  // See "sessions" below; declared here because @-mentions read them first.
+  let sessionRows: DiscoveredSession[] = viewPrefs.sessionRows;
+  let sessionStreamHealthy = false;
+
+  // The session stream's rows, once any have arrived; a full read only
+  // before the first. Warmed now so the first "@" has sessions to offer.
+  const sessionSource = createSessionSource(async () =>
+    viewPrefs.sessionCursor !== undefined ? sessionRows : listSessions(target),
+  );
   void sessionSource.get();
 
   const tabCompleter = createTabCompleter(
@@ -6382,7 +6382,7 @@ async function runSession(
     // snapshot into the next session's sidebar.
     stopSidebarTicker();
     stopGitPoll();
-    stopLiveSessionsStream();
+    stopSessionStream();
     if (scriptTicker !== null) {
       clearInterval(scriptTicker);
       scriptTicker = null;
@@ -9588,58 +9588,37 @@ async function runSession(
     );
   };
 
-  // ── live sessions ────────────────────────────────────────────────────
+  // ── sessions ─────────────────────────────────────────────────────────
   //
-  // Which live sessions exist and whether any is blocked on the user.
-  // Pushed over the daemon's /v1/sessions/stream when it has one, with a
-  // slow poll (status=warm, answered from memory) as a backstop; against a
-  // daemon without the stream the poll is the only source, at its fast
-  // cadence.
-  let liveSessionsPollInFlight = false;
+  // One copy of the session list, pushed over the daemon's
+  // /v1/sessions/stream and carried across switches with its cursor, so a
+  // switch resumes with only what changed instead of reading every record
+  // again. The sidebar, the next/prev cycle and @-mentions all read it. A
+  // slow poll backstops the stream; against a daemon without the stream the
+  // poll is the only source, at its fast cadence.
+  let sessionsPollInFlight = false;
 
-  // The warm rows behind the sidebar's sessions block. A poll replaces the
-  // whole set; a stream frame merges into it.
-  let liveRows: DiscoveredSession[] = viewPrefs.liveSessionRows;
-
-  const setLiveRows = (rows: DiscoveredSession[]): void => {
-    liveRows = rows;
-    viewPrefs.liveSessionRows = rows;
+  const setSessionRows = (rows: DiscoveredSession[], cursor: number): void => {
+    sessionRows = rows;
+    viewPrefs.sessionRows = rows;
+    viewPrefs.sessionCursor = cursor;
   };
 
-  let coldUnreadRows: DiscoveredSession[] = viewPrefs.coldUnreadRows;
+  // Cold sessions still worth a row: a turn nobody has read, or marked high
+  // priority. Only unread ones join the next/prev cycle; priority never
+  // clears by itself, so the cycle would wake that session on every lap.
+  const keptCold = (s: DiscoveredSession, forCycle: boolean): boolean =>
+    s.unread === true || (!forCycle && (s.priority ?? 0) > 0);
 
-  const setColdUnread = (rows: DiscoveredSession[], cursor: number): void => {
-    // An older daemon ignores `unread`, so filter again here.
-    coldUnreadRows = rows.filter((s) => s.status === "cold" && s.unread === true);
-    viewPrefs.coldUnreadRows = coldUnreadRows;
-    viewPrefs.coldUnreadCursor = cursor;
-  };
+  const sidebarRows = (): DiscoveredSession[] =>
+    sessionRows.filter((s) => s.status !== "cold" || keptCold(s, false));
 
-  // Warm sessions, then cold ones still unread. A session in both (revived
-  // since the cold set was read) counts as warm.
-  const attentionRows = (): DiscoveredSession[] => {
-    const warm = new Set(liveRows.map((s) => s.sessionId));
-    return [...liveRows, ...coldUnreadRows.filter((s) => !warm.has(s.sessionId))];
-  };
-
-  // Brings the cold unread set up to date from its cursor; reads every cold
-  // record only the first time.
-  const refreshColdUnread = async (): Promise<void> => {
-    const since = viewPrefs.coldUnreadCursor;
-    const page = await listSessionsPage(target, {
-      status: "cold",
-      unread: true,
-      ...(since !== undefined ? { since } : {}),
-    });
-    setColdUnread(
-      since === undefined ? page.sessions : mergeSessionStreamFrame(coldUnreadRows, page),
-      page.cursor,
-    );
-  };
+  const cycleRows = (): DiscoveredSession[] =>
+    sessionRows.filter((s) => s.status !== "cold" || keptCold(s, true));
 
   const publishLiveSessions = (): void => {
     const entries: SidebarLiveSession[] = [];
-    for (const s of attentionRows()) {
+    for (const s of sidebarRows()) {
       entries.push({
         sessionId: s.sessionId,
         current: s.sessionId === resolvedSessionId,
@@ -9663,96 +9642,89 @@ async function runSession(
     screen.setSidebarSnapshot({ liveSessions: entries });
   };
 
-  // Push from the daemon's session stream. While it is healthy the poll
-  // drops to a slow backstop; if the daemon predates the stream, or the
-  // connection is down, the poll runs at its fast cadence as before.
-  let liveStreamAbort: AbortController | null = null;
-  let liveStreamHealthy = false;
-  let coldUnreadStreamHealthy = false;
+  const publishIfShown = (): void => {
+    if (viewPrefs.sidebarVisible && screen.isSidebarGadgetActive("sessions")) {
+      publishLiveSessions();
+    }
+  };
 
-  const startLiveSessionsStream = (): void => {
-    if (liveStreamAbort !== null) {
+  let sessionStreamAbort: AbortController | null = null;
+
+  // Runs for the whole session, not only while the sidebar shows it: the
+  // cycle and @-mentions read the same rows.
+  const startSessionStream = (): void => {
+    if (sessionStreamAbort !== null) {
       return;
     }
     const abort = new AbortController();
-    liveStreamAbort = abort;
+    sessionStreamAbort = abort;
+    const since = viewPrefs.sessionCursor;
+    // The first frame of each connection holds every warm row, like a
+    // `since` page, so warm rows it leaves out are gone. Later frames are
+    // deltas.
+    let firstOfConnection = true;
     void streamSessionPages(target, {
-      status: "warm",
-      signal: abort.signal,
-      onFrame: (frame) => {
-        liveStreamHealthy = true;
-        setLiveRows(mergeSessionStreamFrame(liveRows, frame));
-        publishLiveSessions();
-      },
-      onDisconnect: () => {
-        liveStreamHealthy = false;
-      },
-    }).then((outcome) => {
-      if (outcome === "unsupported") {
-        liveStreamHealthy = false;
-      }
-    });
-    const since = viewPrefs.coldUnreadCursor;
-    void streamSessionPages(target, {
-      status: "cold",
-      unread: true,
       ...(since !== undefined ? { since } : {}),
       signal: abort.signal,
       onFrame: (frame) => {
-        coldUnreadStreamHealthy = true;
-        const base = viewPrefs.coldUnreadCursor === undefined ? [] : coldUnreadRows;
-        setColdUnread(mergeSessionStreamFrame(base, frame), frame.cursor);
-        publishLiveSessions();
+        sessionStreamHealthy = true;
+        let rows: DiscoveredSession[];
+        if (firstOfConnection) {
+          const resumed = viewPrefs.sessionCursor !== undefined;
+          rows = mergeSessionListPage(sessionRows, frame, resumed);
+        } else {
+          rows = mergeSessionStreamFrame(sessionRows, frame);
+        }
+        firstOfConnection = false;
+        setSessionRows(rows, frame.cursor);
+        publishIfShown();
       },
       onDisconnect: () => {
-        coldUnreadStreamHealthy = false;
+        sessionStreamHealthy = false;
+        firstOfConnection = true;
       },
     }).then((outcome) => {
       if (outcome === "unsupported") {
-        coldUnreadStreamHealthy = false;
+        sessionStreamHealthy = false;
       }
     });
   };
 
-  const stopLiveSessionsStream = (): void => {
-    liveStreamAbort?.abort();
-    liveStreamAbort = null;
-    liveStreamHealthy = false;
-    coldUnreadStreamHealthy = false;
+  const stopSessionStream = (): void => {
+    sessionStreamAbort?.abort();
+    sessionStreamAbort = null;
+    sessionStreamHealthy = false;
   };
 
-  // What the next/prev cycle steps through. With both streams up the rows
-  // are already here, so a hop costs no request.
+  const refreshSessions = async (): Promise<void> => {
+    const since = viewPrefs.sessionCursor;
+    const page = await listSessionsPage(target, since !== undefined ? { since } : {});
+    setSessionRows(mergeSessionListPage(sessionRows, page, since !== undefined), page.cursor);
+    publishIfShown();
+  };
+
+  // What the next/prev cycle steps through. With the stream up the rows are
+  // already here, so a hop costs no request.
   const sessionsWantingAttention = async (): Promise<DiscoveredSession[]> => {
-    if (!(liveStreamHealthy && coldUnreadStreamHealthy)) {
-      const [warm] = await Promise.all([
-        listSessions(target, { status: "warm" }),
-        refreshColdUnread().catch(() => undefined),
-      ]);
-      setLiveRows(warm);
+    if (!sessionStreamHealthy) {
+      await refreshSessions();
     }
-    return attentionRows();
+    return cycleRows();
   };
 
-  const pollLiveSessionsOnce = (): void => {
-    if (liveSessionsPollInFlight) {
+  const pollSessionsOnce = (): void => {
+    if (sessionsPollInFlight) {
       return;
     }
-    liveSessionsPollInFlight = true;
-    void (async (): Promise<void> => {
-      try {
-        await Promise.all([
-          listSessions(target, { status: "warm" }).then(setLiveRows),
-          coldUnreadStreamHealthy ? undefined : refreshColdUnread(),
-        ]);
-        publishLiveSessions();
-      } catch {
+    sessionsPollInFlight = true;
+    void refreshSessions()
+      .catch(() => {
         // Daemon unreachable or slow: keep the last known list rather than
         // blanking the block, which would read as "no other sessions".
-      } finally {
-        liveSessionsPollInFlight = false;
-      }
-    })();
+      })
+      .finally(() => {
+        sessionsPollInFlight = false;
+      });
   };
 
   // ── resource sampling ────────────────────────────────────────────────
@@ -9801,8 +9773,10 @@ async function runSession(
     // With the session stream up, the warm set is complete and its rows
     // change whenever the agent is swapped or restarted, so the pid needs no
     // request of its own. A session absent from the set has no live agent.
-    if (liveStreamHealthy) {
-      const row = liveRows.find((s) => s.sessionId === resolvedSessionId);
+    if (sessionStreamHealthy) {
+      const row = sessionRows.find(
+        (s) => s.sessionId === resolvedSessionId && s.status !== "cold",
+      );
       agentPid = typeof row?.agentPid === "number" ? row.agentPid : null;
       return;
     }
@@ -9907,16 +9881,11 @@ async function runSession(
     if (!screen.isSidebarGadgetActive("sessions")) {
       return;
     }
-    // Paint what the last session knew right away; the stream and poll
-    // below correct it.
+    // Paint what the stream last left; it keeps the rows current.
     publishLiveSessions();
-    startLiveSessionsStream();
-    pollLiveSessionsOnce();
   };
 
   const stopLiveSessionsPoll = (): void => {
-    stopLiveSessionsStream();
-    setLiveRows([]);
     screen.setSidebarSnapshot({ liveSessions: [] });
   };
 
@@ -9975,13 +9944,13 @@ async function runSession(
       }
       if (
         sidebarTickCount %
-          (liveStreamHealthy
+          (sessionStreamHealthy
             ? LIVE_SESSIONS_BACKSTOP_TICKS
             : LIVE_SESSIONS_TICKS) ===
           0 &&
         screen.isSidebarGadgetActive("sessions")
       ) {
-        pollLiveSessionsOnce();
+        pollSessionsOnce();
       }
       if (slowTick && screen.isSidebarGadgetActive("resources")) {
         // The agent pid can change under us (agent swap, crash-restart), so
@@ -10944,13 +10913,10 @@ async function runSession(
       replayedPromptTexts.push(event.text);
     }
   }
-  // Fetch the live-session list now rather than after the drain, so it
-  // arrives while the replay renders instead of after it.
-  if (viewPrefs.sidebarVisible && screen.isSidebarGadgetActive("sessions")) {
-    publishLiveSessions();
-    startLiveSessionsStream();
-    pollLiveSessionsOnce();
-  }
+  // Open the session stream now rather than after the drain, so its first
+  // frame arrives while the replay renders instead of after it.
+  publishIfShown();
+  startSessionStream();
   screen.pauseRepaint();
   // Open the column before the replay so the transcript is laid out at its
   // final width once, instead of painting full width and then reflowing
