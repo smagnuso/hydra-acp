@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sortLiveSessions } from "./gadgets.js";
+import { sortLiveSessions, stepLiveSession } from "./gadgets.js";
 
 const row = (id: string, o: Partial<{ blocked: boolean; busy: boolean; armed: boolean }> = {}) => ({
   id,
@@ -16,5 +16,30 @@ describe("sortLiveSessions", () => {
     const ids = (l: typeof a) => sortLiveSessions(l, (e) => e.id).map((e) => e.id);
     expect(ids(a)).toEqual(["b", "a", "c"]);
     expect(ids(b)).toEqual(["b", "a", "c"]);
+  });
+});
+
+describe("stepLiveSession", () => {
+  const live = [row("b", { busy: true }), row("a"), row("d")];
+
+  it("steps through the sorted order and wraps", () => {
+    expect(stepLiveSession(live, "a", "next")).toBe("d");
+    expect(stepLiveSession(live, "d", "next")).toBe("b");
+    expect(stepLiveSession(live, "b", "prev")).toBe("d");
+  });
+
+  it("steps from where a cold current session would sort", () => {
+    expect(stepLiveSession(live, "c", "next")).toBe("d");
+    expect(stepLiveSession(live, "c", "prev")).toBe("a");
+  });
+
+  it("leaves a cold session for the only live one", () => {
+    expect(stepLiveSession([row("a")], "c", "next")).toBe("a");
+    expect(stepLiveSession([row("a")], "c", "prev")).toBe("a");
+  });
+
+  it("has nowhere to go when the current session is the only one", () => {
+    expect(stepLiveSession([row("a")], "a", "next")).toBeUndefined();
+    expect(stepLiveSession([], "c", "next")).toBeUndefined();
   });
 });

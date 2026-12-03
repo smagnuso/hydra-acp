@@ -177,7 +177,7 @@ import {
   sanitizeProcessOutput,
   sidebarGadgetId,
 } from "./sidebar/process-gadget.js";
-import { sortLiveSessions } from "./sidebar/gadgets.js";
+import { stepLiveSession } from "./sidebar/gadgets.js";
 import { expandSidebarGadgets } from "./sidebar/registry.js";
 import {
   InputDispatcher,
@@ -6851,22 +6851,20 @@ async function runSession(
       return;
     // status=warm: this only ever looks at live sessions, so there's no
     // reason to make the daemon walk the store for the cold ones.
-    const live = sortLiveSessions(
-      (await listSessions(target, { status: "warm" })).map((s) => ({
-        s,
+    const live = await listSessions(target, { status: "warm" });
+    const nextId = stepLiveSession(
+      live.map((s) => ({
+        id: s.sessionId,
         busy: s.busy === true,
         armed: (s.armedTasks ?? 0) > 0,
         blocked: s.awaitingInput === true,
       })),
-      (e) => e.s.sessionId,
-    ).map((e) => e.s);
-    if (live.length <= 1)
+      resolvedSessionId,
+      direction,
+    );
+    const next = live.find((s) => s.sessionId === nextId);
+    if (!next)
       return;
-    const idx = live.findIndex((s) => s.sessionId === resolvedSessionId);
-    const step = direction === "prev" ? -1 : 1;
-    const baseIdx = idx === -1 ? 0 : idx;
-    const nextIdx = (baseIdx + step + live.length) % live.length;
-    const next = live[nextIdx]!;
     const resume = finishSession;
     finishSession = null;
     // Full teardown: without it, SIGCONT/timer/screen listeners registered

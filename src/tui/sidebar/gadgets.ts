@@ -866,6 +866,27 @@ export function sortLiveSessions<
   });
 }
 
+// The id a next/prev cycle lands on, or undefined when there is nowhere
+// else to go. A cold current session is absent from the live list, so it
+// is slotted back in where it would sort; stepping from a guessed index
+// would skip a neighbour, and with one other live session never move.
+export function stepLiveSession(
+  live: readonly { id: string; blocked: boolean; busy: boolean; armed: boolean }[],
+  currentId: string,
+  direction: "next" | "prev",
+): string | undefined {
+  const rows = live.some((e) => e.id === currentId)
+    ? live
+    : [...live, { id: currentId, blocked: false, busy: false, armed: false }];
+  const ids = sortLiveSessions(rows, (e) => e.id).map((e) => e.id);
+  if (ids.length <= 1) {
+    return undefined;
+  }
+  const idx = ids.indexOf(currentId);
+  const step = direction === "prev" ? -1 : 1;
+  return ids[(idx + step + ids.length) % ids.length];
+}
+
 export const sessionsGadget: Gadget = {
   id: "sessions",
   title: "sessions",
