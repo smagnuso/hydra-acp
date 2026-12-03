@@ -4236,6 +4236,41 @@ describe("Session", () => {
       expect(session.attachedCount).toBe(0);
     });
 
+    it("/hydra priority toggles, sets and clears the priority", async () => {
+      const { session } = makeSession("hydra_session_PR", "u_PR");
+      const { client: alice, stream } = makeClient();
+      session.attach(alice, "full");
+      const changes: Array<number | undefined> = [];
+      session.onPriorityChange((p) => changes.push(p));
+      const run = (text: string) =>
+        session.prompt(alice.clientId, { prompt: [{ type: "text", text }] });
+      const replies = (): string[] =>
+        stream.sent.flatMap((m) => {
+          const text =
+            "method" in m && m.method === "session/update"
+              ? (m.params as { update?: { content?: { text?: string } } } | undefined)
+                  ?.update?.content?.text
+              : undefined;
+          return text?.startsWith("priority: ") ? [text] : [];
+        });
+
+      await run("/hydra priority");
+      expect(session.priority).toBe(1);
+      await run("/hydra priority high");
+      expect(session.priority).toBe(1);
+      await run("/hydra priority");
+      expect(session.priority).toBeUndefined();
+      await run("/hydra priority normal");
+      expect(session.priority).toBeUndefined();
+      expect(changes).toEqual([1, undefined]);
+      expect(replies()).toEqual([
+        "priority: high",
+        "priority: high",
+        "priority: normal",
+        "priority: normal",
+      ]);
+    });
+
     it("unknown /hydra verbs throw", async () => {
       const { session } = makeSession("hydra_session_HX", "u_HX");
       const { client: alice } = makeClient();

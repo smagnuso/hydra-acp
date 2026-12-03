@@ -37,6 +37,10 @@ describe("InputDispatcher", () => {
     expect(new InputDispatcher().feed(k("alt-k"))).toEqual([{ type: "park-session" }]);
   });
 
+  it("alt-i toggles priority", () => {
+    expect(new InputDispatcher().feed(k("alt-i"))).toEqual([{ type: "toggle-priority" }]);
+  });
+
   it("state() aliases the live buffer — callers must snapshot to detect in-place mutation", () => {
     // ^K at col=0 with content rewrites the current line without moving
     // row/col. Callers that compare before/after via state() will miss

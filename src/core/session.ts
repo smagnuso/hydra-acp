@@ -8047,6 +8047,8 @@ export class Session {
         case "tag":
         case "untag":
           return this.runTagCommand(first === "untag", remainder);
+        case "priority":
+          return this.runPriorityCommand(remainder);
         case "compact":
           return inline ? this.runCompactCommandInline(remainder) : this.runCompactCommand(remainder);
         case "uncompact":
@@ -9174,6 +9176,28 @@ export class Session {
     this.broadcastSyntheticText(
       now.length > 0 ? `tags: ${now.map((t) => `#${t}`).join(" ")}` : "no tags",
     );
+    return Promise.resolve({ stopReason: "end_turn" });
+  }
+
+  // "/hydra priority [high|normal]"; with no arg, toggles.
+  private runPriorityCommand(arg: string): Promise<unknown> {
+    const word = arg.toLowerCase();
+    const high = (this._priority ?? 0) > 0;
+    let next: boolean;
+    if (word === "") {
+      next = !high;
+    } else if (word === "high") {
+      next = true;
+    } else if (word === "normal") {
+      next = false;
+    } else {
+      this.broadcastSyntheticText("usage: /hydra priority [high | normal]");
+      return Promise.resolve({ stopReason: "end_turn" });
+    }
+    if (next !== high) {
+      this.setPriority(next ? 1 : undefined);
+    }
+    this.broadcastSyntheticText(next ? "priority: high" : "priority: normal");
     return Promise.resolve({ stopReason: "end_turn" });
   }
 

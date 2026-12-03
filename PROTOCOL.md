@@ -670,7 +670,7 @@ Response: `202` accepted, `404` on unknown session.
 { "priority": 1 }
 ```
 
-User-set sort weight: a positive integer floats the session to the top of the picker; `0` or `null` clears it. Works on live and cold sessions.
+User-set sort weight: a positive integer floats the session to the top of the picker; `0` or `null` clears it. Over a prompt, `/hydra priority high` sets it to `1`, `/hydra priority normal` clears it, and `/hydra priority` alone toggles. Works on live and cold sessions.
 
 Response: `204` on success, `400` if not a non-negative integer or `null`, `404` on unknown session.
 

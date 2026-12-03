@@ -91,6 +91,7 @@ import {
 import {
   forkSession,
   killSession,
+  setSessionPriority,
   listSessions,
   listSessionsPage,
   listAgents,
@@ -1074,6 +1075,7 @@ const HELP_ENTRIES_TAIL: ReadonlyArray<readonly [string, string] | null> = [
   ["Alt+N / Alt+Tab / ^↓", "next warm session (list order)"],
   ["Alt+P / ^↑", "previous warm session (list order)"],
   ["Alt+K", "park this session (send it cold) and go to the next warm one"],
+  ["Alt+I", "toggle high priority on this session (also /hydra priority)"],
   ["^T", "transpose chars mid-line; otherwise show / hide thoughts"],
   ["^S", "show / hide sidebar (with an empty draft; amends otherwise)"],
   ["^V", "paste image from clipboard"],
@@ -6914,6 +6916,13 @@ async function runSession(
       screen.notify("parked; no other live session");
   };
 
+  const togglePriority = async (): Promise<void> => {
+    const row = sessionRows.find((s) => s.sessionId === resolvedSessionId);
+    const raise = (row?.priority ?? 0) <= 0;
+    await setSessionPriority(target, resolvedSessionId, raise ? 1 : null);
+    screen.notify(raise ? "priority: high" : "priority: normal");
+  };
+
   // A rewind dropped turns this screen shows, and the scrollback cannot
   // be cut at a turn (its lines carry no messageIds). Reopening the same
   // session rebuilds the transcript from a full replay, the way a session
@@ -7162,6 +7171,11 @@ async function runSession(
       case "park-session":
         void parkSession().catch((err: Error) => {
           screen.notify(`park failed: ${err.message}`);
+        });
+        return;
+      case "toggle-priority":
+        void togglePriority().catch((err: Error) => {
+          screen.notify(`priority failed: ${err.message}`);
         });
         return;
       case "toggle-options":

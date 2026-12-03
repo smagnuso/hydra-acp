@@ -81,6 +81,13 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
     description: "Remove tags from this session",
   },
   {
+    verb: "priority",
+    name: "hydra priority",
+    argsHint: "[high | normal]",
+    description:
+      "Mark this session high priority (floats it to the top of the picker and keeps it in the sidebar list when it goes cold) or back to normal; with no args, toggles.",
+  },
+  {
     verb: "fork",
     name: "hydra fork",
     argsHint: "[--verbatim] [prompt]",
