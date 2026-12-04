@@ -177,14 +177,26 @@ export async function promptForImportCwd(
   // window has scrolled off the left.
   let scrollOffset = 0;
 
+  // Blank one row inside the box and redraw its right border. Not
+  // eraseLineAfter: as an overlay, whatever sits right of the box (the
+  // chat's sidebar) would be wiped to the edge of the screen.
+  const clearBoxRow = (y: number): void => {
+    if (!layout) {
+      return;
+    }
+    const right = layout.x + layout.w - 1;
+    term.moveTo(layout.contentX, y);
+    term.noFormat(" ".repeat(Math.max(0, right - layout.contentX)));
+    term.moveTo(right, y);
+    paint(term, "box-border", "│");
+  };
+
   const paintInputRow = (rowOffset?: number): void => {
     if (!layout) {
       return;
     }
     const r = rowOffset ?? inputRow();
-    term.moveTo(layout.contentX, layout.contentY + r).eraseLineAfter();
-    term.moveTo(layout.x + layout.w - 1, layout.contentY + r);
-    paint(term, "box-border", "│");
+    clearBoxRow(layout.contentY + r);
     // Single leading space of padding; the intro line above ("Pick a
     // local cwd for this session:" / "New cwd for the picker …")
     // already establishes what's being edited, so no "cwd:" label.
@@ -264,17 +276,13 @@ export async function promptForImportCwd(
       return;
     }
     const matchRow = layout.contentY + inputRow() + 1;
-    term.moveTo(layout.contentX, matchRow).eraseLineAfter();
-    term.moveTo(layout.x + layout.w - 1, matchRow);
-    paint(term, "box-border", "│");
+    clearBoxRow(matchRow);
     if (matchesLine !== null) {
       term.moveTo(layout.contentX, matchRow);
       paint(term, "modal-hint", ` ${truncate(matchesLine, layout.contentW - 2)}`);
     }
     const errRow = inputRow() + 2;
-    term.moveTo(layout.contentX, layout.contentY + errRow).eraseLineAfter();
-    term.moveTo(layout.x + layout.w - 1, layout.contentY + errRow);
-    paint(term, "box-border", "│");
+    clearBoxRow(layout.contentY + errRow);
     const screenRow = layout.contentY + errRow;
     term.moveTo(layout.contentX, screenRow);
     if (errorLine !== null) {
