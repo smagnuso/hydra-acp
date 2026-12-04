@@ -267,7 +267,13 @@ export function listLiveHydraTtys(): LiveTtyEntry[] {
 // validate the path (absolute, and an existing directory) mask most of it,
 // but a spec using a real temp dir would silently repoint the developer's
 // own pane — and a host may persist that cwd.
-export function publishReportedCwd(cwd: string): void {
+// `remote` marks a directory on another machine (a `hydra remote` session):
+// it is still reported, but without iTerm2's this-machine token, so iTerm2
+// never starts a new split in it.
+export function publishReportedCwd(
+  cwd: string,
+  opts: { remote?: boolean; bootSessionUuid?: () => string | null } = {},
+): void {
   // path.isAbsolute, not a leading "/": the guard means "absolute", and
   // spelling it the POSIX way silently disabled OSC 7 cwd reporting
   // entirely on Windows, where every absolute path starts with a drive
@@ -277,7 +283,9 @@ export function publishReportedCwd(cwd: string): void {
   if (!absolute || !process.stdout.isTTY) {
     return;
   }
-  const token = itermMachineIdToken(process.env, process.platform);
+  const token = opts.remote
+    ? null
+    : itermMachineIdToken(process.env, process.platform, opts.bootSessionUuid);
   const query = token ? `?machineID=${token}` : "";
   process.stdout.write(`${OSC}7;${fileUriForCwd(cwd)}${query}${ST}`);
   if (conemuCwdReportingHost(process.env, process.platform) && isSafeConemuPath(cwd)) {
@@ -297,14 +305,18 @@ export function publishReportedCwd(cwd: string): void {
 // Gated on TERM_PROGRAM=iTerm.app on darwin. Inside tmux TERM_PROGRAM is
 // "tmux", which matters: tmux stores the OSC 7 string verbatim as
 // pane_path, so a query there would corrupt it. Other OSC 7 consumers never
-// see the query at all. Returns null when the identity can't be computed,
-// which degrades to the plain report.
+// see the query at all. Skipped over ssh, where TERM_PROGRAM can be
+// forwarded but this kernel is not the terminal's. Returns null when the
+// identity can't be computed, which degrades to the plain report.
 export function itermMachineIdToken(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   bootSessionUuid: () => string | null = readBootSessionUuid,
 ): string | null {
   if (platform !== "darwin" || env["TERM_PROGRAM"] !== "iTerm.app") {
+    return null;
+  }
+  if (env["SSH_CONNECTION"] || env["SSH_TTY"]) {
     return null;
   }
   const uuid = bootSessionUuid();
@@ -327,7 +339,9 @@ function readBootSessionUuid(): string | null {
     const r = spawnSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
+      // Runs on the render path the first time; a stuck sysctl must not
+      // freeze the UI for long. Timing out just drops the token.
+      timeout: 250,
     });
     const out = r.status === 0 ? r.stdout.trim() : "";
     if (out) {

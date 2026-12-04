@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { fileUrlForPath } from "./format.js";
+import { fileUriForCwd, fileUrlForPath } from "./format.js";
 import { thisMachine } from "../core/machine.js";
 import stringWidth from "string-width";
 import type { Terminal } from "terminal-kit";
@@ -4446,6 +4446,24 @@ describe("OSC 7 session cwd reporting", () => {
     const out = captureStdout(() => {
       screen.setSessionbar({ sessionId: "s1", title: "t" });
     });
+    expect(osc7Of(out)).toEqual([]);
+  });
+
+  // app.ts restores on a clean exit; a crash only runs the emergency handler.
+  it("reports the process cwd again when the process exits without cleanup", () => {
+    const screen = makeScreen();
+    screen.start();
+    screen.setSessionbar({ sessionId: "s1", cwd: "/home/me/dev" });
+    const onExit = (screen as unknown as { onProcessExit: () => void }).onProcessExit;
+    const out = captureStdout(() => onExit());
+    expect(osc7Of(out)).toEqual([fileUriForCwd(process.cwd())]);
+  });
+
+  it("leaves OSC 7 alone on exit when no session cwd was reported", () => {
+    const screen = makeScreen();
+    screen.start();
+    const onExit = (screen as unknown as { onProcessExit: () => void }).onProcessExit;
+    const out = captureStdout(() => onExit());
     expect(osc7Of(out)).toEqual([]);
   });
 });

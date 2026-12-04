@@ -157,6 +157,31 @@ describe("iTerm2 machineID token", () => {
   it("is omitted when the boot session id is unavailable", () => {
     expect(itermMachineIdToken({ TERM_PROGRAM: "iTerm.app" }, "darwin", () => null)).toBeNull();
   });
+
+  it("is omitted over ssh, where this kernel is not the terminal's", () => {
+    const id = () => uuid;
+    expect(
+      itermMachineIdToken({ TERM_PROGRAM: "iTerm.app", SSH_CONNECTION: "1 2 3 4" }, "darwin", id),
+    ).toBeNull();
+    expect(
+      itermMachineIdToken({ TERM_PROGRAM: "iTerm.app", SSH_TTY: "/dev/ttys001" }, "darwin", id),
+    ).toBeNull();
+  });
+
+  it("is attached to a local session's report but not a remote one's", async () => {
+    process.env["TERM_PROGRAM"] = "iTerm.app";
+    delete process.env["SSH_CONNECTION"];
+    delete process.env["SSH_TTY"];
+    const bootSessionUuid = () => uuid;
+    const local = await onPlatform("darwin", () =>
+      captureStdout(() => publishReportedCwd("/Users/me/proj", { bootSessionUuid })),
+    );
+    const remote = await onPlatform("darwin", () =>
+      captureStdout(() => publishReportedCwd("/Users/me/proj", { remote: true, bootSessionUuid })),
+    );
+    expect(local).toBe(`\x1b]7;file:///Users/me/proj?machineID=${expected}\x1b\\`);
+    expect(remote).toBe("\x1b]7;file:///Users/me/proj\x1b\\");
+  });
 });
 
 describe("restoreReportedCwd", () => {

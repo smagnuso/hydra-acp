@@ -56,7 +56,7 @@ import {
   reportSessionbar,
   setReportSuspended,
 } from "./term-host/report.js";
-import { publishReportedCwd } from "./terminal-user-var.js";
+import { publishReportedCwd, restoreReportedCwd } from "./terminal-user-var.js";
 import { fileUrlForPath, formatElapsed, formatWallClock } from "./format.js";
 import type { FormattedLine, Style } from "./format.js";
 
@@ -1660,9 +1660,13 @@ export class Screen {
       return;
     }
     this.emergencyCleanupInstalled = true;
-    this.onProcessExit = () => emergencyTerminalReset();
+    this.onProcessExit = () => {
+      emergencyTerminalReset();
+      this.restoreReportedCwdOnCrash();
+    };
     this.onProcessSignal = (sig) => {
       emergencyTerminalReset();
+      this.restoreReportedCwdOnCrash();
       process.off(sig, this.onProcessSignal!);
       process.kill(process.pid, sig);
     };
@@ -1675,6 +1679,20 @@ export class Screen {
     process.on("SIGTERM", this.onProcessSignal);
     process.on("SIGHUP", this.onProcessSignal);
     process.on("uncaughtException", this.onProcessUncaught);
+  }
+
+  // iTerm2 stops tracking the shell's own directory once it trusts a report
+  // from us, so a crash that skipped app.ts's restoreReportedCwd would leave
+  // new splits opening in the last session's directory.
+  private restoreReportedCwdOnCrash(): void {
+    if (this.lastReportedCwd === null) {
+      return;
+    }
+    try {
+      restoreReportedCwd();
+    } catch {
+      // stdout might already be closed.
+    }
   }
 
   private uninstallEmergencyCleanup(): void {
@@ -2759,7 +2777,7 @@ export class Screen {
       return;
     }
     this.lastReportedCwd = cwd;
-    publishReportedCwd(cwd);
+    publishReportedCwd(cwd, { remote: isRemoteSession(this.sessionbar) });
   }
 
   setBanner(banner: Partial<BannerState>): void {
