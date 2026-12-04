@@ -67,9 +67,12 @@ describe("/hydra cd", () => {
     expect((await store.read(session.sessionId)).cwd).toBe(to);
 
     const request = session.agent.connection.request as ReturnType<typeof vi.fn>;
+    // Read the text itself: JSON-encoding would double a Windows path's
+    // backslashes and the raw path would never match.
     const seed = request.mock.calls
       .filter(([method]) => method === "session/prompt")
-      .map(([, params]) => JSON.stringify(params))
+      .flatMap(([, params]) => (params as { prompt: Array<{ text?: string }> }).prompt)
+      .map((block) => block.text ?? "")
       .join("\n");
     expect(seed).toContain(`[Situation] The user moved this session from ${from} to ${to}`);
   });
