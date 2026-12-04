@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  hasWaylandDataControl,
+  waylandDataControl,
   resetWaylandDataControlCache,
   waylandSocketPath,
 } from "./wayland-data-control.js";
@@ -34,13 +34,18 @@ function event(sender: number, opcode: number, body: Buffer): Buffer {
   return Buffer.concat([u32(sender), u32(((8 + body.length) << 16) | opcode), body]);
 }
 
-function registryGlobals(globals: string[]): Buffer {
+function registryGlobals(globals: Array<string | [string, number]>): Buffer {
   return Buffer.concat(
-    globals.map((iface, i) =>
-      event(2, 0, Buffer.concat([u32(i + 1), wlString(iface), u32(1)])),
-    ),
+    globals.map((g, i) => {
+      const [iface, version] = typeof g === "string" ? [g, 1] : g;
+      return event(2, 0, Buffer.concat([u32(i + 1), wlString(iface), u32(version)]));
+    }),
   );
 }
+
+const BOTH = { clipboard: true, primary: true };
+const CLIPBOARD_ONLY = { clipboard: true, primary: false };
+const NONE = { clipboard: false, primary: false };
 
 const callbackDone = event(3, 0, u32(1));
 
@@ -126,34 +131,41 @@ describe("waylandSocketPath", () => {
 
 // The fake compositor listens on a filesystem Unix socket path, which
 // Node on Windows treats as a named pipe name and refuses (EACCES).
-describe.skipIf(process.platform === "win32")("hasWaylandDataControl", () => {
-  it("is true when the compositor advertises ext_data_control_manager_v1", async () => {
+describe.skipIf(process.platform === "win32")("waylandDataControl", () => {
+  it("covers both selections with ext_data_control_manager_v1", async () => {
     const fake = await fakeCompositor(
       Buffer.concat([
         registryGlobals(["wl_compositor", "ext_data_control_manager_v1", "wl_seat"]),
         callbackDone,
       ]),
     );
-    await expect(hasWaylandDataControl(envFor(fake))).resolves.toBe(true);
+    await expect(waylandDataControl(envFor(fake))).resolves.toEqual(BOTH);
   });
 
-  it("is true for the wlroots zwlr_data_control_manager_v1", async () => {
+  it("covers both selections with zwlr_data_control_manager_v1 version 2", async () => {
     const fake = await fakeCompositor(
-      Buffer.concat([registryGlobals(["zwlr_data_control_manager_v1"]), callbackDone]),
+      Buffer.concat([registryGlobals([["zwlr_data_control_manager_v1", 2]]), callbackDone]),
     );
-    await expect(hasWaylandDataControl(envFor(fake))).resolves.toBe(true);
+    await expect(waylandDataControl(envFor(fake))).resolves.toEqual(BOTH);
   });
 
-  it("is false when no data-control global is advertised", async () => {
+  it("covers only the clipboard with zwlr_data_control_manager_v1 version 1", async () => {
+    const fake = await fakeCompositor(
+      Buffer.concat([registryGlobals([["zwlr_data_control_manager_v1", 1]]), callbackDone]),
+    );
+    await expect(waylandDataControl(envFor(fake))).resolves.toEqual(CLIPBOARD_ONLY);
+  });
+
+  it("covers nothing when no data-control global is advertised", async () => {
     const fake = await fakeCompositor(
       Buffer.concat([registryGlobals(["wl_compositor", "wl_seat", "wl_data_device_manager"]), callbackDone]),
     );
-    await expect(hasWaylandDataControl(envFor(fake))).resolves.toBe(false);
+    await expect(waylandDataControl(envFor(fake))).resolves.toEqual(NONE);
   });
 
   it("sends wl_display.get_registry then wl_display.sync", async () => {
     const fake = await fakeCompositor(Buffer.concat([registryGlobals([]), callbackDone]));
-    await hasWaylandDataControl(envFor(fake));
+    await waylandDataControl(envFor(fake));
     expect(fake.requests[0]).toEqual(
       Buffer.concat([
         u32(1), u32((12 << 16) | 1), u32(2),
@@ -167,35 +179,37 @@ describe.skipIf(process.platform === "win32")("hasWaylandDataControl", () => {
       Buffer.concat([registryGlobals(["wl_shm", "ext_data_control_manager_v1"]), callbackDone]),
       { byteByByte: true },
     );
-    await expect(hasWaylandDataControl(envFor(fake))).resolves.toBe(true);
+    await expect(waylandDataControl(envFor(fake))).resolves.toEqual(BOTH);
   });
 
-  it("is false on a wl_display.error", async () => {
+  it("covers nothing on a wl_display.error", async () => {
     const fake = await fakeCompositor(
       event(1, 0, Buffer.concat([u32(1), u32(0), wlString("bad request")])),
     );
-    await expect(hasWaylandDataControl(envFor(fake))).resolves.toBe(false);
+    await expect(waylandDataControl(envFor(fake))).resolves.toEqual(NONE);
   });
 
-  it("is false when the compositor never answers", async () => {
+  it("covers nothing when the compositor never answers, and asks again next time", async () => {
     const fake = await fakeCompositor(null);
-    await expect(hasWaylandDataControl(envFor(fake), { timeoutMs: 50 })).resolves.toBe(false);
+    await expect(waylandDataControl(envFor(fake), { timeoutMs: 50 })).resolves.toEqual(NONE);
+    await expect(waylandDataControl(envFor(fake), { timeoutMs: 50 })).resolves.toEqual(NONE);
+    expect(fake.connections()).toBe(2);
   });
 
-  it("is false when there is no socket", async () => {
+  it("covers nothing when there is no socket", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hydra-wl-probe-"));
     cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
     await expect(
-      hasWaylandDataControl({ WAYLAND_DISPLAY: "wayland-missing", XDG_RUNTIME_DIR: dir }),
-    ).resolves.toBe(false);
+      waylandDataControl({ WAYLAND_DISPLAY: "wayland-missing", XDG_RUNTIME_DIR: dir }),
+    ).resolves.toEqual(NONE);
   });
 
   it("asks the compositor once per socket", async () => {
     const fake = await fakeCompositor(
       Buffer.concat([registryGlobals(["ext_data_control_manager_v1"]), callbackDone]),
     );
-    await hasWaylandDataControl(envFor(fake));
-    await hasWaylandDataControl(envFor(fake));
+    await waylandDataControl(envFor(fake));
+    await waylandDataControl(envFor(fake));
     expect(fake.connections()).toBe(1);
   });
 });

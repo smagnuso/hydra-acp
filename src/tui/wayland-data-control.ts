@@ -1,25 +1,39 @@
-// Detects whether the Wayland compositor offers a data-control protocol
-// (`ext_data_control_manager_v1` or the older
-// `zwlr_data_control_manager_v1`). wl-copy / wl-paste use it to reach the
-// clipboard without a window; without it they map a small surface to get
+// Detects which selections the Wayland compositor exposes through a
+// data-control protocol (`ext_data_control_manager_v1` or the older
+// `zwlr_data_control_manager_v1`). wl-copy / wl-paste use it to reach a
+// selection without a window; without it they map a small surface to get
 // keyboard focus, which flickers focus away from the terminal. So the
-// clipboard code prefers wl-clipboard only when this says yes, and falls
-// back to xclip (through XWayland) otherwise.
+// clipboard code prefers wl-clipboard for a selection only when this says
+// it is covered, and uses xclip (through XWayland) otherwise. PRIMARY is
+// reported separately because zwlr only gained it in version 2.
 //
 // The check speaks just enough of the Wayland wire protocol to list the
 // registry: wl_display.get_registry, then wl_display.sync, collecting
 // wl_registry.global events until the sync callback fires. Any failure
-// (no socket, refused, garbage, timeout) answers false, which keeps the
-// xclip-first behavior. Results are cached per socket path.
+// (no socket, refused, garbage, timeout) answers "none", which keeps the
+// xclip-first behavior. Only a complete answer from the compositor is
+// cached (per socket path); a timeout or connection error is retried on
+// the next call.
 
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-const DATA_CONTROL_GLOBALS = new Set([
-  "ext_data_control_manager_v1",
-  "zwlr_data_control_manager_v1",
-]);
+export interface DataControlSupport {
+  clipboard: boolean;
+  primary: boolean;
+}
+
+export const NO_DATA_CONTROL: DataControlSupport = Object.freeze({
+  clipboard: false,
+  primary: false,
+});
+
+// The lowest version of each global that supports the PRIMARY selection.
+const PRIMARY_SINCE: Record<string, number> = {
+  ext_data_control_manager_v1: 1,
+  zwlr_data_control_manager_v1: 2,
+};
 
 const DEFAULT_TIMEOUT_MS = 500;
 
@@ -43,49 +57,59 @@ export function waylandSocketPath(env: NodeJS.ProcessEnv): string | null {
   return path.posix.join(runtimeDir, display);
 }
 
-const cache = new Map<string, Promise<boolean>>();
+interface ProbeResult {
+  support: DataControlSupport;
+  definitive: boolean;
+}
 
-export function hasWaylandDataControl(
+const cache = new Map<string, Promise<ProbeResult>>();
+
+export async function waylandDataControl(
   env: NodeJS.ProcessEnv,
   opts: { timeoutMs?: number } = {},
-): Promise<boolean> {
+): Promise<DataControlSupport> {
   const socketPath = waylandSocketPath(env);
   if (!socketPath) {
-    return Promise.resolve(false);
+    return NO_DATA_CONTROL;
   }
   let pending = cache.get(socketPath);
   if (!pending) {
-    pending = probe(socketPath, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    cache.set(socketPath, pending);
+    const started = probe(socketPath, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    pending = started;
+    cache.set(socketPath, started);
+    void started.then((result) => {
+      if (!result.definitive && cache.get(socketPath) === started) {
+        cache.delete(socketPath);
+      }
+    });
   }
-  return pending;
+  return (await pending).support;
 }
 
-// Test hook: forget cached answers.
 export function resetWaylandDataControlCache(): void {
   cache.clear();
 }
 
-function probe(socketPath: string, timeoutMs: number): Promise<boolean> {
+function probe(socketPath: string, timeoutMs: number): Promise<ProbeResult> {
   return new Promise((resolve) => {
     let settled = false;
-    let found = false;
+    const support = { clipboard: false, primary: false };
     let pending = Buffer.alloc(0);
     const sock = net.createConnection(socketPath);
-    const finish = (result: boolean) => {
+    const finish = (result: DataControlSupport, definitive: boolean) => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(timer);
       sock.destroy();
-      resolve(result);
+      resolve({ support: result, definitive });
     };
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const timer = setTimeout(() => finish(NO_DATA_CONTROL, false), timeoutMs);
     timer.unref?.();
 
-    sock.on("error", () => finish(false));
-    sock.on("close", () => finish(found));
+    sock.on("error", () => finish(NO_DATA_CONTROL, false));
+    sock.on("close", () => finish(NO_DATA_CONTROL, false));
     sock.on("connect", () => {
       sock.write(
         Buffer.concat([
@@ -105,7 +129,7 @@ function probe(socketPath: string, timeoutMs: number): Promise<boolean> {
         const size = word >>> 16;
         const opcode = word & 0xffff;
         if (size < 8) {
-          finish(false);
+          finish(NO_DATA_CONTROL, false);
           return;
         }
         if (pending.length < size) {
@@ -114,15 +138,19 @@ function probe(socketPath: string, timeoutMs: number): Promise<boolean> {
         const body = pending.subarray(8, size);
         pending = pending.subarray(size);
         if (sender === REGISTRY_ID && opcode === 0) {
-          const iface = globalInterface(body);
-          if (iface !== null && DATA_CONTROL_GLOBALS.has(iface)) {
-            found = true;
+          const global = parseGlobal(body);
+          const primarySince = global ? PRIMARY_SINCE[global.iface] : undefined;
+          if (global && primarySince !== undefined) {
+            support.clipboard = true;
+            if (global.version >= primarySince) {
+              support.primary = true;
+            }
           }
         } else if (sender === CALLBACK_ID && opcode === 0) {
-          finish(found); // wl_callback.done: every global has been sent
+          finish(support, true); // wl_callback.done: every global has been sent
           return;
         } else if (sender === DISPLAY_ID && opcode === 0) {
-          finish(false); // wl_display.error
+          finish(NO_DATA_CONTROL, true); // wl_display.error
           return;
         }
       }
@@ -156,13 +184,17 @@ function request(objectId: number, opcode: number, newId: number): Buffer {
 // wl_registry.global(name: uint, interface: string, version: uint). A
 // Wayland string is a u32 length (including the NUL) followed by the
 // bytes, padded to 4.
-function globalInterface(body: Buffer): string | null {
+function parseGlobal(body: Buffer): { iface: string; version: number } | null {
   if (body.length < 8) {
     return null;
   }
   const len = readU32(body, 4);
-  if (len === 0 || 8 + len > body.length) {
+  const versionAt = 8 + Math.ceil(len / 4) * 4;
+  if (len === 0 || versionAt + 4 > body.length) {
     return null;
   }
-  return body.subarray(8, 8 + len - 1).toString("utf-8");
+  return {
+    iface: body.subarray(8, 8 + len - 1).toString("utf-8"),
+    version: readU32(body, versionAt),
+  };
 }

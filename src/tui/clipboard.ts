@@ -10,12 +10,14 @@
 //   - macOS: shell out to `osascript` with «class PNGf» (writes to
 //     temp PNG); if that fails, run `pbpaste` for text. The coercion
 //     converts JPEG/TIFF/PDF clipboard images to PNG transparently.
-//   - Linux: `wl-paste` / `wl-copy` when the Wayland compositor offers
-//     data-control (wayland-data-control.ts), else `xclip` (X11/XWayland),
-//     else wl-clipboard anyway. Without data-control wl-clipboard maps a
-//     surface to get focus, which flickers focus away from the terminal;
-//     with it, xclip is the worse choice, because compositors may ignore
-//     selections owned by an unfocused X client. First ask
+//   - Linux: per selection, `wl-paste` / `wl-copy` when the Wayland
+//     compositor's data-control covers it (wayland-data-control.ts), with
+//     `xclip` as the fallback if that fails; otherwise `xclip`
+//     (X11/XWayland), and wl-clipboard only when xclip is unavailable.
+//     Without data-control wl-clipboard maps a surface to get focus, which
+//     flickers focus away from the terminal; with it, xclip is the worse
+//     choice, because compositors may ignore selections owned by an
+//     unfocused X client. First ask
 //     the tool which mimes the clipboard advertises, pick a supported
 //     image type (png > jpeg > gif > webp), and only then fetch. This
 //     matters because xclip, asked for `-t image/png` on a text-only
@@ -35,7 +37,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { hasWaylandDataControl } from "./wayland-data-control.js";
+import {
+  type DataControlSupport,
+  waylandDataControl,
+} from "./wayland-data-control.js";
 import {
   MAX_ATTACHMENT_BYTES,
   formatSize,
@@ -77,9 +82,9 @@ export interface ClipboardEnv {
   // write was accepted (i.e., the sink is a usable TTY). Defaults to
   // probing process.stderr / process.stdout for a TTY at call time.
   ttyWrite?: (data: string) => boolean;
-  // Whether the Wayland compositor offers data-control. Defaults to
-  // asking the compositor (hasWaylandDataControl).
-  waylandDataControl?: (env: NodeJS.ProcessEnv) => Promise<boolean>;
+  // Which selections the Wayland compositor exposes through data-control.
+  // Defaults to asking the compositor (waylandDataControl).
+  waylandDataControl?: (env: NodeJS.ProcessEnv) => Promise<DataControlSupport>;
 }
 
 const defaultEnv: ClipboardEnv = {
@@ -119,43 +124,41 @@ export async function readPrimarySelection(
   if (env.platform === "win32") {
     return readWindows(env, true);
   }
-  let cmd: string;
-  let args: string[];
+  let buf: Buffer;
   if (env.platform === "darwin") {
-    cmd = "pbpaste";
-    args = [];
+    try {
+      buf = await runCapture(env.spawn, "pbpaste", []);
+    } catch {
+      return { ok: false, reason: "selection read failed" };
+    }
   } else if (env.platform === "linux") {
-    if (await waylandFirst(env, "wl-paste")) {
-      cmd = "wl-paste";
-      args = ["--primary", "-n"];
-    } else if (env.env.DISPLAY && (await which(env, "xclip"))) {
-      cmd = "xclip";
-      args = ["-selection", "primary", "-o"];
-    } else if (env.env.WAYLAND_DISPLAY && (await which(env, "wl-paste"))) {
-      cmd = "wl-paste";
-      args = ["--primary", "-n"];
-    } else {
+    const read = await tryLinuxTools(env, "primary", "wl-paste", whichMemo(env), (tool) =>
+      runCapture(
+        env.spawn,
+        tool,
+        tool === "xclip" ? ["-selection", "primary", "-o"] : ["--primary", "-n"],
+      ),
+    );
+    if (!read.ok) {
       return {
         ok: false,
         reason:
-          "install wl-clipboard (Wayland) or xclip (X11) to paste the selection",
+          read.tried.length === 0
+            ? "install wl-clipboard (Wayland) or xclip (X11) to paste the selection"
+            : "selection read failed",
       };
     }
+    buf = read.value;
   } else {
     return {
       ok: false,
       reason: `selection paste is not supported on ${env.platform}`,
     };
   }
-  try {
-    const buf = await runCapture(env.spawn, cmd, args);
-    if (buf.length === 0) {
-      return { ok: false, reason: "selection is empty" };
-    }
-    return { ok: true, kind: "text", text: normalizeText(buf.toString("utf-8")) };
-  } catch {
-    return { ok: false, reason: "selection read failed" };
+  if (buf.length === 0) {
+    return { ok: false, reason: "selection is empty" };
   }
+  return { ok: true, kind: "text", text: normalizeText(buf.toString("utf-8")) };
 }
 
 export type ClipboardWriteMethod =
@@ -231,38 +234,7 @@ async function writeNative(
   if (env.platform === "linux") {
     const wantClip = target === "clipboard" || target === "both";
     const wantPrim = target === "primary" || target === "both";
-    const wlCopy = () =>
-      writeLinuxSelections(
-        env,
-        buf,
-        "wl-copy",
-        ["--type", "text/plain;charset=utf-8"],
-        ["--primary", "--type", "text/plain;charset=utf-8"],
-        wantClip,
-        wantPrim,
-      );
-    if (await waylandFirst(env, "wl-copy")) {
-      return wlCopy();
-    }
-    if (env.env.DISPLAY && (await which(env, "xclip"))) {
-      return writeLinuxSelections(
-        env,
-        buf,
-        "xclip",
-        ["-selection", "clipboard", "-t", "UTF8_STRING", "-i"],
-        ["-selection", "primary", "-t", "UTF8_STRING", "-i"],
-        wantClip,
-        wantPrim,
-      );
-    }
-    if (env.env.WAYLAND_DISPLAY && (await which(env, "wl-copy"))) {
-      return wlCopy();
-    }
-    return {
-      ok: false,
-      reason:
-        "install wl-clipboard (Wayland) or xclip (X11) to copy to the clipboard",
-    };
+    return writeLinuxSelections(env, buf, wantClip, wantPrim);
   }
   if (env.platform === "win32") {
     // clip.exe reads stdin in the console's OEM code page, so UTF-8 comes
@@ -289,43 +261,41 @@ async function writeNative(
   };
 }
 
-// Write the requested X11/Wayland selections via `cmd`. When CLIPBOARD is
-// wanted it is the required write (its failure fails the copy) and PRIMARY
-// is mirrored best-effort; when only PRIMARY is wanted, PRIMARY is the
-// required write.
+// Write the requested X11/Wayland selections, choosing the tool for each
+// selection separately (tryLinuxTools). When CLIPBOARD is wanted it is the
+// required write (its failure fails the copy) and PRIMARY is mirrored
+// best-effort; when only PRIMARY is wanted, PRIMARY is the required write.
 async function writeLinuxSelections(
   env: ClipboardEnv,
   buf: Buffer,
-  cmd: "wl-copy" | "xclip",
-  clipArgs: string[],
-  primArgs: string[],
   wantClip: boolean,
   wantPrim: boolean,
 ): Promise<ClipboardWriteResult> {
-  const method: ClipboardWriteMethod = cmd;
-  if (wantClip) {
-    try {
-      await runWithStdin(env.spawn, cmd, clipArgs, buf);
-    } catch {
-      return { ok: false, reason: `${cmd} failed` };
-    }
-    if (wantPrim) {
-      // PRIMARY mirror is best-effort once CLIPBOARD has landed.
-      try {
-        await runWithStdin(env.spawn, cmd, primArgs, buf);
-      } catch {
-        // ignore — PRIMARY is a nice-to-have here
-      }
-    }
-    return { ok: true, method };
+  const has = whichMemo(env);
+  const write = (selection: LinuxSelection) =>
+    tryLinuxTools(env, selection, "wl-copy", has, (tool) => {
+      const args =
+        tool === "xclip"
+          ? ["-selection", selection, "-t", "UTF8_STRING", "-i"]
+          : selection === "primary"
+            ? ["--primary", "--type", "text/plain;charset=utf-8"]
+            : ["--type", "text/plain;charset=utf-8"];
+      return runWithStdin(env.spawn, tool, args, buf);
+    });
+  const required = await write(wantClip ? "clipboard" : "primary");
+  if (!required.ok) {
+    return {
+      ok: false,
+      reason:
+        required.tried.length === 0
+          ? "install wl-clipboard (Wayland) or xclip (X11) to copy to the clipboard"
+          : `${required.tried.join(" and ")} failed`,
+    };
   }
-  // PRIMARY-only.
-  try {
-    await runWithStdin(env.spawn, cmd, primArgs, buf);
-    return { ok: true, method };
-  } catch {
-    return { ok: false, reason: `${cmd} failed` };
+  if (wantClip && wantPrim) {
+    await write("primary");
   }
+  return { ok: true, method: required.tool };
 }
 
 // OSC 52 ("manipulate selection data") is the only way a process can
@@ -560,14 +530,27 @@ async function downscaleImage(
 }
 
 async function readLinux(env: ClipboardEnv): Promise<ClipboardReadResult> {
-  const tool = await detectLinuxTool(env);
-  if (!tool) {
-    return {
-      ok: false,
-      reason:
-        "install wl-clipboard (Wayland) or xclip (X11) to paste from the clipboard",
-    };
+  const read = await tryLinuxTools(env, "clipboard", "wl-paste", whichMemo(env), (tool) =>
+    readLinuxWith(env, LINUX_PASTE_TOOLS[tool]),
+  );
+  if (read.ok) {
+    return read.value;
   }
+  return {
+    ok: false,
+    reason:
+      read.tried.length === 0
+        ? "install wl-clipboard (Wayland) or xclip (X11) to paste from the clipboard"
+        : "clipboard read failed",
+  };
+}
+
+// Throws when the text read fails, so tryLinuxTools can fall back to the
+// next tool.
+async function readLinuxWith(
+  env: ClipboardEnv,
+  tool: LinuxTool,
+): Promise<ClipboardReadResult> {
   const targets = await listTargets(env, tool);
   const imageMime = pickImageTarget(targets);
   if (imageMime) {
@@ -603,19 +586,15 @@ async function readLinux(env: ClipboardEnv): Promise<ClipboardReadResult> {
       // Listed but fetch failed — fall through to text.
     }
   }
-  try {
-    const buf = await runCapture(env.spawn, tool.cmd, tool.textArgs);
-    if (buf.length === 0) {
-      return { ok: false, reason: "clipboard is empty" };
-    }
-    return {
-      ok: true,
-      kind: "text",
-      text: normalizeText(buf.toString("utf-8")),
-    };
-  } catch {
-    return { ok: false, reason: "clipboard read failed" };
+  const buf = await runCapture(env.spawn, tool.cmd, tool.textArgs);
+  if (buf.length === 0) {
+    return { ok: false, reason: "clipboard is empty" };
   }
+  return {
+    ok: true,
+    kind: "text",
+    text: normalizeText(buf.toString("utf-8")),
+  };
 }
 
 interface LinuxTool {
@@ -625,49 +604,88 @@ interface LinuxTool {
   textArgs: string[];
 }
 
-const WL_PASTE_TOOL: LinuxTool = {
-  cmd: "wl-paste",
-  listTargetsArgs: ["--list-types"],
-  imageArgs: (mime) => ["-t", mime],
-  // -n: drop trailing newline wl-paste adds by default. We further
-  // normalize line endings below, but this avoids a spurious
-  // empty trailing row from a single-line clipboard text.
-  textArgs: ["-n"],
+const LINUX_PASTE_TOOLS: Record<"wl-paste" | "xclip", LinuxTool> = {
+  "wl-paste": {
+    cmd: "wl-paste",
+    listTargetsArgs: ["--list-types"],
+    imageArgs: (mime) => ["-t", mime],
+    // -n: drop trailing newline wl-paste adds by default. We further
+    // normalize line endings below, but this avoids a spurious
+    // empty trailing row from a single-line clipboard text.
+    textArgs: ["-n"],
+  },
+  xclip: {
+    cmd: "xclip",
+    listTargetsArgs: ["-selection", "clipboard", "-t", "TARGETS", "-o"],
+    imageArgs: (mime) => ["-selection", "clipboard", "-t", mime, "-o"],
+    textArgs: ["-selection", "clipboard", "-o"],
+  },
 };
 
-async function detectLinuxTool(env: ClipboardEnv): Promise<LinuxTool | null> {
-  if (await waylandFirst(env, "wl-paste")) {
-    return WL_PASTE_TOOL;
+type LinuxSelection = "clipboard" | "primary";
+
+type LinuxToolOutcome<T, W> =
+  | { ok: true; tool: W | "xclip"; value: T }
+  | { ok: false; tried: Array<W | "xclip"> };
+
+// Run `attempt` with each usable tool for `selection` until one does not
+// throw. wl-clipboard leads only when the compositor's data-control covers
+// the selection, with xclip as its fallback. Otherwise wl-clipboard would
+// map a focus-stealing surface, so it is used only when xclip is
+// unavailable, never as a retry after xclip fails. An empty `tried` means
+// no tool is installed. The probe runs before `which`, so a "no" costs no
+// extra spawn.
+async function tryLinuxTools<T, W extends "wl-copy" | "wl-paste">(
+  env: ClipboardEnv,
+  selection: LinuxSelection,
+  wl: W,
+  has: (cmd: string) => Promise<boolean>,
+  attempt: (tool: W | "xclip") => Promise<T>,
+): Promise<LinuxToolOutcome<T, W>> {
+  const tried: Array<W | "xclip"> = [];
+  const run = async (tool: W | "xclip"): Promise<LinuxToolOutcome<T, W> | null> => {
+    tried.push(tool);
+    try {
+      return { ok: true, tool, value: await attempt(tool) };
+    } catch {
+      return null;
+    }
+  };
+  if (env.env.WAYLAND_DISPLAY) {
+    const probe = env.waylandDataControl ?? waylandDataControl;
+    if ((await probe(env.env))[selection] && (await has(wl))) {
+      const done = await run(wl);
+      if (done) {
+        return done;
+      }
+    }
   }
-  if (env.env.DISPLAY && (await which(env, "xclip"))) {
-    return {
-      cmd: "xclip",
-      listTargetsArgs: ["-selection", "clipboard", "-t", "TARGETS", "-o"],
-      imageArgs: (mime) => ["-selection", "clipboard", "-t", mime, "-o"],
-      textArgs: ["-selection", "clipboard", "-o"],
-    };
+  if (env.env.DISPLAY && (await has("xclip"))) {
+    const done = await run("xclip");
+    if (done) {
+      return done;
+    }
+  } else if (tried.length === 0 && env.env.WAYLAND_DISPLAY && (await has(wl))) {
+    const done = await run(wl);
+    if (done) {
+      return done;
+    }
   }
-  if (env.env.WAYLAND_DISPLAY && (await which(env, "wl-paste"))) {
-    return WL_PASTE_TOOL;
-  }
-  return null;
+  return { ok: false, tried };
 }
 
-// True when wl-clipboard should be tried before xclip: a Wayland session
-// whose compositor offers data-control, and the tool is installed. The
-// probe runs before `which`, so a "no" costs no extra spawn.
-async function waylandFirst(
-  env: ClipboardEnv,
-  tool: "wl-copy" | "wl-paste",
-): Promise<boolean> {
-  if (!env.env.WAYLAND_DISPLAY) {
-    return false;
-  }
-  const probe = env.waylandDataControl ?? hasWaylandDataControl;
-  if (!(await probe(env.env))) {
-    return false;
-  }
-  return which(env, tool);
+// `which` with answers remembered for one clipboard operation, so a tool
+// ruled out for one selection is not looked up again for the next.
+function whichMemo(env: ClipboardEnv): (cmd: string) => Promise<boolean> {
+  const seen = new Map<string, Promise<boolean>>();
+  return (cmd) => {
+    let found = seen.get(cmd);
+    if (!found) {
+      found = which(env, cmd);
+      seen.set(cmd, found);
+    }
+    return found;
+  };
 }
 
 // Preference order matters: PNG is lossless and the format every agent

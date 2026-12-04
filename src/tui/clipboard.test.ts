@@ -1009,8 +1009,9 @@ describe("Linux clipboard backend fallback", () => {
 
 describe("Linux clipboard with Wayland data-control", () => {
   const env = { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" };
-  const dataControl = async () => true;
-  const noDataControl = async () => false;
+  const dataControl = async () => ({ clipboard: true, primary: true });
+  const clipboardOnly = async () => ({ clipboard: true, primary: false });
+  const noDataControl = async () => ({ clipboard: false, primary: false });
 
   it("writes with wl-copy before xclip when the compositor offers data-control", async () => {
     const { spawn, calls } = makeSpawnFake([
@@ -1113,9 +1114,133 @@ describe("Linux clipboard with Wayland data-control", () => {
       spawn,
       waylandDataControl: async () => {
         probed = true;
-        return true;
+        return { clipboard: true, primary: true };
       },
     });
     expect(probed).toBe(false);
   });
+
+  it("writes PRIMARY with xclip when data-control covers only the clipboard", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-copy"], code: 0 },
+      { cmd: "wl-copy", args: [], code: 0 },
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+    ]);
+    const result = await writeClipboard("text", {
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: clipboardOnly,
+    });
+    expect(result).toEqual({ ok: true, method: "wl-copy" });
+    expect(calls.map((call) => [call.cmd, call.args])).toEqual([
+      ["which", ["wl-copy"]],
+      ["wl-copy", ["--type", "text/plain;charset=utf-8"]],
+      ["which", ["xclip"]],
+      ["xclip", ["-selection", "primary", "-t", "UTF8_STRING", "-i"]],
+    ]);
+  });
+
+  it("reads PRIMARY with xclip when data-control covers only the clipboard", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: ["-selection", "primary", "-o"], code: 0, stdout: Buffer.from("sel") },
+    ]);
+    const result = await readPrimarySelection({
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: clipboardOnly,
+    });
+    expect(result).toEqual({ ok: true, kind: "text", text: "sel" });
+    expect(calls.map((call) => call.cmd)).toEqual(["which", "xclip"]);
+  });
+
+  it("falls back to xclip when wl-copy fails under data-control", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-copy"], code: 0 },
+      { cmd: "wl-copy", args: [], code: 1 },
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 0 },
+    ]);
+    const result = await writeClipboard("text", {
+      platform: "linux",
+      env,
+      spawn,
+      target: "clipboard",
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, method: "xclip" });
+    expect(calls.map((call) => call.cmd)).toEqual(["which", "wl-copy", "which", "xclip"]);
+  });
+
+  it("falls back to xclip when wl-paste fails under data-control", async () => {
+    const { spawn } = makeSpawnFake([
+      { cmd: "which", args: ["wl-paste"], code: 0 },
+      { cmd: "wl-paste", args: ["--primary", "-n"], code: 1 },
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: ["-selection", "primary", "-o"], code: 0, stdout: Buffer.from("sel") },
+    ]);
+    const result = await readPrimarySelection({
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, kind: "text", text: "sel" });
+  });
+
+  it("falls back to xclip when the wl-paste clipboard read fails under data-control", async () => {
+    const { spawn } = makeSpawnFake([
+      { cmd: "which", args: ["wl-paste"], code: 0 },
+      { cmd: "wl-paste", args: ["--list-types"], code: 1 },
+      { cmd: "wl-paste", args: ["-n"], code: 1 },
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 0, stdout: Buffer.from("text/plain\n") },
+      { cmd: "xclip", args: [], code: 0, stdout: Buffer.from("text") },
+    ]);
+    const result = await readClipboard({
+      platform: "linux",
+      env,
+      spawn,
+      waylandDataControl: dataControl,
+    });
+    expect(result).toEqual({ ok: true, kind: "text", text: "text" });
+  });
+
+  it("does not retry with wl-copy when xclip fails without data-control", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["xclip"], code: 0 },
+      { cmd: "xclip", args: [], code: 1 },
+    ]);
+    const result = await writeNativeOnly("text", spawn, noDataControl);
+    expect(result).toEqual({ ok: false, reason: "xclip failed" });
+    expect(calls.map((call) => call.cmd)).toEqual(["which", "xclip"]);
+  });
+
+  it("looks each tool up once when none is installed", async () => {
+    const { spawn, calls } = makeSpawnFake([
+      { cmd: "which", args: ["wl-copy"], code: 1 },
+      { cmd: "which", args: ["xclip"], code: 1 },
+    ]);
+    const result = await writeNativeOnly("text", spawn, dataControl);
+    expect(result.ok).toBe(false);
+    expect(calls.map((call) => call.args)).toEqual([["wl-copy"], ["xclip"]]);
+  });
+
+  function writeNativeOnly(
+    text: string,
+    spawn: SpawnLike,
+    probe: () => Promise<{ clipboard: boolean; primary: boolean }>,
+  ) {
+    return writeClipboard(text, {
+      platform: "linux",
+      env,
+      spawn,
+      target: "clipboard",
+      waylandDataControl: probe,
+      ttyWrite: () => false,
+    });
+  }
 });
