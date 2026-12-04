@@ -94,10 +94,27 @@ const defaultEnv: ClipboardEnv = {
   tmpdir: os.tmpdir,
 };
 
+let defaultOverrides: Partial<ClipboardEnv> = {};
+
+// Replaces the defaults every clipboard call starts from (a call's own
+// arguments still win) and returns the previous overrides. The test
+// setup uses it to keep the suite off the developer's real clipboard.
+export function setClipboardDefaults(
+  overrides: Partial<ClipboardEnv>,
+): Partial<ClipboardEnv> {
+  const previous = defaultOverrides;
+  defaultOverrides = overrides;
+  return previous;
+}
+
+function resolveEnv(envIn: Partial<ClipboardEnv>): ClipboardEnv {
+  return { ...defaultEnv, ...defaultOverrides, ...envIn };
+}
+
 export async function readClipboard(
   envIn: Partial<ClipboardEnv> = {},
 ): Promise<ClipboardReadResult> {
-  const env: ClipboardEnv = { ...defaultEnv, ...envIn };
+  const env = resolveEnv(envIn);
   if (env.platform === "darwin") {
     return readMacOS(env);
   }
@@ -120,7 +137,7 @@ export async function readClipboard(
 export async function readPrimarySelection(
   envIn: Partial<ClipboardEnv> = {},
 ): Promise<ClipboardReadResult> {
-  const env: ClipboardEnv = { ...defaultEnv, ...envIn };
+  const env = resolveEnv(envIn);
   if (env.platform === "win32") {
     return readWindows(env, true);
   }
@@ -188,7 +205,7 @@ export async function writeClipboard(
   opts: { target?: ClipboardTarget } & Partial<ClipboardEnv> = {},
 ): Promise<ClipboardWriteResult> {
   const { target = "both", ...envIn } = opts;
-  const env: ClipboardEnv = { ...defaultEnv, ...envIn };
+  const env = resolveEnv(envIn);
   // Try the native tool first — it's the most reliable and works for
   // local sessions. OSC 52 is the SSH-remote fallback: when the user
   // is on a remote host with no DISPLAY/WAYLAND_DISPLAY and no pbcopy,

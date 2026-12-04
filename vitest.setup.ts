@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { threadId } from "node:worker_threads";
 import { afterAll, afterEach, beforeEach } from "vitest";
 import { setControlWriter } from "./src/tui/ansi.js";
+import { setClipboardDefaults } from "./src/tui/clipboard.js";
+import { NO_DATA_CONTROL } from "./src/tui/wayland-data-control.js";
 
 // Terminal-mode escapes are state in the developer's terminal, not in
 // this process, so any that escape a test outlive it. Screen.start() and
@@ -15,6 +17,17 @@ import { setControlWriter } from "./src/tui/ansi.js";
 // on a mode sequence, and the ones that do assert on OSC content writes
 // (title excepted) still spy on process.stdout directly.
 setControlWriter(() => {});
+
+// TUI tests that finish a mouse selection reach the real writeClipboard,
+// which would overwrite the developer's clipboard (xclip, wl-copy, pbcopy,
+// clip.exe or OSC 52). Tests of the clipboard backends pass their own.
+setClipboardDefaults({
+  spawn: () => {
+    throw new Error("clipboard tools are disabled in tests");
+  },
+  ttyWrite: () => false,
+  waylandDataControl: async () => NO_DATA_CONTROL,
+});
 
 // Worker-wide root for per-test tmp dirs. Created once at module load
 // and torn down in afterAll so the OS doesn't have to garbage-collect us.

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   readClipboard,
   readPrimarySelection,
+  setClipboardDefaults,
   writeClipboard,
   type SpawnLike,
 } from "./clipboard.js";
@@ -1241,6 +1242,27 @@ describe("Linux clipboard with Wayland data-control", () => {
       target: "clipboard",
       waylandDataControl: probe,
       ttyWrite: () => false,
+    });
+  }
+});
+
+describe("clipboard defaults under the test setup", () => {
+  it("installs a spawn that refuses every clipboard tool", () => {
+    const current = setClipboardDefaults({});
+    setClipboardDefaults(current);
+    for (const cmd of ["xclip", "wl-copy", "pbcopy", "clip.exe"]) {
+      expect(() => current.spawn?.(cmd, [])).toThrow();
+    }
+    expect(current.ttyWrite?.("x")).toBe(false);
+  });
+
+  for (const platform of ["linux", "darwin", "win32"] as const) {
+    it(`never reaches the real clipboard on ${platform}`, async () => {
+      const result = await writeClipboard("fixture", {
+        platform,
+        env: { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" },
+      });
+      expect(result.ok).toBe(false);
     });
   }
 });
