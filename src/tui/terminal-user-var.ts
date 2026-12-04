@@ -32,6 +32,7 @@
 // days — out of scope here.
 
 import { spawnSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { paths } from "../core/paths.js";
@@ -276,10 +277,66 @@ export function publishReportedCwd(cwd: string): void {
   if (!absolute || !process.stdout.isTTY) {
     return;
   }
-  process.stdout.write(`${OSC}7;${fileUriForCwd(cwd)}${ST}`);
+  const token = itermMachineIdToken(process.env, process.platform);
+  const query = token ? `?machineID=${token}` : "";
+  process.stdout.write(`${OSC}7;${fileUriForCwd(cwd)}${query}${ST}`);
   if (conemuCwdReportingHost(process.env, process.platform) && isSafeConemuPath(cwd)) {
     process.stdout.write(`${OSC}9;9;"${cwd}"${ST}`);
   }
+}
+
+// iTerm2 (3.7+) shows a plain OSC 7 as the session path but will not let a
+// new split or tab start there: it only trusts a reported directory as local
+// when the URL carries `?machineID=1:<hmac>`, the token its own shell
+// integration sends. Without it, iTerm2 polls the real cwd of the foreground
+// process -- for hydra, the launch directory, never the session's. The value
+// is HMAC-SHA256(key "iterm2-osc7-machine-id", kern.bootsessionuuid) as
+// lowercase hex (see iTerm2's iTermMachineIdentity.swift). The key is public;
+// the token only says "same running kernel", it is not a secret.
+//
+// Gated on TERM_PROGRAM=iTerm.app on darwin. Inside tmux TERM_PROGRAM is
+// "tmux", which matters: tmux stores the OSC 7 string verbatim as
+// pane_path, so a query there would corrupt it. Other OSC 7 consumers never
+// see the query at all. Returns null when the identity can't be computed,
+// which degrades to the plain report.
+export function itermMachineIdToken(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  bootSessionUuid: () => string | null = readBootSessionUuid,
+): string | null {
+  if (platform !== "darwin" || env["TERM_PROGRAM"] !== "iTerm.app") {
+    return null;
+  }
+  const uuid = bootSessionUuid();
+  if (!uuid) {
+    return null;
+  }
+  return `1:${createHmac("sha256", "iterm2-osc7-machine-id").update(uuid).digest("hex")}`;
+}
+
+// Fixed for the life of the process, so look it up once. undefined means
+// "not looked up yet"; null means the lookup failed.
+let cachedBootSessionUuid: string | null | undefined;
+
+function readBootSessionUuid(): string | null {
+  if (cachedBootSessionUuid !== undefined) {
+    return cachedBootSessionUuid;
+  }
+  cachedBootSessionUuid = null;
+  try {
+    const r = spawnSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    });
+    const out = r.status === 0 ? r.stdout.trim() : "";
+    if (out) {
+      cachedBootSessionUuid = out;
+    }
+  } catch {
+    // Leave null: report without the token.
+  }
+  return cachedBootSessionUuid;
 }
 
 // Windows Terminal ignores OSC 7 entirely and takes the pane's directory

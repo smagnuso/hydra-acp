@@ -1,6 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fileUriForCwd } from "./format.js";
-import { conemuCwdReportingHost, publishReportedCwd, restoreReportedCwd } from "./terminal-user-var.js";
+import {
+  conemuCwdReportingHost,
+  itermMachineIdToken,
+  publishReportedCwd,
+  restoreReportedCwd,
+} from "./terminal-user-var.js";
 import { onPlatform } from "../core/platform-stub.js";
 
 // Capture raw stdout so the assertions are on the actual escape bytes a
@@ -26,7 +31,20 @@ function captureStdout(fn: () => void): string {
   return chunks.join("");
 }
 
+// Run from inside iTerm2 on a Mac, the emitter would append its machineID
+// token to every report. The byte-exact specs below are about the plain
+// form, so take the developer's terminal out of the picture.
+const savedTermProgram = process.env["TERM_PROGRAM"];
+beforeEach(() => {
+  delete process.env["TERM_PROGRAM"];
+});
+
 afterEach(() => {
+  if (savedTermProgram === undefined) {
+    delete process.env["TERM_PROGRAM"];
+  } else {
+    process.env["TERM_PROGRAM"] = savedTermProgram;
+  }
   // captureStdout restores in its own finally; this is belt-and-braces so a
   // throwing spec can't leave stdout patched for the rest of the file.
   expect(typeof process.stdout.write).toBe("function");
@@ -109,6 +127,35 @@ describe("publishReportedCwd", () => {
     // Exactly one OSC introducer and one terminator.
     expect(out.split("\x1b]").length - 1).toBe(1);
     expect(out.split("\x1b\\").length - 1).toBe(1);
+  });
+});
+
+describe("iTerm2 machineID token", () => {
+  // Known vector: HMAC-SHA256("iterm2-osc7-machine-id", uuid), computed the
+  // way iTerm2's own zsh integration does (openssl dgst -sha256 -hmac).
+  const uuid = "00000000-1111-2222-3333-444444444444";
+  const expected = "1:6c1d3e0091faf19fbe0f490779b12223dbfb6696e7a121dbc608273726cda137";
+
+  it("is only produced for iTerm2 on darwin", () => {
+    const id = () => uuid;
+    expect(itermMachineIdToken({ TERM_PROGRAM: "iTerm.app" }, "darwin", id)).toMatch(
+      /^1:[0-9a-f]{64}$/,
+    );
+    expect(itermMachineIdToken({ TERM_PROGRAM: "iTerm.app" }, "linux", id)).toBeNull();
+    // Inside tmux TERM_PROGRAM is "tmux" even when iTerm2 is outside it.
+    expect(
+      itermMachineIdToken({ TERM_PROGRAM: "tmux", LC_TERMINAL: "iTerm2" }, "darwin", id),
+    ).toBeNull();
+    expect(itermMachineIdToken({ TERM_PROGRAM: "WezTerm" }, "darwin", id)).toBeNull();
+  });
+
+  it("matches iTerm2's HMAC construction", () => {
+    const tok = itermMachineIdToken({ TERM_PROGRAM: "iTerm.app" }, "darwin", () => uuid);
+    expect(tok).toBe(expected);
+  });
+
+  it("is omitted when the boot session id is unavailable", () => {
+    expect(itermMachineIdToken({ TERM_PROGRAM: "iTerm.app" }, "darwin", () => null)).toBeNull();
   });
 });
 

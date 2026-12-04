@@ -4378,6 +4378,10 @@ describe("OSC 7 session cwd reporting", () => {
     const original = process.stdout.write.bind(process.stdout);
     const originalIsTTY = process.stdout.isTTY;
     process.stdout.isTTY = true;
+    // Under iTerm2 on a Mac the report gains a ?machineID= token; these
+    // specs are about which directory is reported, not that decoration.
+    const originalTermProgram = process.env["TERM_PROGRAM"];
+    delete process.env["TERM_PROGRAM"];
     const chunks: string[] = [];
     process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
       chunks.push(typeof chunk === "string" ? chunk : (chunk as Buffer).toString("utf8"));
@@ -4390,6 +4394,9 @@ describe("OSC 7 session cwd reporting", () => {
     } finally {
       process.stdout.write = original;
       process.stdout.isTTY = originalIsTTY;
+      if (originalTermProgram !== undefined) {
+        process.env["TERM_PROGRAM"] = originalTermProgram;
+      }
       setControlWriter(previousWriter);
     }
     return chunks.join("");
