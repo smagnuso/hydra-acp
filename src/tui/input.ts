@@ -253,6 +253,9 @@ export class InputDispatcher {
   // Waiting queue snapshot (excludes the in-flight head). Newest item lives
   // at the end so Up walks the array right-to-left.
   private queue: string[] = [];
+  // Parallel to `queue` when the caller knows each entry's identity, so the
+  // slot being edited follows its own prompt rather than a position.
+  private queueIds: string[] | null = null;
   private turnRunning = false;
   // Single-slot kill ring. The most recent killed text (^U, ^K, ^W) lands
   // here so ^Y can yank it back. Standard readline keeps a stack; we
@@ -412,11 +415,31 @@ export class InputDispatcher {
   // every queue mutation so Up/Down can walk a fresh view. queueIndex is
   // only invalidated when it falls outside the new bounds — staying in
   // bounds preserves the user's edit if the queue grew or stayed put.
-  setQueue(queue: string[]): void {
+  // Returns true when the slot being edited left the queue (it started,
+  // or was cancelled elsewhere) and the composer went back to the draft.
+  // Leaving its text in place would make Enter send a second copy.
+  setQueue(queue: string[], ids?: string[]): boolean {
+    const editedId =
+      this.queueIndex >= 0 && this.queueIds !== null
+        ? this.queueIds[this.queueIndex]
+        : undefined;
     this.queue = [...queue];
-    if (this.queueIndex >= this.queue.length) {
-      this.queueIndex = -1;
+    this.queueIds = ids !== undefined && ids.length === queue.length ? [...ids] : null;
+    if (this.queueIndex < 0) {
+      return false;
     }
+    if (editedId !== undefined && this.queueIds !== null) {
+      const moved = this.queueIds.indexOf(editedId);
+      if (moved >= 0) {
+        this.queueIndex = moved;
+        return false;
+      }
+    } else if (this.queueIndex < this.queue.length) {
+      return false;
+    }
+    this.queueIndex = -1;
+    this.restoreDraft();
+    return true;
   }
 
   // Replace the contents of the first row, leaving subsequent rows alone.
@@ -770,6 +793,14 @@ export class InputDispatcher {
         this.redo();
         return [];
       case "escape": {
+        // On a queued slot, Escape only backs out of it: the prompt stays
+        // queued and the turn keeps running. ^C is what removes the slot.
+        if (this.queueIndex >= 0) {
+          this.clearDoubleTap();
+          this.queueIndex = -1;
+          this.restoreDraft();
+          return [];
+        }
         // Modal flows (permission prompt, exit confirm) intercept Escape
         // before it reaches here. Outside those, Escape during a turn
         // cancels with prefill — the app drops the cancelled turn's

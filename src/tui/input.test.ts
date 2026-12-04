@@ -730,6 +730,41 @@ describe("InputDispatcher", () => {
     expect(d.state().buffer).toEqual(["draft"]);
   });
 
+  it("Escape on a queued slot backs out to the draft without cancelling the turn", () => {
+    const d = new InputDispatcher();
+    d.setTurnRunning(true);
+    d.setQueue(["queued"]);
+    feed(d, [ch("d"), ch("r"), ch("a"), ch("f"), ch("t"), k("up"), ch("!")]);
+    expect(d.state().buffer).toEqual(["queued!"]);
+    expect(feed(d, [k("escape")])).toEqual([]);
+    expect(d.state().queueIndex).toBe(-1);
+    expect(d.state().buffer).toEqual(["draft"]);
+    // Off the slot, Escape is the turn cancel again.
+    expect(feed(d, [k("escape")])).toEqual([{ type: "cancel", prefill: true }]);
+  });
+
+  it("the edited slot follows its prompt when an earlier one leaves the queue", () => {
+    const d = new InputDispatcher();
+    d.setQueue(["a", "b", "c"], ["m1", "m2", "m3"]);
+    feed(d, [k("up")]);
+    expect(d.state().buffer).toEqual(["c"]);
+    expect(d.setQueue(["b", "c"], ["m2", "m3"])).toBe(false);
+    expect(d.state().queueIndex).toBe(1);
+    expect(feed(d, [ch("!"), k("ctrl-c")])).toEqual([{ type: "queue-remove", index: 1 }]);
+  });
+
+  it("returns to the draft when the edited prompt itself leaves the queue", () => {
+    const d = new InputDispatcher();
+    d.setQueue(["a", "b"], ["m1", "m2"]);
+    feed(d, [ch("x"), k("up"), k("up")]);
+    expect(d.state().buffer).toEqual(["a"]);
+    // m1 started running: without this the composer would keep "a" and
+    // Enter would send it a second time.
+    expect(d.setQueue(["b"], ["m2"])).toBe(true);
+    expect(d.state().queueIndex).toBe(-1);
+    expect(d.state().buffer).toEqual(["x"]);
+  });
+
   it("Ctrl+C drops the slot even if the user edited its text first", () => {
     const d = new InputDispatcher();
     d.setQueue(["queued"]);

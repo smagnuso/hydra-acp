@@ -1099,7 +1099,7 @@ const HELP_ENTRIES_TAIL: ReadonlyArray<readonly [string, string] | null> = [
   ["^X ^E", "edit prompt in $HYDRA_EDITOR/$VISUAL/$EDITOR"],
   null,
   ["^C", "cancel turn (twice to exit)"],
-  ["Esc", "cancel turn and prefill draft"],
+  ["Esc", "cancel turn and prefill draft (on a queued prompt: back to draft)"],
   ["^D", "exit (or delete-forward in prompt)"],
   ["^L", "force full redraw"],
   ["^G", "toggle this help"],
@@ -7546,7 +7546,11 @@ async function runSession(
     screen.setQueuedPrompts(displayTexts);
     screen.setBanner({ queued });
     screen.setSidebarSnapshot({ queued });
-    dispatcher.setQueue(entries.map((e) => e.text));
+    if (dispatcher.setQueue(entries.map((e) => e.text), [...queueCache.keys()])) {
+      screen.notify("the queued prompt you were editing left the queue; back to your draft");
+      screen.setAttachments(dispatcher.state().attachments);
+      screen.refreshPrompt();
+    }
   };
 
   // Resolve a queue-display slot index to the messageId hydra knows it
