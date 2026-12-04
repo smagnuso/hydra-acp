@@ -1813,7 +1813,7 @@ genuinely is fresher than the record, so its `upstreamSessionId` and
 `agentId` override what's on disk.
 
 They do **not** override a rotation the daemon completed. Compaction, agent
-switch and workspace enter/leave all mint a new upstream, and no wire event
+switch, workspace enter/leave and `/hydra cd` all mint a new upstream, and no wire event
 tells an attached client its cached id has changed — so a client that
 reconnects after one still offers the pre-rotation id. Honoring it would
 resurrect the session on the old upstream and then hand that id back in the
@@ -3087,8 +3087,9 @@ supports:
 
 ### session/update — workspace lifecycle
 
-Emitted while a session moves into or out of an isolated workspace, or has its
-workspace reset underneath it (`/hydra workspace start|merge|apply|sync|stop|detach|clean|discard`).
+Emitted while a session moves into or out of an isolated workspace, has its
+workspace reset underneath it (`/hydra workspace start|merge|apply|sync|stop|detach|clean|discard`),
+or moves to another directory (`/hydra cd <dir>`).
 `update.sessionUpdate` is
 `"_hydra_workspace"` for every phase. Ephemeral: never written to
 `history.jsonl`, so replaying clients do not see it.
@@ -3129,6 +3130,15 @@ workspace reset underneath it (`/hydra workspace start|merge|apply|sync|stop|det
 // left — terminal. The session is back in the source tree.
 { "sessionUpdate": "_hydra_workspace", "phase": "left",
   "cwd": "/home/u/dev/proj", "sourceCwd": "/home/u/dev/proj", "integrated": true }
+
+// moving: `/hydra cd` is replacing the agent in another directory. `cwd` is
+//         the target; the session has not moved yet.
+{ "sessionUpdate": "_hydra_workspace", "phase": "moving", "cwd": "/home/u/dev/other" }
+
+// moved: terminal for `/hydra cd`. The session now lives at `cwd`. Never
+//        sent for an isolated session: `cd` is refused until it leaves.
+{ "sessionUpdate": "_hydra_workspace", "phase": "moved",
+  "cwd": "/home/u/dev/other", "previousCwd": "/home/u/dev/proj" }
 
 // failed — terminal. The move was unwound; the session did not relocate.
 { "sessionUpdate": "_hydra_workspace", "phase": "failed", "error": "..." }

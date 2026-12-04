@@ -96,6 +96,7 @@ import {
 } from "./context-compaction-signal.js";
 import { coalesceReplay } from "./coalesce-replay.js";
 import { renderCompactionSeed } from "./compaction-seed.js";
+import { shortenHomePath } from "./paths.js";
 import {
   formatCompactionHistory,
   readCompactionHistory,
@@ -497,6 +498,9 @@ export interface SessionInit {
     // session's perspective, so runForkCommandInline doesn't wait on it.
     prompt?: string;
   }) => Promise<{ sessionId: string; forkedFromSessionId: string; forkedAt: string }>;
+  // Backs /hydra cd. Provided by SessionManager, which resolves and
+  // validates the target and persists the new cwd; returns the reply text.
+  cdHook?: (target: string) => Promise<string>;
 }
 
 export interface CloseOptions {
@@ -1277,6 +1281,7 @@ export class Session {
         forkAt?: string;
       }) => Promise<{ sessionId: string; forkedFromSessionId: string; forkedAt: string }>)
     | undefined;
+  private cdHook: SessionInit["cdHook"];
   private readonly mcpServersConfig: unknown[] | undefined;
   // See SessionInit.forwardedEnv. Mutable so a fresh session/attach can
   // overwrite it; read by respawnAgent to thread into the replacement
@@ -1657,6 +1662,7 @@ export class Session {
     this.persistWatermarkHook = init.persistWatermarkHook;
     this.uncompactHook = init.uncompactHook;
     this.forkHook = init.forkHook;
+    this.cdHook = init.cdHook;
     this.mcpServersConfig = init.mcpServers;
     this.forwardedEnv = init.forwardedEnv;
     this.elicitationForms = init.elicitationForms;
@@ -2402,6 +2408,37 @@ export class Session {
     }
   }
 
+  /**
+   * `/hydra cd`: respawn the agent in another directory, keeping this
+   * session. The same swap as a workspace move, minus the binding, so it
+   * is refused while the session is isolated (leaving one needs an exit).
+   */
+  async swapIntoDirectory(opts: {
+    cwd: string;
+    historyLength: number;
+    note: string;
+    synopsis?: SessionSynopsis;
+    title?: string;
+  }): Promise<void> {
+    if (this.workspace !== undefined) {
+      throw new Error("session is in an isolated workspace; leave it before changing directory");
+    }
+    await this.swapUpstream({
+      ...(opts.synopsis !== undefined ? { artifact: opts.synopsis } : {}),
+      note: opts.note,
+      framing: "swap",
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      tailK: 8,
+      tailFloor: 4,
+      summarizedThroughEntry: opts.historyLength,
+      newCwd: opts.cwd,
+      reason: "cd",
+    });
+    // Its rewrite maps old workspace paths onto the source tree, which is
+    // no longer where this session works.
+    this.formerWorkspace = undefined;
+  }
+
   async swapUpstream(opts: {
     // Optional, mirroring seedFromFork: when synthesis is unavailable
     // (agent down, model overloaded, unparseable artifact) the swap must
@@ -2439,7 +2476,7 @@ export class Session {
      * the cause rather than the machinery it borrowed. Defaults to
      * "compaction", which is what every pre-existing caller means.
      */
-    reason?: "compaction" | "workspace-enter" | "workspace-leave";
+    reason?: "compaction" | "workspace-enter" | "workspace-leave" | "cd";
     // Identifies the compaction run this swap belongs to. A run can swap
     // more than once; see doSwapUpstream's breadcrumb pinning.
     runId?: string;
@@ -2476,7 +2513,7 @@ export class Session {
      * the cause rather than the machinery it borrowed. Defaults to
      * "compaction", which is what every pre-existing caller means.
      */
-    reason?: "compaction" | "workspace-enter" | "workspace-leave";
+    reason?: "compaction" | "workspace-enter" | "workspace-leave" | "cd";
     runId?: string;
     // Passed straight through to the seed renderer: the caller's own
     // statement of why the agent changed, and how the seed should frame
@@ -2770,7 +2807,9 @@ export class Session {
         ? "agent switch"
         : opts.reason === "workspace-enter" || opts.reason === "workspace-leave"
           ? "workspace move"
-          : "compaction swap",
+          : opts.reason === "cd"
+            ? "directory change"
+            : "compaction swap",
     );
 
     // Post-swap observation hook. Fires after the new agent is fully
@@ -2852,7 +2891,9 @@ export class Session {
     // function can see: startWorkspace owns the outcome message and has no
     // idea what was armed. Silence would be silence about killed work.
     const isWorkspaceMove =
-      opts.reason === "workspace-enter" || opts.reason === "workspace-leave";
+      opts.reason === "workspace-enter" ||
+      opts.reason === "workspace-leave" ||
+      opts.reason === "cd";
     const completedBody = isWorkspaceMove
       ? ""
       : crossAgent
@@ -8040,6 +8081,8 @@ export class Session {
           return this.runKillCommand();
         case "workspace":
           return this.runWorkspaceCommand(remainder);
+        case "cd":
+          return this.runCdCommand(remainder);
         case "restart":
           return inline ? this.runRestartCommandInline() : this.runRestartCommand();
         case "clear":
@@ -8919,6 +8962,26 @@ export class Session {
       this.emitExtensionReply(
         `Workspace ${verb} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+    return { stopReason: "end_turn" };
+  }
+
+  // Not queued, like workspace: the swap waits for the agent to be idle
+  // itself, and this command's own turn never reaches the agent.
+  private async runCdCommand(remainder: string): Promise<unknown> {
+    const target = remainder.trim();
+    if (target === "") {
+      this.emitExtensionReply(`Working in ${shortenHomePath(this.cwd)}. Usage: /hydra cd <dir>`);
+      return { stopReason: "end_turn" };
+    }
+    if (!this.cdHook) {
+      this.emitExtensionReply("Changing directory is not available on this session.");
+      return { stopReason: "end_turn" };
+    }
+    try {
+      this.emitExtensionReply(await this.cdHook(target));
+    } catch (err) {
+      this.emitExtensionReply(`cd failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return { stopReason: "end_turn" };
   }

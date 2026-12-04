@@ -98,7 +98,7 @@ import { turnEndIndex, updatesOf } from "./turn-boundary.js";
 import { countTurns } from "./history-aggregate.js";
 import { getToolBlob, readToolBlobGz, writeToolBlobGz } from "./tool-store.js";
 import { collectToolBlobHashes } from "./tool-content.js";
-import { nativeCwd, pathKey, paths, shortenHomePath } from "./paths.js";
+import { nativeCwd, pathKey, paths, samePath, shortenHomePath } from "./paths.js";
 import { expandHome } from "./config.js";
 import { saveHistory as savePromptHistory } from "../tui/history.js";
 import { encodeBundle, type Bundle } from "./bundle.js";
@@ -1365,6 +1365,7 @@ export class SessionManager {
       forkHook: (opts) => this.forkSession(session.sessionId, opts ?? {}),
       workspaceHook: (action, name, opts) =>
         this.runWorkspaceAction(session.sessionId, action, name, opts),
+      cdHook: (target) => this.changeDirectory(session.sessionId, target),
       onCompactionSwapHook: (breadcrumb) =>
         void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
       persistWatermarkHook: (summarizedThroughEntry) =>
@@ -1743,6 +1744,7 @@ export class SessionManager {
       forkHook: (opts) => this.forkSession(session.sessionId, opts ?? {}),
       workspaceHook: (action, name, opts) =>
         this.runWorkspaceAction(session.sessionId, action, name, opts),
+      cdHook: (target) => this.changeDirectory(session.sessionId, target),
       onCompactionSwapHook: (breadcrumb) =>
         void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
       persistWatermarkHook: (summarizedThroughEntry) =>
@@ -1907,6 +1909,7 @@ export class SessionManager {
       forkHook: (opts) => this.forkSession(session.sessionId, opts ?? {}),
       workspaceHook: (action, name, opts) =>
         this.runWorkspaceAction(session.sessionId, action, name, opts),
+      cdHook: (target) => this.changeDirectory(session.sessionId, target),
       onCompactionSwapHook: (breadcrumb) =>
         void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
       persistWatermarkHook: (summarizedThroughEntry) =>
@@ -3788,6 +3791,69 @@ export class SessionManager {
         `it however you like. The workspace and its history are untouched.`,
       warnings,
     };
+  }
+
+  /**
+   * `/hydra cd`: move a live session to another directory in place.
+   *
+   * Everything that can fail cheaply is checked before the agent is
+   * touched, because a bad target discovered after the swap would leave
+   * the session with no agent at all.
+   */
+  async changeDirectory(sessionId: string, target: string): Promise<string> {
+    const session = this.get(sessionId);
+    if (session === undefined) {
+      throw new Error("session is not live");
+    }
+    if (session.workspace !== undefined) {
+      throw new Error(
+        `this session is isolated in ${shortenHomePath(session.workspace.path)}. ` +
+          `Leave it first with \`/hydra workspace stop\`, \`detach\` or \`discard\`.`,
+      );
+    }
+    const expanded = expandHome(target);
+    const resolved = nativeCwd(
+      path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(session.cwd, expanded),
+    );
+    const stat = await fs.stat(resolved).catch(() => undefined);
+    if (stat === undefined) {
+      throw new Error(`${shortenHomePath(resolved)} does not exist`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`${shortenHomePath(resolved)} is not a directory`);
+    }
+    const from = session.cwd;
+    if (samePath(resolved, from)) {
+      return `Already working in ${shortenHomePath(from)}.`;
+    }
+    const blocker = await session.quiesceBlocker();
+    if (blocker !== undefined) {
+      throw new Error(blocker);
+    }
+
+    session.broadcastWorkspacePhase({ phase: "moving", cwd: resolved });
+    try {
+      const history = await this.histories.load(sessionId).catch(() => []);
+      await session.swapIntoDirectory({
+        cwd: resolved,
+        historyLength: history.length,
+        note:
+          `The user moved this session from ${from} to ${resolved}. Paths in the ` +
+          `conversation so far refer to ${from}; work in ${resolved} from here on ` +
+          `unless told otherwise.`,
+        ...(await this.recordSynopsisFor(sessionId)),
+      });
+    } catch (err) {
+      session.broadcastWorkspacePhase({
+        phase: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+    await this.mutateRecord(sessionId, { cwd: session.cwd });
+    this.invalidateListCache();
+    session.broadcastWorkspacePhase({ phase: "moved", cwd: session.cwd, previousCwd: from });
+    return `Moved from ${shortenHomePath(from)} to ${shortenHomePath(session.cwd)}.`;
   }
 
   /**

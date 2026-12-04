@@ -3062,13 +3062,17 @@ async function runSession(
       screen.setWorkspaceIndicator("returning to source tree...");
       return;
     }
+    if (phase === "moving") {
+      screen.setWorkspaceIndicator("moving session...");
+      return;
+    }
     if (phase === "failed") {
       screen.setWorkspaceIndicator(null);
       const raw = typeof u.error === "string" ? u.error : "unknown error";
       screen.notify(`workspace failed: ${raw.length > 40 ? raw.slice(0, 40) + "..." : raw}`, 5000);
       return;
     }
-    if (phase !== "entered" && phase !== "left") {
+    if (phase !== "entered" && phase !== "left" && phase !== "moved") {
       return;
     }
     screen.setWorkspaceIndicator(null);
@@ -3099,7 +3103,11 @@ async function runSession(
         phase === "entered" && label !== undefined ? { label, path: u.cwd } : null,
     });
     screen.notify(
-      phase === "entered" ? `isolated in ${label ?? "a workspace"}` : "returned to source tree",
+      phase === "entered"
+        ? `isolated in ${label ?? "a workspace"}`
+        : phase === "moved"
+          ? `moved to ${shortenHomePath(u.cwd)}`
+          : "returned to source tree",
       2000,
     );
   };

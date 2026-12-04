@@ -184,6 +184,7 @@ export const UpstreamGenerationReason = z.enum([
   "workspace-leave",
   "rollback",
   "restart",
+  "cd",
 ]);
 export type UpstreamGenerationReason = z.infer<typeof UpstreamGenerationReason>;
 

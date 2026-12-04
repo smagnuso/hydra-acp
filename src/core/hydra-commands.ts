@@ -38,6 +38,13 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
       "Move this session into an isolated workspace so its edits cannot collide with other work, then land or discard them. `start` copies your uncommitted changes in and leaves the real tree untouched; `start --clean` leaves them behind so the workspace begins at the last commit. `stop` merges and returns; `discard` throws the work away and returns; `detach` returns without merging, leaving the workspace and its branch intact; `merge` lands the work without leaving; `apply` also stays, but delivers the work as ONE staged, uncommitted changeset instead of as the agent's commits, so you review and commit it yourself, with no fast-forward needed, which is what makes it work once the source has moved on; `clean` throws away everything done in the workspace and stays there, putting it back exactly as `start --clean` would have made it (add `--deep` to rebuild dependencies and carried config files too, rather than keeping them); `sync` pulls the source's committed history INTO the workspace, so you can test against what you will land onto, and because landing is fast-forward-only, syncing is also how you recover once the source has moved on. `start <name>` naming a workspace another live session is already in JOINS it instead of making a second one, so two sessions can share a checkout deliberately: edits interleave, `stop` behaves as `detach` while anyone else is still there, and the work lands when the last of them leaves.",
   },
   {
+    verb: "cd",
+    name: "hydra cd",
+    argsHint: "<dir>",
+    description:
+      "Move this session to another directory: the agent restarts there with the conversation carried over and recall armed, under the same session. A relative path resolves against the current directory. Refused while in an isolated workspace; leave it first.",
+  },
+  {
     verb: "kill",
     name: "hydra kill",
     description:
