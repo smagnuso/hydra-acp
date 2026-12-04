@@ -335,10 +335,10 @@ describe("session routes: termination broadcasts session_closed", () => {
         removed: string[];
       };
       expect(delta.sessions).toEqual([]);
-      // The cursor is the newest mtime and a row stamped at it is re-sent,
-      // so `quiet` (closed last) can come back too; the filter rejects it,
-      // which names it in removed as well.
-      expect(delta.removed).toContain(unread.sessionId);
+      // The cursor is the newest mtime and a row stamped at it is re-sent.
+      // The write order is not fixed, so `quiet` may hold it; the filter
+      // rejects it, which names it in removed as well.
+      expect(delta.removed.filter((id) => id === unread.sessionId)).toHaveLength(1);
       expect(
         delta.removed.filter((id) => id !== unread.sessionId && id !== quiet.sessionId),
       ).toEqual([]);
