@@ -163,9 +163,10 @@ export function createStdoutInstallStatusSink(
 }
 
 // For a hand-off with no picker frame to paint into (^N's cwd prompt): the
-// cursor is wherever the dialog left it, so pin the line to the bottom row,
-// where the chat's own status bar sits. screen.start() repaints over it.
-export function createBottomRowInstallStatusSink(
+// cursor is wherever the dialog left it, so pin the line to the top, styled
+// and indented like the picker's composer status row that starting from the
+// picker uses. screen.start() repaints over it.
+export function createTopRowInstallStatusSink(
   term: TermkitTerminal,
 ): InstallStatusSink {
   let finalized = false;
@@ -174,9 +175,9 @@ export function createBottomRowInstallStatusSink(
       if (finalized) {
         return;
       }
-      term.moveTo(1, term.height);
+      term.moveTo(1, 1);
       term.eraseLine();
-      paint(term, "status-active", text);
+      paint(term, "status-active", `  ${text}`);
     },
     finalize() {
       finalized = true;

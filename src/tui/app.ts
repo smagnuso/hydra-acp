@@ -131,9 +131,9 @@ import {
   type PickerResult,
 } from "./picker.js";
 import {
-  createBottomRowInstallStatusSink,
   createInstallStatusLine,
   createStdoutInstallStatusSink,
+  createTopRowInstallStatusSink,
   type InstallStatusLine,
 } from "./install-status.js";
 import { canonicalAgentId } from "../cli/commands/agents.js";
@@ -6542,7 +6542,7 @@ async function runSession(
         term.eraseDisplayBelow();
         const installStatus = createInstallStatusLine(
           "Starting new session…",
-          createBottomRowInstallStatusSink(term),
+          createTopRowInstallStatusSink(term),
         );
         installStatus.write("Starting new session…");
         let availableAgents: Awaited<ReturnType<typeof listAgents>> = [];
