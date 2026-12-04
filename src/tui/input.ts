@@ -133,6 +133,7 @@ export type InputEffect =
   | { type: "scroll-to-top" }
   | { type: "scroll-to-bottom" }
   | { type: "switch-session" }
+  | { type: "new-session-in-cwd" }
   | { type: "next-live-session" }
   | { type: "prev-live-session" }
   | { type: "park-session" }
@@ -640,8 +641,17 @@ export class InputDispatcher {
         this.recordEdit();
         this.killToEnd();
         return [];
+      // Down while it has somewhere to go (a line below, or a history or
+      // queue walk to step back through); otherwise a new session.
       case "ctrl-n":
-        return this.handleDown();
+        if (
+          this.row < this.buffer.length - 1 ||
+          this.historyIndex >= 0 ||
+          this.queueIndex >= 0
+        ) {
+          return this.handleDown();
+        }
+        return [{ type: "new-session-in-cwd" }];
       case "ctrl-o":
         return [{ type: "toggle-options" }];
       // ^Q is the XOFF flow-control character; terminals with IXON enabled

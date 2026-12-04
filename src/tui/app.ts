@@ -131,6 +131,7 @@ import {
   type PickerResult,
 } from "./picker.js";
 import {
+  createBottomRowInstallStatusSink,
   createInstallStatusLine,
   createStdoutInstallStatusSink,
   type InstallStatusLine,
@@ -857,6 +858,10 @@ export interface TuiOptions {
   // property lives on TuiOptions only because switchSession's hand-off
   // channel is the outer runSession loop's `nextOpts` argument.
   installStatus?: InstallStatusLine;
+  // Set by a ^N hand-off: the session it was started from, which Alt+K
+  // returns to instead of the next one in list order. Consumed by the
+  // runSession it is handed to, so it never outlives that one session.
+  returnToSessionId?: string;
   // Optional snapshot of the target session as it appeared in the caller's
   // most recent listSessions() result. Threaded through by the three
   // callers that already resolve a full record before switching sessions
@@ -1072,6 +1077,7 @@ const HELP_ENTRIES_TAIL: ReadonlyArray<readonly [string, string] | null> = [
   ["^Y", "yank last kill"],
   null,
   ["^P", "switch session (picker)"],
+  ["^N", "line / history down; on the last line, new session in a cwd you pick"],
   ["Alt+N / Alt+Tab / ^↓", "next warm session (list order)"],
   ["Alt+P / ^↑", "previous warm session (list order)"],
   ["Alt+K", "park this session (send it cold) and go to the next warm one"],
@@ -1985,6 +1991,8 @@ async function runSession(
   //     bypasses resolveSession by setting opts.sessionId. Consume and
   //     clear so a subsequent resume iteration doesn't reuse a stale
   //     already-finalized handle.
+  const returnToSessionId = opts.returnToSessionId;
+  delete opts.returnToSessionId;
   const optsInstallStatus = opts.installStatus;
   if (opts.installStatus) {
     delete opts.installStatus;
@@ -6434,7 +6442,10 @@ async function runSession(
     }
   };
 
-  const switchSession = async (openFind = false): Promise<void> => {
+  // newInCwd (^N): skip the picker. Ask only for a cwd, defaulting to this
+  // session's, and start a session there the way the picker's composer
+  // would; any dismissal of the prompt leaves this session untouched.
+  const switchSession = async (openFind = false, newInCwd = false): Promise<void> => {
     writeDebugLine({
       src: "switch-session",
       step: "entered",
@@ -6515,6 +6526,52 @@ async function runSession(
       // to a directory with no override of its own silently keeps
       // showing the launch directory's agent instead of re-evaluating.
       const globalConfig = await loadGlobalConfig();
+      if (newInCwd) {
+        const picked = await promptForImportCwd(term, undefined, {
+          defaultCwd: resolvedCwd,
+          title: "New session",
+          intro: "Start a new session in:",
+          overlay: true,
+        });
+        if (picked.kind !== "ok") {
+          return;
+        }
+        // The overlay was drawn over this session's frame; clear it so
+        // nothing reads as still interactive while the new one starts.
+        term.moveTo(1, 1);
+        term.eraseDisplayBelow();
+        const installStatus = createInstallStatusLine(
+          "Starting new session…",
+          createBottomRowInstallStatusSink(term),
+        );
+        installStatus.write("Starting new session…");
+        let availableAgents: Awaited<ReturnType<typeof listAgents>> = [];
+        try {
+          availableAgents = await listAgents(target);
+        } catch {
+          // ignore
+        }
+        const composer = await composerAgentForCwd({
+          cwd: picked.path,
+          config: globalConfig,
+          prefs: viewPrefs,
+          ...(opts.explicitAgentId !== undefined
+            ? { explicitAgentId: opts.explicitAgentId }
+            : {}),
+          availableAgents,
+        });
+        resolvedChoice = {
+          choice: {
+            kind: "new",
+            cwd: picked.path,
+            ...(composer.agentId !== undefined ? { agentId: composer.agentId } : {}),
+            ...(composer.model !== undefined ? { model: composer.model } : {}),
+            ...(opts.newHost !== undefined ? { host: opts.newHost } : {}),
+            installStatus,
+          },
+          sessions: [],
+        };
+      }
       while (resolvedChoice === null) {
         // Picker manages its own interactive-only filter; ask the daemon
         // for everything and let prefs.filters.includeNonInteractive decide
@@ -6811,6 +6868,9 @@ async function runSession(
         if (choice.installStatus !== undefined) {
           nextOpts.installStatus = choice.installStatus;
         }
+        if (newInCwd) {
+          nextOpts.returnToSessionId = resolvedSessionId;
+        }
         resume(nextOpts);
         return;
       }
@@ -6887,6 +6947,13 @@ async function runSession(
     const next = live.find((s) => s.sessionId === nextId);
     if (!next)
       return false;
+    attachSessionRow(next);
+    return true;
+  };
+
+  const attachSessionRow = (next: DiscoveredSession): void => {
+    if (!finishSession)
+      return;
     const resume = finishSession;
     finishSession = null;
     // Full teardown: without it, SIGCONT/timer/screen listeners registered
@@ -6906,7 +6973,6 @@ async function runSession(
     if (next.agentId !== undefined)
       nextOpts.agentId = next.agentId;
     resume(nextOpts);
-    return true;
   };
 
   // Alt+K: send this session cold and move on to the next live one.
@@ -6920,6 +6986,19 @@ async function runSession(
       return;
     }
     await killSession(target, resolvedSessionId);
+    // Started with ^N: go back to where that was pressed, cold or not,
+    // rather than to whichever session sorts next.
+    if (returnToSessionId !== undefined && returnToSessionId !== resolvedSessionId) {
+      const back =
+        sessionRows.find((s) => s.sessionId === returnToSessionId) ??
+        (await listSessions(target, { includeNonInteractive: true }).catch(() => [])).find(
+          (s) => s.sessionId === returnToSessionId,
+        );
+      if (back !== undefined) {
+        attachSessionRow(back);
+        return;
+      }
+    }
     if (!(await cycleLiveSession("next")))
       screen.notify("parked; no other live session");
   };
@@ -7164,6 +7243,14 @@ async function runSession(
         return;
       case "switch-session":
         void switchSession().catch((err: unknown) => {
+          writeDebugLine({
+            src: "switch-session-failed",
+            stack: err instanceof Error ? (err.stack ?? err.message) : String(err),
+          });
+        });
+        return;
+      case "new-session-in-cwd":
+        void switchSession(false, true).catch((err: unknown) => {
           writeDebugLine({
             src: "switch-session-failed",
             stack: err instanceof Error ? (err.stack ?? err.message) : String(err),

@@ -126,6 +126,31 @@ describe("InputDispatcher", () => {
     expect(feed(d, [k("ctrl-p")])).toEqual([{ type: "switch-session" }]);
   });
 
+  it("Ctrl+N emits new-session-in-cwd on the last line and leaves the draft alone", () => {
+    const d = new InputDispatcher();
+    feed(d, [ch("h"), ch("i")]);
+    expect(feed(d, [k("ctrl-n")])).toEqual([{ type: "new-session-in-cwd" }]);
+    expect(d.state().buffer).toEqual(["hi"]);
+  });
+
+  it("Ctrl+N moves down a line when there is one", () => {
+    const d = new InputDispatcher();
+    feed(d, [ch("a"), k("alt-enter"), ch("b"), k("up")]);
+    expect(d.state().row).toBe(0);
+    expect(feed(d, [k("ctrl-n")])).toEqual([]);
+    expect(d.state().row).toBe(1);
+    expect(feed(d, [k("ctrl-n")])).toEqual([{ type: "new-session-in-cwd" }]);
+  });
+
+  it("Ctrl+N keeps stepping through a history walk", () => {
+    const d = new InputDispatcher();
+    d.setHistory(["first", "second"]);
+    feed(d, [k("up"), k("up")]);
+    expect(d.state().buffer).toEqual(["first"]);
+    expect(feed(d, [k("ctrl-n")])).toEqual([]);
+    expect(d.state().buffer).toEqual(["second"]);
+  });
+
   it("Ctrl+G emits show-help without mutating the buffer", () => {
     const d = new InputDispatcher();
     feed(d, [ch("h"), ch("i")]);
