@@ -59,10 +59,12 @@ export async function promptForImportCwd(
   session: DiscoveredSession | undefined,
   opts: PromptOptions = {},
 ): Promise<CwdPromptResult> {
-  const defaultCwd =
+  // Shown with ~ for home; accepting expands it again (validateLocalCwd).
+  const defaultCwd = shortenHomePath(
     opts.defaultCwd ??
-    (session ? await pickInitialLocalCwd(session.cwd) : undefined) ??
-    os.homedir();
+      (session ? await pickInitialLocalCwd(session.cwd) : undefined) ??
+      os.homedir(),
+  );
   resetTerminalModes();
 
   const title = opts.title ?? "Fork locally — choose cwd";
