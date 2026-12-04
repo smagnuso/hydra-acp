@@ -367,6 +367,7 @@ export interface ResurrectParams {
   // Session; surfaced in list views so future UI can show "branched from <id>".
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
+  forkedFromCwd?: string;
   side?: SideInfo;
   // Synthesis-fork state restored from meta.json on resurrect so the
   // live Session carries it forward and list views see it immediately.
@@ -1891,6 +1892,12 @@ export class SessionManager {
       readAt: params.readAt,
       forkedFromSessionId: params.forkedFromSessionId,
       forkedFromMessageId: params.forkedFromMessageId,
+      // Only this first spawn says it; a later resurrect finds the agent
+      // already told.
+      situationNote:
+        params.forkedFromCwd !== undefined
+          ? forkMoveNote(params.forkedFromCwd, cwd, resolvedTarget.workspace)
+          : undefined,
       side: params.side,
       forwardedEnv: params.forwardedEnv,
       elicitationForms: params.elicitationForms,
@@ -6329,6 +6336,7 @@ export class SessionManager {
       readAt: record.readAt,
       forkedFromSessionId: record.forkedFromSessionId,
       forkedFromMessageId: record.forkedFromMessageId,
+      forkedFromCwd: record.forkedFromCwd,
       side: record.side,
       forkSynthesisState: record.forkSynthesisState,
       forwardedEnv: record.forwardedEnv,
@@ -7329,6 +7337,9 @@ export class SessionManager {
       ...(forkWorkspace !== undefined ? { workspace: forkWorkspace } : {}),
       forkedFromSessionId: sourceSessionId,
       forkedFromMessageId: forkedAt,
+      ...(forkCwd !== undefined && !samePath(forkCwd, sourceRecord.cwd)
+        ? { forkedFromCwd: sourceRecord.cwd }
+        : {}),
       ...(opts.side !== undefined
         ? {
             side: {
@@ -7487,6 +7498,7 @@ export class SessionManager {
     // unset so meta.json doesn't lie about the origin.
     forkedFromSessionId?: string;
     forkedFromMessageId?: string;
+    forkedFromCwd?: string;
     side?: SideInfo;
     // Transient marker for synthesis-mode forks — stamped in phase 1 so the
     // recall MCP mint predicate fires immediately. Cleared by the background
@@ -7541,6 +7553,7 @@ export class SessionManager {
           ? {
               forkedFromSessionId: args.forkedFromSessionId,
               forkedFromMessageId: args.forkedFromMessageId,
+              ...(args.forkedFromCwd !== undefined ? { forkedFromCwd: args.forkedFromCwd } : {}),
               ...(args.side !== undefined ? { side: args.side } : {}),
             }
           : {
@@ -8780,6 +8793,32 @@ export function matchesCwdFilter(
   return source !== undefined && pathKey(source) === target;
 }
 
+// What a fork's agent is told when it lands outside its source's directory.
+// A derived workspace is the same tree, so remembered paths translate; any
+// other directory may be unrelated, so they are history.
+export function forkMoveNote(
+  from: string,
+  to: string,
+  workspace: PersistedWorkspace | undefined,
+): string | undefined {
+  if (samePath(from, to)) {
+    return undefined;
+  }
+  if (workspace !== undefined) {
+    return (
+      `This session was forked from one working in ${from}. It has its own ` +
+      `isolated checkout of the same tree at ${to}: a file the conversation ` +
+      `names under ${from} is at the same relative path here. Do not edit ` +
+      `${from}; it belongs to the other session.`
+    );
+  }
+  return (
+    `This session was forked from one working in ${from}, and now works in ` +
+    `${to}. Paths in the conversation so far refer to ${from}; work in ${to} ` +
+    `from here on unless told otherwise.`
+  );
+}
+
 export function mergeForPersistence(
   session: Session,
   existing: SessionRecord | undefined,
@@ -8865,6 +8904,7 @@ export function mergeForPersistence(
       session.forkedFromSessionId ?? existing?.forkedFromSessionId,
     forkedFromMessageId:
       session.forkedFromMessageId ?? existing?.forkedFromMessageId,
+    forkedFromCwd: existing?.forkedFromCwd,
     side: session.side ?? existing?.side,
     originatingClient:
       session.originatingClient ?? existing?.originatingClient,

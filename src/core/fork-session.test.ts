@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 
 // Mock generateSynopsis so forkSession never spawns a real ephemeral agent.
@@ -10,7 +11,7 @@ vi.mock("./synopsis-agent.js", () => ({
 }));
 
 import { generateSynopsis } from "./synopsis-agent.js";
-import { SessionManager } from "./session-manager.js";
+import { SessionManager, forkMoveNote } from "./session-manager.js";
 import { Registry, type RegistryAgent } from "./registry.js";
 import { makeMockAgent, type MockAgentControls } from "../__tests__/test-utils.js";
 import { Session } from "./session.js";
@@ -1095,3 +1096,90 @@ describe("forkSession — two-phase fork (immediately after return)", () => {
     expect(meta.forkSynthesisState).toBeUndefined();
   });
 });
+
+describe("forkSession — a fork that lands in another directory", () => {
+  it("records the source cwd and tells the fork's agent on its first prompt", async () => {
+    const target = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "hydra-fork-cwd-")));
+    const mocks: MockAgentControls[] = [];
+    const manager = new SessionManager(fakeRegistry([fakeRegistryAgent("claude-code")]), () => {
+      const m = makeMockAgent({ agentId: "claude-code", cwd: target });
+      mocks.push(m);
+      const requestMock = m.agent.connection.request as ReturnType<typeof vi.fn>;
+      requestMock
+        .mockResolvedValueOnce({ protocolVersion: 1 })
+        .mockResolvedValueOnce({ sessionId: "u_moved" });
+      return m.agent;
+    });
+    const source = await manager.importBundle(
+      bundleWith({ lineageId: "lin_fork_cwd", history: [turnComplete("m_one")] }),
+    );
+
+    const fork = await manager.forkSession(source.sessionId, {
+      mode: "verbatim",
+      cwd: target,
+      prompt: "fix the login bug",
+    });
+    expect((await readMeta(fork.sessionId)).forkedFromCwd).toBe(process.cwd());
+
+    for (let i = 0; i < 200 && mocks.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const requestMock = mocks[0]!.agent.connection.request as ReturnType<typeof vi.fn>;
+    const findOurs = (): string | undefined =>
+      (requestMock.mock.calls as unknown[][])
+        .filter((c) => c[0] === "session/prompt")
+        .map((c) => (c[1] as { prompt?: Array<{ text?: string }> }).prompt?.[0]?.text ?? "")
+        .find((t) => t.endsWith("fix the login bug"));
+    let ours = findOurs();
+    for (let i = 0; i < 200 && ours === undefined; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+      ours = findOurs();
+    }
+    expect(ours).toMatch(
+      new RegExp(`^\\[Situation\\] This session was forked from one working in ${escapeRe(process.cwd())}`),
+    );
+    expect(ours).toContain(`now works in ${target}`);
+
+    // Starting the fork rewrote its record from the live session, which
+    // does not carry the field; it must survive that.
+    expect((await readMeta(fork.sessionId)).forkedFromCwd).toBe(process.cwd());
+  });
+
+  it("records nothing when the fork stays in the source's directory", async () => {
+    const manager = new SessionManager(fakeRegistry([fakeRegistryAgent("claude-code")]), () => {
+      throw new Error("no spawn expected");
+    });
+    const source = await manager.importBundle(
+      bundleWith({ lineageId: "lin_fork_same", history: [turnComplete("m_one")] }),
+    );
+    const fork = await manager.forkSession(source.sessionId, { mode: "verbatim", cwd: process.cwd() });
+    expect((await readMeta(fork.sessionId)).forkedFromCwd).toBeUndefined();
+  });
+});
+
+describe("forkMoveNote", () => {
+  it("says nothing for the same directory", () => {
+    expect(forkMoveNote("/w/a", "/w/a", undefined)).toBeUndefined();
+  });
+
+  it("maps paths into a derived workspace, and warns off the source's checkout", () => {
+    const note = forkMoveNote("/ws/parent", "/ws/fork", {
+      path: "/ws/fork",
+      sourceCwd: "/w/proj",
+      label: "fork",
+      provider: "git-worktree",
+    } as Parameters<typeof forkMoveNote>[2]);
+    expect(note).toContain("same relative path");
+    expect(note).toContain("Do not edit /ws/parent");
+  });
+
+  it("treats any other directory's paths as history", () => {
+    expect(forkMoveNote("/w/a", "/w/b", undefined)).toContain(
+      "Paths in the conversation so far refer to /w/a",
+    );
+  });
+});
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

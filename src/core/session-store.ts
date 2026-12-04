@@ -370,6 +370,10 @@ export const SessionRecord = z.object({
   // ended at. Kept so future UI can show "branched from turn N of session X".
   forkedFromSessionId: z.string().optional(),
   forkedFromMessageId: z.string().optional(),
+  // The source's cwd, set only when the fork landed somewhere else (a
+  // derived workspace, or an explicit cwd). Its copied context names paths
+  // there, so the fork's first prompt tells the agent it moved.
+  forkedFromCwd: z.string().optional(),
   side: SideInfoSchema.optional(),
   // When set, this fork session's background synopsis generation is in
   // progress ("running") or terminated abnormally ("failed"). Absent means
@@ -748,6 +752,7 @@ export function recordFromMemorySession(args: {
   parentSessionId?: string;
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
+  forkedFromCwd?: string;
   side?: SideInfo;
   forkSynthesisState?: "running" | "failed";
   originatingClient?: PersistedOriginatingClient;
@@ -827,6 +832,7 @@ export function recordFromMemorySession(args: {
     parentSessionId: args.parentSessionId,
     forkedFromSessionId: args.forkedFromSessionId,
     forkedFromMessageId: args.forkedFromMessageId,
+    forkedFromCwd: args.forkedFromCwd,
     side: args.side,
     forkSynthesisState: args.forkSynthesisState,
     originatingClient: args.originatingClient,

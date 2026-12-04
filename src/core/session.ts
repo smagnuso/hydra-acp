@@ -498,6 +498,9 @@ export interface SessionInit {
     // session's perspective, so runForkCommandInline doesn't wait on it.
     prompt?: string;
   }) => Promise<{ sessionId: string; forkedFromSessionId: string; forkedAt: string }>;
+  // Prefixed once to the next prompt sent to the agent, then dropped. Not
+  // persisted: armed only by the spawn that needs to say it.
+  situationNote?: string;
   // Backs /hydra cd. Provided by SessionManager, which resolves and
   // validates the target and persists the new cwd; returns the reply text.
   cdHook?: (target: string) => Promise<string>;
@@ -1282,6 +1285,7 @@ export class Session {
       }) => Promise<{ sessionId: string; forkedFromSessionId: string; forkedAt: string }>)
     | undefined;
   private cdHook: SessionInit["cdHook"];
+  private pendingSituationNote: string | undefined;
   private readonly mcpServersConfig: unknown[] | undefined;
   // See SessionInit.forwardedEnv. Mutable so a fresh session/attach can
   // overwrite it; read by respawnAgent to thread into the replacement
@@ -1663,6 +1667,7 @@ export class Session {
     this.uncompactHook = init.uncompactHook;
     this.forkHook = init.forkHook;
     this.cdHook = init.cdHook;
+    this.pendingSituationNote = init.situationNote;
     this.mcpServersConfig = init.mcpServers;
     this.forwardedEnv = init.forwardedEnv;
     this.elicitationForms = init.elicitationForms;
@@ -11533,6 +11538,13 @@ export class Session {
       // to the agent, so the user's transcript keeps the words they
       // actually typed.
       outboundPrompt = this.applyWorkspacePromptRewrite(outboundPrompt);
+      if (this.pendingSituationNote !== undefined) {
+        outboundPrompt = prefixPromptText(
+          outboundPrompt,
+          `[Situation] ${this.pendingSituationNote}\n\n`,
+        );
+        this.pendingSituationNote = undefined;
+      }
       response = await this.dispatchPrompt(entry, outboundPrompt);
     } catch (err) {
       // Deliberate force-cancel: the agent was killed on purpose. Resolve
