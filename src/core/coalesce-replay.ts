@@ -92,7 +92,7 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
       kind === "agent_thought_chunk" ||
       kind === "user_message_chunk"
     ) {
-      if (!isTextBlock(upd.content)) {
+      if (isNonTextBlock(upd.content)) {
         out.push(entry);
         chunkRun = null;
         continue;
@@ -171,12 +171,12 @@ function readUpdate(entry: HistoryEntry): Record<string, unknown> | undefined {
   return update as Record<string, unknown>;
 }
 
-function isTextBlock(content: unknown): boolean {
+function isNonTextBlock(content: unknown): boolean {
   if (!content || typeof content !== "object") {
     return false;
   }
-  const c = content as Record<string, unknown>;
-  return c.type === "text" && typeof c.text === "string";
+  const type = (content as Record<string, unknown>).type;
+  return typeof type === "string" && type !== "text";
 }
 
 function readChunkText(content: unknown): string {

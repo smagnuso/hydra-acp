@@ -382,13 +382,42 @@ describe("coalesceReplay — non-text chunks", () => {
       imageChunk("user_message_chunk", "m_1"),
       chunk("user_message_chunk", "what is this?", "m_2"),
     ]);
-    for (const c of contents(out)) {
-      const block = c as { type: string; text?: unknown };
-      if (block.type === "image") {
-        expect(block.text).toBeUndefined();
-      }
-    }
-    expect(contents(out)).toContainEqual({ type: "text", text: "what is this?" });
+    expect(contents(out)).toEqual([
+      { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+      { type: "text", text: "what is this?" },
+    ]);
+  });
+
+  it("starts a fresh run after an image and keeps its own cursor", () => {
+    const out = coalesceReplay([
+      { ...chunk("agent_message_chunk", "a", "m_1"), seq: 1 },
+      { ...imageChunk("agent_message_chunk", "m_2"), seq: 2 },
+      { ...chunk("agent_message_chunk", "b", "m_3"), seq: 3 },
+      { ...chunk("agent_message_chunk", "c", "m_4"), seq: 4 },
+    ]);
+    expect(out.map((e) => e.seq)).toEqual([1, 2, 4]);
+    expect(contents(out)[2]).toEqual({ type: "text", text: "bc" });
+  });
+
+  it("still merges a text chunk with no text into the run", () => {
+    const bare: HistoryEntry = {
+      method: "session/update",
+      params: {
+        sessionId: SID,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text" },
+          messageId: "m_2",
+        },
+      },
+      recordedAt: 0,
+    };
+    const out = coalesceReplay([
+      chunk("agent_message_chunk", "a", "m_1"),
+      bare,
+      chunk("agent_message_chunk", "b", "m_3"),
+    ]);
+    expect(contents(out)).toEqual([{ type: "text", text: "ab" }]);
   });
 
   it("keeps both of two consecutive image chunks", () => {
