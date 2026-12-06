@@ -344,3 +344,60 @@ describe("coalesceReplay", () => {
     expect(out[0]!.recordedAt).toBe(100);
   });
 });
+
+describe("coalesceReplay — non-text chunks", () => {
+  function imageChunk(kind: string, messageId: string): HistoryEntry {
+    return {
+      method: "session/update",
+      params: {
+        sessionId: SID,
+        update: {
+          sessionUpdate: kind,
+          content: { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+          messageId,
+        },
+      },
+      recordedAt: 0,
+    };
+  }
+
+  function contents(out: HistoryEntry[]): unknown[] {
+    return out.map(
+      (e) => (e.params as { update: { content: unknown } }).update.content,
+    );
+  }
+
+  it("keeps an image chunk that follows a text chunk", () => {
+    const out = coalesceReplay([
+      chunk("agent_message_chunk", "here it is: ", "m_1"),
+      imageChunk("agent_message_chunk", "m_2"),
+    ]);
+    expect(contents(out)).toContainEqual(
+      expect.objectContaining({ type: "image" }),
+    );
+  });
+
+  it("does not glue text onto a preceding image chunk", () => {
+    const out = coalesceReplay([
+      imageChunk("user_message_chunk", "m_1"),
+      chunk("user_message_chunk", "what is this?", "m_2"),
+    ]);
+    for (const c of contents(out)) {
+      const block = c as { type: string; text?: unknown };
+      if (block.type === "image") {
+        expect(block.text).toBeUndefined();
+      }
+    }
+    expect(contents(out)).toContainEqual({ type: "text", text: "what is this?" });
+  });
+
+  it("keeps both of two consecutive image chunks", () => {
+    const out = coalesceReplay([
+      imageChunk("agent_message_chunk", "m_1"),
+      imageChunk("agent_message_chunk", "m_2"),
+    ]);
+    expect(
+      contents(out).filter((c) => (c as { type: string }).type === "image"),
+    ).toHaveLength(2);
+  });
+});
