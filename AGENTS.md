@@ -135,20 +135,23 @@ Before trusting a capture:
 - `session/attach` broadcast: every event goes to every attached client;
   permission requests race (first response wins). Don't accidentally reply
   twice.
-- Session idle timeout closes quiet sessions after 1h by default —
-  observer-shaped extension traffic (attach/detach, snapshot pings) doesn't
-  count as activity. Test extension behavior across a timeout cycle.
+- Idle close (`sessionIdleTimeoutSeconds`) is driven by recordable
+  broadcasts only. Attach/detach and snapshot pings don't count, so
+  observer-shaped extension traffic never keeps a session alive. Test extension behavior across a timeout cycle.
 - The WSS endpoint only implements the WebSocket profile of the transport
   RFD, not Streamable HTTP. Don't add HTTP-transport methods without
   revisiting the RFD status.
 - `session/load` (resurrection) synthesizes a takeover transcript for the
   new agent — the original agent's internal tool-chain state is lost. Any
   feature that assumes continuity of internal state will misbehave here.
-- **Permission-race abstention semantics**: a client returning
-  `-32601 MethodNotFound` on a broadcast permission request is treated as
-  *abstention*, not a vote (`daemon/session.ts`). Any client that sends a
-  real error code will settle the race and poison the vote. If you touch
-  approver/browser/notifier response paths, respect this.
+- **Abstain by throwing `-32601`, never by returning an error-shaped
+  result.** A client that cannot handle a broadcast agent-to-client request
+  (`session/request_permission`, `elicitation/create`) must reject with
+  `MethodNotFound`; that is treated as *abstention*, not a vote. Any other error code settles the race and poisons the
+  vote, and a catch-all handler answering `{ error: ... }` as a *result* looks
+  like a real answer. The elicitation path tolerates a result with no string
+  `action`; permissions do not. If you touch approver/browser/notifier
+  response paths, respect this.
 - **Queue-store persists prompts before invocation** (`queue-store.ts`
   spec at top of file). A crash mid-turn *loses* the prompt; the tradeoff
   is deliberate — inverting to log-then-run would double-fire on crash.
@@ -183,30 +186,22 @@ Before trusting a capture:
   (`core/session.ts`) filters it out of `recordAndBroadcast`, and the daemon
   writes its own snapshot at each turn boundary instead. So a signal that
   rides `usage_update` reaches attached clients but is **invisible in
-  `history.jsonl`**. Do not conclude a wire field is absent because history
-  lacks it — attach a WS observer instead (`examples/client-observe.mjs`).
-  This is a live trap: the same reasoning produced a confidently wrong
-  conclusion mid-investigation, because the only `usage_update` rows on disk
-  are hydra's own and they carry no agent `_meta`.
+  `history.jsonl`**. The only `usage_update` rows on disk are hydra's own and
+  carry no agent `_meta`, so do not conclude a wire field is absent because
+  history lacks it; attach a WS observer instead (`examples/client-observe.mjs`).
 - **The agent-initiated turn boundary is `_meta["_claude/origin"]`, and it
-  is authoritative.** claude-acp stamps every SDK `result` it forwards with
-  the lane that produced it. A `kind` in {`task-notification`, `peer`,
-  `coordinator`, `observer`, `observer-activity`} means the model finished
-  something it started on its own, and ends the turn. `kind: "human"` rides
-  the same carrier for the user's own turns and must **never** be read as
-  one, or every agent-initiated turn closes the instant any user turn ends.
-  Mirrors `AUTONOMOUS_RESULT_ORIGINS` upstream; unknown kinds fall to the
-  user lane, matching that adapter's fail-open default. There is deliberately
-  no timer fallback — see `autonomousTurnTerminal`.
+  is authoritative.** A `kind`
+  other than `human` ends the turn the agent started itself; `kind: "human"`
+  rides the same carrier for the user's own turns and must **never** be read
+  as terminal, or every agent-initiated turn closes the instant any user turn
+  ends. Unknown kinds fall to the user lane. There is deliberately no timer
+  fallback.
 - **`Session.cancel()` must close an open `unsolicitedTurn`.** An
-  agent-initiated turn has no `session/prompt` to settle, so nothing
-  downstream will ever close it: the agent interrupts its query but owes no
-  response, and no `turn_complete` is due. Without that explicit close, `^C`
-  is a **guaranteed no-op for every turn the agent starts by itself** —
-  measured as the agent publishing its terminal at T+2s, a cancel at T+5s
-  doing nothing, and the turn surviving to T+92s. The TUI cannot compensate:
-  its escalation ladder lives inside `turnInFlight`, which is null for any
-  turn this client did not originate.
+  agent-initiated turn has no `session/prompt` to settle and no
+  `turn_complete` is due, so without that explicit close `^C` is a no-op for
+  every turn the agent starts by itself. The TUI cannot compensate: its
+  escalation ladder lives inside `turnInFlight`, which is null for a turn this
+  client did not originate.
 - **Never clear armed background tasks on a timer or TTL.** Long-lived tasks
   (servers, watchers, long builds) are legitimate and run for hours; any
   timeout expires them while they are alive, so the badge lies in the other
@@ -275,13 +270,6 @@ Before trusting a capture:
   (Git for Windows ships `vim.EXE`), so a test that expects a command to be
   missing will fail there.
 
-- **Abstain by throwing `-32601`, never by returning an error-shaped
-  result.** A client that cannot handle an agent-to-client request
-  (`session/request_permission`, `elicitation/create`) must reject with
-  `MethodNotFound`. A catch-all handler that answers with `{ error: ... }` as
-  a *result* looks like a real answer to the daemon. The elicitation path
-  treats a result with no string `action` as abstention for this reason, but
-  permissions do not, so do not lean on it.
 - **An agent's own pending requests survive a client dropping, and end with
   its turn.** A permission prompt or a form that was sent to a client which
   then disconnected (a reload, a closed tab) stays pending and is redelivered
@@ -292,12 +280,12 @@ Before trusting a capture:
   leaves the session stuck on "blocked" and never idle-closes. A prompt raised
   through `hydra-acp/session/request_permission` is a transformer's, not the
   agent's, and is deliberately not ended by a turn cancel.
-- **A per-session option must be threaded through every spawn path.**
-  `elicitationForms` (and `forwardedEnv` before it) is read when an agent
-  process starts, so it has to reach create, cold resurrect, agent switch,
+- **A per-session option must be threaded through every spawn path.** An
+  option read when an agent process starts (`elicitationForms`, `forwardedEnv`
+  before it) has to reach create, cold resurrect, agent switch,
   `/hydra restart`, compaction swap and the persisted record
-  (`SessionRecord`, `mergeForPersistence`, `loadFromDisk`). Miss one and the
-  option is silently dropped on the next respawn. Tests: `elicitation-capability.test.ts`.
+  (`SessionRecord`, `mergeForPersistence`, `loadFromDisk`). Miss one and it is
+  silently dropped on the next respawn.
 
 ## Updating this file
 
