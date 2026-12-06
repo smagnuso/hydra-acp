@@ -16,6 +16,24 @@ This repo is the hub. All the sibling `hydra-acp-*` repos are either
 that intercept the daemon's message pipeline). They depend on the surfaces
 defined here; changes to those surfaces belong in this repo.
 
+## Sibling repos
+
+Before changing a surface they use (REST, `/acp` methods, transformer plumbing,
+permission flow), check the ones that depend on it. They may or may not be
+checked out locally; fetch from GitHub if you need to read one.
+
+| Repo | Kind | What it is |
+| --- | --- | --- |
+| [hydra-acp-slack](https://github.com/smagnuso/hydra-acp-slack) | extension | Slack thread bridge, one thread per session |
+| [hydra-acp-browser](https://github.com/smagnuso/hydra-acp-browser) | extension | Local web UI: sessions, transcript, composer, permission widgets |
+| [hydra-acp-notifier](https://github.com/smagnuso/hydra-acp-notifier) | extension | Desktop notifications on session events |
+| [hydra-acp-approver](https://github.com/smagnuso/hydra-acp-approver) | extension | Headless permission auto-responder; relies on abstention semantics |
+| [hydra-acp-archiver](https://github.com/smagnuso/hydra-acp-archiver) | extension | Cross-machine session sync (Drive, filesystem) |
+| [hydra-ahp](https://github.com/smagnuso/hydra-ahp) | extension | Serves sessions over AHP into VS Code's agent UI |
+| [hydra-acp-planner](https://github.com/smagnuso/hydra-acp-planner) | transformer | Multi-agent task-DAG orchestrator (`/hydra planner`) |
+| [hydra-acp-budgeter](https://github.com/smagnuso/hydra-acp-budgeter) | transformer | Cost budgets; warns on soft limit, rejects prompts on hard limit |
+| [hydra-acp-transformer](https://github.com/smagnuso/hydra-acp-transformer) | transformer | SDK plus `.config.js` hooks for custom transformers |
+
 ## Source of truth for the wire protocol
 
 `PROTOCOL.md` is authoritative for:
