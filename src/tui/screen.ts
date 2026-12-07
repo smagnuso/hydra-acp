@@ -41,6 +41,7 @@ import {
 } from "../core/config.js";
 import { SidebarRenderer } from "./sidebar/registry.js";
 import { createProcessGadget } from "./sidebar/process-gadget.js";
+import type { SidebarCarry } from "./sidebar/carry.js";
 import { emptySnapshot } from "./sidebar/types.js";
 import type { SidebarBorder, SidebarSnapshot } from "./sidebar/types.js";
 import wrapAnsi from "wrap-ansi";
@@ -209,6 +210,8 @@ const HYDRA_SESSION_URL_RE =
 const SESSION_ID_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,}$/;
 
 export interface ScreenOptions {
+  // Script slot output to show until each command has run again.
+  scriptOutputs?: ReadonlyMap<string, string>;
   term: Terminal;
   dispatcher: InputDispatcher;
   onKey: (events: KeyEvent[]) => void;
@@ -1109,7 +1112,7 @@ export class Screen {
   // Cached stdout of `script` slot entries, keyed by the literal command
   // string. Populated by app.ts's script poller via setScriptOutput; read
   // synchronously by resolveSide() through FieldContext.scriptOutputs.
-  private scriptOutputs = new Map<string, string>();
+  private scriptOutputs: Map<string, string>;
   private lastWindowTitle: string | null = null;
   // Last cwd reported via OSC 7; suppresses redundant writes when
   // setSessionbar fires for an unrelated field.
@@ -1326,6 +1329,7 @@ export class Screen {
 
   constructor(opts: ScreenOptions) {
     this.term = opts.term;
+    this.scriptOutputs = new Map(opts.scriptOutputs);
     this.dispatcher = opts.dispatcher;
     // Wrap the host's onKey so any keystroke (including pastes and
     // attachment drops, which arrive on the same channel) dismisses
@@ -2367,6 +2371,15 @@ export class Screen {
     if (this.sidebarVisible) {
       this.scheduleRepaint();
     }
+  }
+
+  scriptOutputSnapshot(): ReadonlyMap<string, string> {
+    return this.scriptOutputs;
+  }
+
+  sidebarCarry(): SidebarCarry {
+    const { git, processOutputs, resources } = this.sidebarSnapshot;
+    return { git, processOutputs, resources };
   }
 
   // One `script` slot entry's command finished (or failed/timed out).

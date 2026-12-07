@@ -175,6 +175,7 @@ import { expandBarConfig } from "./bar/slots.js";
 import { foreignCwdOwner, isRemoteSession } from "./bar/types.js";
 import { mintScriptTokens, revokeScriptTokens } from "./shared/script-tokens.js";
 import { createProcessRunner } from "./shared/process-runner.js";
+import { SidebarCarryCache } from "./sidebar/carry.js";
 import {
   collectSidebarGadgetCommands,
   collectSidebarGadgetConfigs,
@@ -1308,6 +1309,10 @@ async function dispatchToTerminalHost(
 // Unsent composer text per session, so switching away and back (^p,
 // ctrl+up/down, /session) restores what was being typed.
 const sessionDrafts = new Map<string, { text: string; attachments: Attachment[] }>();
+
+const sidebarCarry = new SidebarCarryCache();
+// Not per session: the latest value is the right one for a clock or the like.
+let lastScriptOutputs: ReadonlyMap<string, string> = new Map();
 
 export async function runTuiApp(opts: TuiOptions): Promise<void> {
   installCrashLogging();
@@ -4155,6 +4160,7 @@ async function runSession(
 
   screen = new Screen({
     term,
+    scriptOutputs: lastScriptOutputs,
     dispatcher,
     repaintThrottleMs: config.tui.repaintThrottleMs,
     maxScrollbackLines: config.tui.maxScrollbackLines,
@@ -5048,6 +5054,7 @@ async function runSession(
   screen.setSidebarWidth(config.tui.sidebar.width ?? null);
   screen.setSidebarBorder(config.tui.sidebar.border);
   screen.setSidebarSnapshot({
+    ...sidebarCarry.load(resolvedSessionId),
     lastTurnEndedAt,
     usage: { ...usage },
     model: initialModel ?? null,
@@ -6458,6 +6465,8 @@ async function runSession(
     // reuses it), so a surviving ticker would keep pushing this session's
     // snapshot into the next session's sidebar.
     stopSidebarTicker();
+    sidebarCarry.save(resolvedSessionId, screen.sidebarCarry());
+    lastScriptOutputs = screen.scriptOutputSnapshot();
     stopGitPoll();
     stopSessionStream();
     if (scriptTicker !== null) {
@@ -10016,6 +10025,11 @@ async function runSession(
           }
           procPrevious = current;
         }
+        // A first sample has no CPU baseline, so keep any carried reading.
+        const shown = screen.sidebarCarry().resources;
+        for (const row of rows) {
+          row.cpuFraction ??= shown.find((s) => s.label === row.label)?.cpuFraction;
+        }
         screen.setSidebarSnapshot({ resources: rows });
       } finally {
         procSampleInFlight = false;
@@ -10033,6 +10047,9 @@ async function runSession(
     selfCpuPrevious = null;
     selfCpuPreviousAt = null;
     if (daemonIsLocal) {
+      // The carried row gets the agent into the first sample.
+      const row = sessionRows.find((s) => s.sessionId === resolvedSessionId);
+      agentPid = row?.agentPid ?? null;
       refreshAgentPid();
     }
     sampleResources();
