@@ -349,6 +349,18 @@ describe("SessionStore change index", () => {
     await expect(store.touch("hydra_session_missing")).resolves.toBeUndefined();
   });
 
+  it("returns everything for a cursor issued before a restart, then deltas", async () => {
+    const before = new SessionStore();
+    await before.write(record("hydra_session_idle"));
+    const stale = await before.cursor();
+    await new Promise((r) => setTimeout(r, 50));
+    const after = new SessionStore();
+    const first = await after.listChangedSince(stale + 1);
+    expect(first.records.map((r) => r.sessionId)).toEqual(["hydra_session_idle"]);
+    const next = await after.listChangedSince(first.cursor);
+    expect(next.records).toEqual([]);
+  });
+
   it("markDeleted seeds a past deletion but never overrides a live row", async () => {
     const store = new SessionStore();
     await store.write(record("hydra_session_live"));

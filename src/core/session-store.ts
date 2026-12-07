@@ -484,12 +484,16 @@ export interface ChangedSince {
   cursor: number;
 }
 
+// File mtimes come from a coarser clock than Date.now() and can trail it.
+const MTIME_LAG_MS = 20;
+
 export class SessionStore {
   // id -> IndexEntry, seeded lazily from a readdir + stat on first use and
   // kept current by write()/delete()/touch(). Lets `since=` listings skip
   // reading every meta.json: only rows with mtime >= since are read.
   private index: Map<string, IndexEntry> | undefined;
   private indexSeed: Promise<void> | undefined;
+  private readonly startedMs = Date.now() - MTIME_LAG_MS;
 
   async write(record: Omit<SessionRecord, "version">): Promise<void> {
     assertSafeId(record.sessionId);
@@ -534,13 +538,13 @@ export class SessionStore {
     this.index!.set(sessionId, { mtimeMs: atMs, deleted: true });
   }
 
-  // Newest mtime the index knows about. A client that passes this back as
+  // Newest mtime the index knows about, never older than this store. A client that passes this back as
   // `since` gets every row that changed after the listing it was issued
   // with; a row stamped exactly at the cursor is re-sent, so callers merge
   // idempotently rather than treating a re-sent row as a change.
   async cursor(): Promise<number> {
     await this.ensureIndex();
-    let max = 0;
+    let max = this.startedMs;
     for (const entry of this.index!.values()) {
       if (entry.mtimeMs > max) {
         max = entry.mtimeMs;
@@ -551,10 +555,13 @@ export class SessionStore {
 
   async listChangedSince(sinceMs: number): Promise<ChangedSince> {
     const cursor = await this.cursor();
+    // An older cursor is from a previous run, whose warm rows may have gone
+    // cold without their records moving.
+    const from = sinceMs < this.startedMs ? 0 : sinceMs;
     const changed: string[] = [];
     const removed: string[] = [];
     for (const [id, entry] of this.index!) {
-      if (entry.mtimeMs < sinceMs) {
+      if (entry.mtimeMs < from) {
         continue;
       }
       if (entry.deleted) {
