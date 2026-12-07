@@ -11714,6 +11714,9 @@ async function runSession(
       (opts.initialAttachments && opts.initialAttachments.length > 0))
   ) {
     enqueuePrompt(opts.initialPrompt ?? "", opts.initialAttachments ?? []);
+    // Later switches spread opts, so ^N would send these again.
+    delete opts.initialPrompt;
+    delete opts.initialAttachments;
   }
 
   if (
