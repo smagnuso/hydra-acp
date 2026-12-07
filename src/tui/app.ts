@@ -9779,7 +9779,9 @@ async function runSession(
     s.unread === true || (!forCycle && (s.priority ?? 0) > 0);
 
   const sidebarRows = (): DiscoveredSession[] =>
-    sessionRows.filter((s) => s.status !== "cold" || keptCold(s, false));
+    sessionRows.filter(
+      (s) => s.status !== "cold" || s.sessionId === resolvedSessionId || keptCold(s, false),
+    );
 
   const cycleRows = (): DiscoveredSession[] =>
     sessionRows.filter((s) => s.status !== "cold" || keptCold(s, true));
