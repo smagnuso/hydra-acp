@@ -121,6 +121,8 @@ export class AgentInstance {
       );
       // A child that never started may never emit "exit", which is what closes the log.
       if (child.pid === undefined) {
+        // Nothing to reap, so kill() must not wait for an exit.
+        this.exited = true;
         this.fileLog?.end();
         this.fileLog = undefined;
       }

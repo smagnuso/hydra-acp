@@ -41,6 +41,26 @@ describe("AgentInstance: spawn-level failures", () => {
     expect(err.message).toMatch(/ENOENT|EPIPE|closed|spawn|definitely-not-a-real-binary-xyz/i);
   });
 
+  it("kill() returns at once when the process never started", async () => {
+    const plan: SpawnPlan = {
+      command: "/nonexistent/definitely-not-a-real-binary-xyz",
+      args: [],
+      env: {},
+      version: "test",
+    };
+    const agent = AgentInstance.spawn({
+      agentId: "never-started",
+      cwd: os.tmpdir(),
+      plan,
+      killEscalationMs: 60_000,
+    });
+    await agent.connection.request("initialize", {}).catch(() => undefined);
+
+    await agent.kill();
+
+    expect(agent.isAlive()).toBe(false);
+  });
+
   it("rejects pending requests when the cwd doesn't exist", async () => {
     const badCwd = path.join(
       os.tmpdir(),

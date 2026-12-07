@@ -18,8 +18,8 @@ export type StartupFailureResult = "retry" | "back" | "cancel";
 // drawBox additionally clamps to the terminal width.
 const MAX_CONTENT_WIDTH = 100;
 
-// Shown when a brand-new session's agent fails to come up — spawn error,
-// immediate exit, or a connection lost during initialize/session/new.
+// Shown when a session's agent fails to come up: spawn error, immediate
+// exit, or a failed session/new or session/attach.
 // The failure is recoverable, so we report the reason and let the user
 // retry the same agent, go back to the picker to choose another, or
 // cancel out — instead of the whole TUI dying on an opaque error. Sibling
@@ -32,7 +32,7 @@ export async function promptStartupFailureBanner(
   term: Terminal,
   agentId: string | undefined,
   message: string,
-  opts?: { canGoBack?: boolean },
+  opts?: { canGoBack?: boolean; backLabel?: string },
 ): Promise<StartupFailureResult> {
   resetTerminalModes();
   const canGoBack = opts?.canGoBack !== false;
@@ -42,7 +42,7 @@ export async function promptStartupFailureBanner(
     .map((l) => l.trimEnd())
     .filter((l) => l.length > 0);
   const footer = canGoBack
-    ? "r retry · Esc back to picker · ^C cancel"
+    ? `r retry · Esc ${opts?.backLabel ?? "back to picker"} · ^C cancel`
     : "r retry · Esc / ^C exit";
 
   const render = (): BoxLayout => {

@@ -3763,8 +3763,10 @@ async function runSession(
         agentId: opts.agentId ?? null,
         message,
       });
+      installStatus.finalize();
       const outcome = await promptStartupFailureBanner(term, opts.agentId, message, {
-        canGoBack: !opts.forceNew,
+        canGoBack: !opts.forceNew || returnToSessionId !== undefined,
+        ...(returnToSessionId !== undefined ? { backLabel: "back" } : {}),
       });
       if (outcome === "cancel") {
         return null;
@@ -3776,8 +3778,18 @@ async function runSession(
         // Re-attempt the same agent directly (skip the picker): forceNew
         // + the existing agentId re-enters resolveSession's --new path.
         nextOpts.forceNew = true;
+        if (returnToSessionId !== undefined) {
+          nextOpts.returnToSessionId = returnToSessionId;
+        }
       } else {
-        // "back" — only offered when a picker exists to return to.
+        // "back": to the session ^N was pressed in, else to the picker.
+        if (returnToSessionId !== undefined) {
+          nextOpts.sessionId = returnToSessionId;
+          delete nextOpts.initialPrompt;
+          delete nextOpts.initialAttachments;
+          delete nextOpts.model;
+          delete nextOpts.newHost;
+        }
         delete nextOpts.forceNew;
         delete nextOpts.agentId;
       }
@@ -3881,19 +3893,56 @@ async function runSession(
         cwd: ctx.resumeHint.cwd,
       };
     }
-    const attached = (await conn.request("session/attach", {
-      sessionId: ctx.sessionId,
-      historyPolicy: "full",
-      clientInfo: { name: "hydra-acp-tui", version: HYDRA_VERSION },
-      ...(Object.keys(attachHydraMeta).length > 0
-        ? { _meta: { [HYDRA_META_KEY]: attachHydraMeta } }
-        : {}),
-    })) as {
+    type SessionAttachResult = {
       sessionId: string;
       clientId?: string;
       configOptions?: unknown;
       _meta?: Record<string, unknown>;
     };
+    let attached: SessionAttachResult;
+    try {
+      attached = (await conn.request("session/attach", {
+        sessionId: ctx.sessionId,
+        historyPolicy: "full",
+        clientInfo: { name: "hydra-acp-tui", version: HYDRA_VERSION },
+        ...(Object.keys(attachHydraMeta).length > 0
+          ? { _meta: { [HYDRA_META_KEY]: attachHydraMeta } }
+          : {}),
+      })) as SessionAttachResult;
+    } catch (err) {
+      // Resurrecting a cold session spawns its agent, which can fail.
+      term.grabInput(false);
+      writeDebugLine({ src: "grab", site: "runSession.session-attach-failed", on: false });
+      void stream.close().catch(() => undefined);
+      installStatus.finalize();
+      const message = err instanceof Error ? err.message : String(err);
+      writeDebugLine({
+        src: "session-attach-failed",
+        sessionId: ctx.sessionId,
+        message,
+      });
+      // No agentId: opts.agentId can still name the session switched away from.
+      const outcome = await promptStartupFailureBanner(term, undefined, message);
+      if (outcome === "cancel") {
+        return null;
+      }
+      const nextOpts: TuiOptions = { ...opts };
+      delete nextOpts.forceNew;
+      delete nextOpts.resume;
+      if (outcome === "retry") {
+        nextOpts.sessionId = ctx.sessionId;
+        nextOpts.cwd = ctx.cwd;
+        if (ctx.resumeHint !== undefined) {
+          nextOpts.resumeHint = ctx.resumeHint;
+        }
+      } else {
+        delete nextOpts.sessionId;
+        delete nextOpts.agentId;
+        delete nextOpts.resumeHint;
+        delete nextOpts.jumpToRecordedAt;
+      }
+      return nextOpts;
+    }
     resolvedSessionId = attached.sessionId;
     publishActiveHydraSession(resolvedSessionId);
     if (attached.clientId) {
