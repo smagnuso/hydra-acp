@@ -1091,6 +1091,7 @@ function buildStyles(): Record<ThemeToken, StyleSpec> {
   // fetching, a turn that finished cleanly, a peer session with nothing to
   // say. Separate because restyling it changes a signal, not a decoration.
   "status-idle": { layers: [...roles.muted] },
+  "status-idle-current": { layers: [...roles.muted, underline] },
 
   // --- chrome -------------------------------------------------------------
 

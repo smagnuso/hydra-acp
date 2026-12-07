@@ -966,10 +966,12 @@ export const sessionsGadget: Gadget = {
           ? entry.current
             ? "status-active-current"
             : "status-active"
-          : entry.current
-            ? "sidebar-value-current"
-            : entry.cold
-              ? "status-idle"
+          : entry.cold
+            ? entry.current
+              ? "status-idle-current"
+              : "status-idle"
+            : entry.current
+              ? "sidebar-value-current"
               : "sidebar-value",
         body: `${" ".repeat(gap)}${marker}`,
         // Shares status-active with the banner and the activity gadget, so

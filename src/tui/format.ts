@@ -157,6 +157,7 @@ export type Style =
   // The same, underlined: the row for the session this TUI is attached to.
   | "sidebar-value-current"
   | "status-active-current"
+  | "status-idle-current"
   | "code"
   | "heading-1"
   | "heading-2"

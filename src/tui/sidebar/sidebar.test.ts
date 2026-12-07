@@ -1458,6 +1458,7 @@ describe("sessions gadget", () => {
       blocked?: boolean;
       current?: boolean;
       unread?: boolean;
+      cold?: boolean;
       createdAt?: string;
     } = {},
   ): SidebarLiveSession => ({
@@ -1468,6 +1469,7 @@ describe("sessions gadget", () => {
     busy: opts.busy === true,
     armed: opts.armed === true,
     blocked: opts.blocked === true,
+    cold: opts.cold === true,
     ...(opts.createdAt !== undefined ? { createdAt: opts.createdAt } : {}),
   });
 
@@ -1568,6 +1570,9 @@ describe("sessions gadget", () => {
     expect(style(live("me", { current: true }))).toBe("sidebar-value-current");
     expect(style(live("me", { current: true, busy: true }))).toBe(
       "status-active-current",
+    );
+    expect(style(live("me", { current: true, cold: true }))).toBe(
+      "status-idle-current",
     );
   });
 
