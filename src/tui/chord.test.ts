@@ -135,3 +135,26 @@ describe("tui.hotkeys entries", () => {
     expect(parse({ action: "send" }).success).toBe(false);
   });
 });
+
+describe("a prefix pressed twice", () => {
+  const twice = (specs: string[]) => {
+    const m = new ChordMatcher(
+      withUserChords(RAW_KEY_CHORD_TABLE, specs, rawKeyName),
+    );
+    m.feed("CTRL_O");
+    return m.feed("CTRL_O");
+  };
+
+  it("resolves to the key itself", () => {
+    expect(twice(["ctrl-o p"])).toEqual({ kind: "pass", token: "CTRL_O" });
+  });
+
+  it("yields to an explicit entry in either order", () => {
+    for (const specs of [
+      ["ctrl-o ctrl-o", "ctrl-o p"],
+      ["ctrl-o p", "ctrl-o ctrl-o"],
+    ]) {
+      expect(twice(specs)).toEqual({ kind: "pass", token: "ctrl-o ctrl-o" });
+    }
+  });
+});

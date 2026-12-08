@@ -144,6 +144,19 @@ export type InputEffect =
   | { type: "toggle-questions" }
   | { type: "toggle-thoughts" }
   | { type: "toggle-sidebar" }
+  // No default key: reachable only through a tui.hotkeys action.
+  | { type: "toggle-tools" }
+  | { type: "toggle-plan" }
+  | { type: "toggle-diffs" }
+  | { type: "toggle-mouse" }
+  | { type: "toggle-enter-action" }
+  | { type: "rename-session" }
+  | { type: "choose-model" }
+  | { type: "export-transcript" }
+  | { type: "next-waiting-session" }
+  | { type: "copy-last-reply" }
+  | { type: "copy-last-code-block" }
+  | { type: "rewind-last" }
   // ^X: hand the current buffer to $VISUAL/$EDITOR and load back whatever
   // the editor left behind. The app owns the temp file and the foreground
   // spawn; the dispatcher just asks for it.

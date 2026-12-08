@@ -197,7 +197,17 @@ import {
   mimeFromExtension,
   parseDataUriImage,
 } from "./attachments.js";
-import { readClipboard, readPrimarySelection } from "./clipboard.js";
+import {
+  readClipboard,
+  readPrimarySelection,
+  writeClipboard,
+} from "./clipboard.js";
+import {
+  findLastPromptRewind,
+  lastCodeBlock,
+  ReplyTracker,
+  withHotkeyHelp,
+} from "./hotkey-actions.js";
 import { runUserHotkey } from "./user-hotkey.js";
 import {
   clearActiveHydraSession,
@@ -1021,6 +1031,8 @@ const COLD_WATCH_POLL_MS = 12_000;
 // session, search escalation, etc.) passes through so the viewer
 // stays usable. The daemon would refuse these anyway (-32011) if one
 // slipped past the client; this filter just keeps the wire quiet.
+const REWIND_CONFIRM_MS = 5_000;
+
 function isReadonlyForbiddenEffect(effect: InputEffect): boolean {
   switch (effect.type) {
     case "send":
@@ -1029,6 +1041,9 @@ function isReadonlyForbiddenEffect(effect: InputEffect): boolean {
     case "queue-remove":
     case "plan-toggle":
     case "attachment-request":
+    case "rename-session":
+    case "choose-model":
+    case "rewind-last":
       return true;
     default:
       return false;
@@ -5246,7 +5261,7 @@ async function runSession(
             ["Enter", enqueueDesc],
             ["Ctrl+Enter / Shift+Enter / ^S", amendDesc],
           ];
-    return [...head, ...HELP_ENTRIES_TAIL];
+    return withHotkeyHelp([...head, ...HELP_ENTRIES_TAIL], config.tui.hotkeys);
   };
 
   const toggleHelpModal = (): void => {
@@ -7160,8 +7175,130 @@ async function runSession(
     resume(nextOpts);
   };
 
+  const toggleOption = (id: OptionId): void => {
+    applyOptionToggle(id);
+    screen.notify(`${optionLabel(id)}: ${optionValue(id)}`);
+  };
+
+  const nextWaitingSession = async (): Promise<void> => {
+    const rows = await sessionsWantingAttention();
+    const current = sessionRows.find((s) => s.sessionId === resolvedSessionId);
+    const nextId = stepLiveSession(
+      rows
+        .filter((s) => s.awaitingInput === true)
+        .map((s) => ({ id: s.sessionId, createdAt: s.createdAt })),
+      { id: resolvedSessionId, createdAt: current?.createdAt },
+      "next",
+    );
+    const next = rows.find((s) => s.sessionId === nextId);
+    if (!next) {
+      screen.notify("no other session is waiting on you");
+      return;
+    }
+    attachSessionRow(next);
+  };
+
+  const copyText = async (text: string | null, what: string): Promise<void> => {
+    if (!text) {
+      screen.notify(`no ${what} to copy`);
+      return;
+    }
+    const result = await writeClipboard(text);
+    screen.notify(result.ok ? `copied ${what}` : `copy failed: ${result.reason}`);
+  };
+
+  // Rewinding discards history, so it takes a second press to go ahead.
+  let rewindArmedAt = 0;
+  const rewindLast = async (): Promise<void> => {
+    const draft = dispatcher.state();
+    if (pendingTurns > 0) {
+      screen.notify("a turn is running; cancel it before rewinding");
+      return;
+    }
+    if (draft.buffer.join("").length > 0 || draft.attachments.length > 0) {
+      screen.notify("clear the draft before rewinding");
+      return;
+    }
+    const resp = await fetch(
+      `${target.baseUrl}/v1/sessions/${encodeURIComponent(resolvedSessionId)}/history`,
+      { headers: { Authorization: `Bearer ${target.token}` } },
+    );
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const entries = (await resp.text())
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { method: string; params?: unknown });
+    const rewind = findLastPromptRewind(entries);
+    if (rewind === null) {
+      screen.notify("cannot rewind: no earlier turn, or the last prompt cannot be restored");
+      return;
+    }
+    if (Date.now() - rewindArmedAt > REWIND_CONFIRM_MS) {
+      rewindArmedAt = Date.now();
+      const preview = rewind.text.replace(/\s+/g, " ").slice(0, 40);
+      screen.notify(`press again to rewind: ${preview}`);
+      return;
+    }
+    rewindArmedAt = 0;
+    // The reopen that follows a rewind carries the composer across.
+    dispatcher.setBuffer(rewind.text, rewind.attachments);
+    screen.refreshPrompt();
+    try {
+      await conn.request("hydra-acp/session/rewind", {
+        sessionId: resolvedSessionId,
+        keepThrough: rewind.keepThrough,
+      });
+    } catch (err) {
+      dispatcher.setBuffer("", []);
+      screen.refreshPrompt();
+      throw err;
+    }
+  };
+
   const handleEffect = (effect: InputEffect): void => {
     switch (effect.type) {
+      case "toggle-tools":
+        toggleOption("tools");
+        return;
+      case "toggle-plan":
+        toggleOption("plan");
+        return;
+      case "toggle-diffs":
+        toggleOption("diffs");
+        return;
+      case "toggle-mouse":
+        toggleOption("mouse");
+        return;
+      case "toggle-enter-action":
+        toggleOption("enter");
+        return;
+      case "rename-session":
+        openTitleForm(screen.sessionTitle() ?? "");
+        return;
+      case "choose-model":
+        openConfigChooser("model");
+        return;
+      case "export-transcript":
+        handleBuiltinCommand("/export");
+        return;
+      case "next-waiting-session":
+        void nextWaitingSession().catch((err: Error) => {
+          screen.notify(`switch failed: ${err.message}`);
+        });
+        return;
+      case "copy-last-reply":
+        void copyText(replyTracker.text(), "reply");
+        return;
+      case "copy-last-code-block":
+        void copyText(lastCodeBlock(replyTracker.text()), "code block");
+        return;
+      case "rewind-last":
+        void rewindLast().catch((err: Error) => {
+          screen.notify(`rewind failed: ${err.message}`);
+        });
+        return;
       case "send":
         // viewPrefs.defaultEnterAction == "amend" swaps the meaning of
         // the two send routes: Enter goes through the amend path and
@@ -10405,6 +10542,7 @@ async function runSession(
     }
   };
 
+  const replyTracker = new ReplyTracker();
   applyRenderEvent = (
     event: RenderEvent,
     rawUpdate?: unknown,
@@ -10514,6 +10652,15 @@ async function runSession(
         screen.setSidebarSnapshot({ usage: { ...usage } });
       }
       return;
+    }
+    if (!renderingOlder) {
+      if (event.kind === "user-text") {
+        replyTracker.userText();
+      } else if (event.kind === "agent-text" && event.workerTaskId === undefined) {
+        replyTracker.agentText(event.text);
+      } else if (event.kind === "tool-call") {
+        replyTracker.toolCall();
+      }
     }
     if (event.kind === "user-text") {
       // Fold peer prompts into the local prompt history so up-arrow

@@ -253,6 +253,18 @@ const TUI_HOTKEY_ACTIONS = z.enum([
   "edit-in-editor",
   "scroll-to-top",
   "scroll-to-bottom",
+  "toggle-tools",
+  "toggle-plan",
+  "toggle-diffs",
+  "toggle-mouse",
+  "toggle-enter-action",
+  "rename-session",
+  "choose-model",
+  "export-transcript",
+  "next-waiting-session",
+  "copy-last-reply",
+  "copy-last-code-block",
+  "rewind-last",
 ]);
 
 const TuiHotkey = z
@@ -824,7 +836,7 @@ const TuiConfig = z.object({
   // binds to that key, so prefer ones you can live without (ctrl-y yank,
   // ctrl-underscore undo). ctrl-x-ctrl-e edits the prompt in $EDITOR.
   // A key may also be a chord, "ctrl-x e" or "ctrl-o p": any ctrl-/alt-
-  // key can be the prefix, and it then stops doing its own job.
+  // key can be the prefix; pressing it twice then does its old job.
   // Instead of "command", "action" runs a built-in (TUI_HOTKEY_ACTIONS), in a
   // session only: the picker ignores those entries.
   // Example:

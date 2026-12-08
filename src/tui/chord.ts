@@ -79,7 +79,9 @@ export function buildChordTable<T>(
 }
 
 // Adds user chords ("ctrl-o p") to a table; each resolves to its own spec.
-// toToken respells a key name for tables keyed otherwise.
+// A prefix pressed twice resolves to the key itself, so it keeps its old job
+// unless configured otherwise. toToken respells a key name for tables keyed
+// otherwise.
 export function withUserChords(
   base: ChordTable<string>,
   specs: readonly string[],
@@ -91,6 +93,14 @@ export function withUserChords(
       entries.push([prefix, next, resolved]);
     }
   }
+  for (const spec of specs) {
+    const [prefix, second] = spec.split(" ");
+    if (second !== undefined) {
+      const token = toToken(prefix!);
+      entries.push([token, token, token]);
+    }
+  }
+  // After the doubled prefixes, so an explicit "ctrl-o ctrl-o" wins.
   for (const spec of specs) {
     const [first, second] = spec.split(" ");
     if (second === undefined) {
