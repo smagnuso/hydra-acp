@@ -176,10 +176,8 @@ export type AgentOverrideConfig = z.infer<typeof AgentOverrideConfig>;
 // src/tui/input.ts intentionally — core/ must not import from tui/. If
 // the KeyName union grows, extend this list.
 //
-// "ctrl-x" is a chord prefix, not a deliverable key: Screen's chord
-// matcher (src/tui/chord.ts) swallows it while it waits for a completion
-// key, so a hotkey bound to bare "ctrl-x" will never fire. Bind
-// "ctrl-x-ctrl-e" instead.
+// A chord prefix ("ctrl-x", or the first half of any "ctrl-o p" entry) is
+// swallowed while it waits for its completion, so binding it bare never fires.
 const TUI_HOTKEY_KEY_NAMES = z.enum([
   "enter",
   "alt-enter",
@@ -226,6 +224,60 @@ const TUI_HOTKEY_KEY_NAMES = z.enum([
   "alt-underscore",
   "escape",
 ]);
+
+function isKeyName(name: string): boolean {
+  return (TUI_HOTKEY_KEY_NAMES.options as readonly string[]).includes(name);
+}
+
+// The underscore keys bypass the chord matcher, so no chord can use them.
+function isChordKey(name: string): boolean {
+  return (
+    isKeyName(name) &&
+    !name.endsWith("underscore") &&
+    name !== "ctrl-x-ctrl-e"
+  );
+}
+
+// Built-ins a hotkey can invoke: InputEffect types that take no arguments.
+const TUI_HOTKEY_ACTIONS = z.enum([
+  "toggle-options",
+  "switch-session",
+  "next-live-session",
+  "prev-live-session",
+  "new-session-in-cwd",
+  "park-session",
+  "toggle-priority",
+  "toggle-sidebar",
+  "toggle-thoughts",
+  "show-help",
+  "edit-in-editor",
+  "scroll-to-top",
+  "scroll-to-bottom",
+]);
+
+const TuiHotkey = z
+  .object({
+    command: z.union([z.string(), z.array(z.string())]).optional(),
+    action: TUI_HOTKEY_ACTIONS.optional(),
+  })
+  .refine(
+    (hotkey) => (hotkey.command === undefined) !== (hotkey.action === undefined),
+    "needs either command or action",
+  );
+
+// A key name, or a chord "<ctrl-|alt- key> <key name or character>".
+export function isHotkeySpec(spec: string): boolean {
+  const [first, second, ...rest] = spec.split(" ");
+  if (second === undefined) {
+    return isKeyName(spec);
+  }
+  return (
+    rest.length === 0 &&
+    /^(ctrl|alt)-/.test(first!) &&
+    isChordKey(first!) &&
+    (/^[!-~]$/.test(second) || isChordKey(second))
+  );
+}
 
 // One entry in a chrome-bar slot: either a bare field id ("cwd"), an
 // object naming a field with per-entry overrides, a literal string to
@@ -768,19 +820,20 @@ const TuiConfig = z.object({
   // string/array args: %s session id, %c cwd, %a agent id, %u daemon base
   // URL, %t token-file path, %% literal %. The same values are also
   // exported as HYDRA_SESSION_ID / HYDRA_CWD / HYDRA_AGENT /
-  // HYDRA_BASE_URL / HYDRA_TOKEN_FILE. Keys that collide with a hotkey the
-  // TUI already binds (ctrl-c, ctrl-r, ctrl-p, …) are pre-empted by that
-  // binding — set your hotkey to one of the unbound keys (ctrl-x-ctrl-e,
-  // ctrl-y, ctrl-underscore). "ctrl-x" alone is a chord prefix (see
-  // "ctrl-x-ctrl-e" below) and never reaches hotkey dispatch on its own.
+  // HYDRA_BASE_URL / HYDRA_TOKEN_FILE. A hotkey replaces whatever the TUI
+  // binds to that key, so prefer ones you can live without (ctrl-y yank,
+  // ctrl-underscore undo). ctrl-x-ctrl-e edits the prompt in $EDITOR.
+  // A key may also be a chord, "ctrl-x e" or "ctrl-o p": any ctrl-/alt-
+  // key can be the prefix, and it then stops doing its own job.
+  // Instead of "command", "action" runs a built-in (TUI_HOTKEY_ACTIONS), in a
+  // session only: the picker ignores those entries.
   // Example:
-  //   { "ctrl-x-ctrl-e": { "command": "/home/me/bin/hydra-to-emacs.sh %s" } }
+  //   { "ctrl-x e": { "command": "/home/me/bin/hydra-to-emacs.sh %s" },
+  //     "ctrl-o ctrl-o": { "action": "toggle-options" } }
   hotkeys: z
     .record(
-      TUI_HOTKEY_KEY_NAMES,
-      z.object({
-        command: z.union([z.string(), z.array(z.string())]),
-      }),
+      z.string().refine(isHotkeySpec, "not a key name or chord"),
+      TuiHotkey,
     )
     .default({}),
   // Colour theme. Either the name of a built-in ("terminal", "dracula",

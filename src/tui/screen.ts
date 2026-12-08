@@ -69,7 +69,7 @@ import type {
   KeyName,
 } from "./input.js";
 import { KEYNAME_CHORD_TABLE } from "./input.js";
-import { ChordMatcher } from "./chord.js";
+import { ChordMatcher, withUserChords } from "./chord.js";
 import {
   columnToOffset,
   columnToOffsetFromSegments,
@@ -215,6 +215,8 @@ export interface ScreenOptions {
   term: Terminal;
   dispatcher: InputDispatcher;
   onKey: (events: KeyEvent[]) => void;
+  // tui.hotkeys keys, so chords among them are recognized.
+  hotkeys?: string[];
   // Invoked with the keyed-block key under a left-click, when full mouse
   // capture is on and the click lands on a row owned by an upserted block
   // (e.g. "tools:3", "plan", "editdiff:<id>"). Lets the app toggle a
@@ -1276,7 +1278,7 @@ export class Screen {
   // or from our CSI-27/CSI-u raw-stdin interception — is routed through
   // dispatchKeyName() so a chord prefix is recognized no matter which of
   // the three paths produced it.
-  private chordMatcher = new ChordMatcher<KeyName>(KEYNAME_CHORD_TABLE);
+  private chordMatcher: ChordMatcher<string>;
   private mouseEnabled: boolean;
   // Last OS pointer-shape we asked the terminal to render via OSC 22.
   // Used to debounce writes so we only emit on transitions (entering
@@ -1373,6 +1375,9 @@ export class Screen {
     this.maxScrollbackLines =
       opts.maxScrollbackLines ?? DEFAULT_MAX_SCROLLBACK_LINES;
     this.mouseEnabled = opts.mouse ?? false;
+    this.chordMatcher = new ChordMatcher(
+      withUserChords(KEYNAME_CHORD_TABLE, opts.hotkeys ?? []),
+    );
     this.inAppSelectionEnabled = opts.inAppSelection ?? this.mouseEnabled;
     this.selectionClipboard = opts.selectionClipboard ?? "both";
     // Normalize the openFileCommand union to a non-empty argv (or null
@@ -4088,6 +4093,10 @@ export class Screen {
     if (keyTraceEnabled()) {
       writeDebugLine({ tag: "key", name, isChar: !!data.isCharacter });
     }
+    if (data.isCharacter && this.chordMatcher.completes(name)) {
+      this.dispatchKeyName(name);
+      return;
+    }
     if (data.isCharacter) {
       // A stray chord prefix must never eat the character typed right
       // after it — clear the pending state and let the character through
@@ -4153,11 +4162,16 @@ export class Screen {
   // the chord matcher so a registered prefix (e.g. ctrl-x) arms instead of
   // firing immediately, and an unmatched completion aborts silently rather
   // than leaking a half-chord to the dispatcher.
-  private dispatchKeyName(name: KeyName): void {
+  private dispatchKeyName(name: string): void {
     const result = this.chordMatcher.feed(name);
     switch (result.kind) {
       case "pass":
-        this.onKey([{ type: "key", name: result.token }]);
+        // Only user chords resolve to a spec containing a space.
+        this.onKey([
+          result.token.includes(" ")
+            ? { type: "hotkey", name: result.token }
+            : { type: "key", name: result.token as KeyName },
+        ]);
         return;
       case "armed":
         return;

@@ -4167,6 +4167,7 @@ async function runSession(
     term,
     scriptOutputs: lastScriptOutputs,
     dispatcher,
+    hotkeys: Object.keys(config.tui.hotkeys),
     repaintThrottleMs: config.tui.repaintThrottleMs,
     maxScrollbackLines: config.tui.maxScrollbackLines,
     mouse: viewPrefs.mouseEnabled,
@@ -4398,7 +4399,10 @@ async function runSession(
           void handleAttachmentPaths(ev.paths);
           continue;
         }
-        if (ev.type === "key" && tryHandleUserHotkey(ev.name)) {
+        if (
+          (ev.type === "key" || ev.type === "hotkey") &&
+          tryHandleUserHotkey(ev.name)
+        ) {
           writeDebugLine({ src: "key-swallowed", site: "userHotkey", name: ev.name });
           continue;
         }
@@ -4861,12 +4865,19 @@ async function runSession(
   // alt-underscore (redo composer). Configuring ctrl-c/ctrl-d/ctrl-r/
   // etc. will happily disable the default behavior on that key.
   const tryHandleUserHotkey = (name: string): boolean => {
-    const spec = (config.tui.hotkeys as Record<string, { command: string | string[] } | undefined>)[name];
+    const spec = config.tui.hotkeys[name];
     if (!spec) {
       return false;
     }
+    if (spec.action !== undefined) {
+      const effect: InputEffect = { type: spec.action };
+      if (opts.readonly !== true || !isReadonlyForbiddenEffect(effect)) {
+        handleEffect(effect);
+      }
+      return true;
+    }
     runUserHotkey(
-      spec,
+      { command: spec.command! },
       {
         sessionId: resolvedSessionId,
         cwd: execCwd(),

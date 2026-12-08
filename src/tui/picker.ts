@@ -86,7 +86,12 @@ import { createTabCompleter } from "./tab-complete.js";
 import { matchesSearch } from "./session-search.js";
 import { formatListingHint } from "./tab-cycle.js";
 import { drawBox, readTermHeight, readTermWidth } from "./prompt-utils.js";
-import { ChordMatcher, RAW_KEY_CHORD_TABLE } from "./chord.js";
+import {
+  ChordMatcher,
+  RAW_KEY_CHORD_TABLE,
+  rawKeyName,
+  withUserChords,
+} from "./chord.js";
 import { runUserHotkey } from "./user-hotkey.js";
 import { RowPainter } from "./screen/painter.js";
 import { withSync } from "./sync.js";
@@ -2499,17 +2504,12 @@ export async function pickSession(
   // it surfaces through composerHint instead — the same one-line status
   // area completion hints use.
   const tryHandleComposerHotkey = (name: string): boolean => {
-    const spec = (
-      opts.config.tui.hotkeys as Record<
-        string,
-        { command: string | string[] } | undefined
-      >
-    )[name];
-    if (!spec) {
+    const command = opts.config.tui.hotkeys[name]?.command;
+    if (command === undefined) {
       return false;
     }
     runUserHotkey(
-      spec,
+      { command },
       {
         sessionId: "",
         cwd: currentCwd,
@@ -3094,7 +3094,16 @@ export async function pickSession(
     // RAW_KEY_CHORD_TABLE — see chord.ts. Sits ahead of the focus stack so
     // every layer (composer, findComposer, cwd/agent sub-prompts) gets it
     // uniformly instead of each reinventing it.
-    const chordMatcher = new ChordMatcher<string>(RAW_KEY_CHORD_TABLE);
+    const chordMatcher = new ChordMatcher<string>(
+      withUserChords(
+        RAW_KEY_CHORD_TABLE,
+        // Action chords are session-only, so they leave picker keys alone.
+        Object.entries(opts.config.tui.hotkeys)
+          .filter(([, hotkey]) => hotkey.command !== undefined)
+          .map(([key]) => key),
+        rawKeyName,
+      ),
+    );
     const dispatch = (
       name: string,
       _matches: unknown,
@@ -3109,7 +3118,7 @@ export async function pickSession(
       if (findSelection !== null) {
         clearFindSelection();
       }
-      if (data?.isCharacter) {
+      if (data?.isCharacter && !chordMatcher.completes(name)) {
         // A stray chord prefix must not eat the character typed right
         // after it.
         chordMatcher.clear();
@@ -3119,7 +3128,11 @@ export async function pickSession(
       const result = chordMatcher.feed(name);
       switch (result.kind) {
         case "pass":
-          focusStack[focusStack.length - 1]?.onKey(result.token, _matches, data);
+          focusStack[focusStack.length - 1]?.onKey(
+            result.token,
+            _matches,
+            result.token === name ? data : {},
+          );
           return;
         case "armed":
         case "aborted":
@@ -5010,6 +5023,10 @@ export async function pickSession(
           event = { type: "key", name: "alt-underscore" };
         } else if (data?.isCharacter) {
           event = { type: "char", ch: name };
+        } else if (name.includes(" ")) {
+          tryHandleComposerHotkey(name);
+          placeComposerCursor();
+          return;
         } else {
           const mapped = mapKeyName(name);
           if (mapped !== null) {

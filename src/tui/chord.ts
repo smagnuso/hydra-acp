@@ -4,11 +4,9 @@
 // now armed, or drop it because an armed prefix's next key didn't complete
 // any registered chord within the timeout.
 //
-// feed() is only for tokens that could themselves be a chord prefix or
-// completion (a mapped KeyName, or a raw terminal-kit key name) — never for
-// printable characters. A stray prefix key followed by ordinary typing must
-// not eat the first character, so callers should call clear() and forward
-// character tokens unconditionally instead of routing them through feed().
+// A stray prefix key followed by ordinary typing must not eat the first
+// character, so callers feed() a printable character only when completes()
+// says it finishes the armed chord, and otherwise clear() and forward it.
 export interface ChordTable<T> {
   readonly chords: ReadonlyMap<T, ReadonlyMap<T, T>>;
   readonly timeoutMs: number;
@@ -33,6 +31,14 @@ export class ChordMatcher<T> {
 
   clear(): void {
     this.pending = null;
+  }
+
+  completes(token: T): boolean {
+    return (
+      this.pending !== null &&
+      this.now() - this.pending.armedAt <= this.table.timeoutMs &&
+      this.table.chords.get(this.pending.prefix)?.has(token) === true
+    );
   }
 
   feed(token: T): ChordFeedResult<T> {
@@ -70,6 +76,35 @@ export function buildChordTable<T>(
     inner.set(next, resolved);
   }
   return { chords, timeoutMs };
+}
+
+// Adds user chords ("ctrl-o p") to a table; each resolves to its own spec.
+// toToken respells a key name for tables keyed otherwise.
+export function withUserChords(
+  base: ChordTable<string>,
+  specs: readonly string[],
+  toToken: (key: string) => string = (key) => key,
+): ChordTable<string> {
+  const entries: Array<readonly [string, string, string]> = [];
+  for (const [prefix, inner] of base.chords) {
+    for (const [next, resolved] of inner) {
+      entries.push([prefix, next, resolved]);
+    }
+  }
+  for (const spec of specs) {
+    const [first, second] = spec.split(" ");
+    if (second === undefined) {
+      continue;
+    }
+    const next = second.length === 1 ? second : toToken(second);
+    entries.push([toToken(first!), next, spec]);
+  }
+  return buildChordTable(entries, base.timeoutMs);
+}
+
+// "ctrl-o" -> terminal-kit's "CTRL_O".
+export function rawKeyName(key: string): string {
+  return key.toUpperCase().replaceAll("-", "_");
 }
 
 // Gap allowed between a chord's prefix and its completion key. Generous

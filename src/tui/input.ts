@@ -85,6 +85,8 @@ export type KeyEvent =
   | { type: "char"; ch: string }
   | { type: "key"; name: KeyName }
   | { type: "paste"; text: string }
+  // A configured tui.hotkeys chord; the dispatcher ignores it.
+  | { type: "hotkey"; name: string }
   // Emitted by the screen layer when a bracketed-paste payload is
   // recognised as image file path(s) — drag-and-drop from a file
   // manager produces this. The dispatcher ignores it (no text buffer
@@ -568,6 +570,9 @@ export class InputDispatcher {
       // App-handled out-of-band; the dispatcher has no text mutation to
       // do here. Returning [] keeps feed()'s contract tidy if the app
       // ever forwards this event through.
+      return [];
+    }
+    if (event.type === "hotkey") {
       return [];
     }
     return this.handleKey(event.name);
