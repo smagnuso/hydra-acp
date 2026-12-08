@@ -20,6 +20,31 @@ export function longestCommonPrefix(names: string[]): string {
   return prefix;
 }
 
+// Advertised names carry their argument hint ("/cd <dir>"), which is for
+// display only and must never be typed into the buffer.
+export function commandWords(name: string): string {
+  return name.replace(/\s+[<[].*$/, "");
+}
+
+// The part of the first line that is still naming a command: everything up
+// to the end of the word under the cursor.
+export function commandHead(firstLine: string, col: number): string {
+  const space = firstLine.indexOf(" ", col);
+  return space === -1 ? firstLine : firstLine.slice(0, space);
+}
+
+// Commands the head could still become. Empty once it has moved on to the
+// arguments, so Tab falls through to path completion there.
+export function matchCommands<T extends { name: string }>(
+  commands: T[],
+  head: string,
+): T[] {
+  if (!head.startsWith("/")) {
+    return [];
+  }
+  return commands.filter((c) => commandWords(c.name).startsWith(head));
+}
+
 // Compute the new first-line text after Tab. Returns null when Tab should
 // be a no-op (no matches, or multiple matches and we're already at the
 // divergence point — the user needs to type more to disambiguate).
@@ -31,14 +56,15 @@ export function longestCommonPrefix(names: string[]): string {
 export function computeTabCompletion(args: {
   matches: string[];
   firstLine: string;
+  col?: number;
 }): string | null {
-  const { matches, firstLine } = args;
+  const { firstLine, col = firstLine.length } = args;
+  const matches = args.matches.map(commandWords);
   if (matches.length === 0) {
     return null;
   }
-  const space = firstLine.indexOf(" ");
-  const typedPrefix = space === -1 ? firstLine : firstLine.slice(0, space);
-  const tail = space === -1 ? "" : firstLine.slice(space);
+  const head = commandHead(firstLine, col);
+  const tail = firstLine.slice(head.length);
 
   if (matches.length === 1) {
     const name = matches[0] ?? "";
@@ -47,7 +73,7 @@ export function computeTabCompletion(args: {
   }
 
   const commonPrefix = longestCommonPrefix(matches);
-  if (commonPrefix.length <= typedPrefix.length) {
+  if (commonPrefix.length <= head.length) {
     return null;
   }
   return commonPrefix + tail;

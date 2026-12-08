@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { computeTabCompletion, longestCommonPrefix } from "./completion.js";
+import {
+  computeTabCompletion,
+  longestCommonPrefix,
+  matchCommands,
+} from "./completion.js";
 
 describe("longestCommonPrefix", () => {
   it("returns '' for an empty list", () => {
@@ -37,6 +41,7 @@ describe("computeTabCompletion", () => {
       computeTabCompletion({
         matches: ["/emacsclient"],
         firstLine: "/em foo",
+        col: 3,
       }),
     ).toBe("/emacsclient foo");
   });
@@ -75,5 +80,32 @@ describe("computeTabCompletion", () => {
         firstLine: "/emacsc",
       }),
     ).toBe("/emacsclient ");
+  });
+});
+
+describe("commands with argument hints", () => {
+  const commands = [
+    { name: "/cd <dir>" },
+    { name: "/hydra cd <dir>" },
+    { name: "/hydra compact" },
+    { name: "/hydra tag [<tag...>]" },
+  ];
+  const names = (head: string): string[] =>
+    matchCommands(commands, head).map((c) => c.name);
+
+  it("never inserts the hint", () => {
+    expect(computeTabCompletion({ matches: names("/c"), firstLine: "/c" })).toBe("/cd ");
+  });
+
+  it("stops matching once the arguments start", () => {
+    expect(names("/cd ")).toEqual([]);
+    expect(names("/cd ~/dev/ma")).toEqual([]);
+    expect(names("/hydra cd ~/dev/ma")).toEqual([]);
+  });
+
+  it("completes multi-word commands past the first space", () => {
+    expect(
+      computeTabCompletion({ matches: names("/hydra t"), firstLine: "/hydra t" }),
+    ).toBe("/hydra tag ");
   });
 });

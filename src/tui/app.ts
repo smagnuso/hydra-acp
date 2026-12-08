@@ -218,7 +218,12 @@ import { classifyPromptOrigin } from "./term-host/turn-origin.js";
 import type { TurnOrigin } from "./term-host/types.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { computeTabCompletion } from "./completion.js";
+import {
+  commandHead,
+  commandWords,
+  computeTabCompletion,
+  matchCommands,
+} from "./completion.js";
 import { completePathToken } from "./file-completion.js";
 import {
   completeAtMention,
@@ -4526,28 +4531,15 @@ async function runSession(
   };
 
   const currentCompletions = (): AvailableCommand[] => {
-    const buf = dispatcher.state().buffer;
-    const firstLine = buf[0] ?? "";
-    if (!firstLine.startsWith("/")) {
-      return [];
-    }
+    const { buffer, row, col } = dispatcher.state();
     // Multi-line buffer (typical of pastes) is never a slash command.
-    if (buf.length > 1) {
+    if (buffer.length > 1 || row !== 0) {
       return [];
     }
-    const space = firstLine.indexOf(" ");
-    const prefix = space === -1 ? firstLine : firstLine.slice(0, space);
-    // Paths like /tmp/foo or /usr/bin/x have a second slash in the first
-    // token; those are never command names, so don't pop completions.
-    if (prefix.lastIndexOf("/") > 0) {
-      return [];
-    }
-    const matches = allCommands().filter((c) => c.name.startsWith(prefix));
-    // If the user has typed an exact command name, they're done picking.
-    // Hide the popup whether or not they've started typing arguments —
-    // otherwise the lone single-row popup resurfaces the moment a space
-    // is added (e.g. "/btw" hides it, "/btw foo" brought it back).
-    if (matches.length === 1 && matches[0]?.name === prefix) {
+    const head = commandHead(buffer[0] ?? "", col);
+    const matches = matchCommands(allCommands(), head);
+    // An exact command name means the user is done picking.
+    if (matches.length === 1 && commandWords(matches[0]!.name) === head) {
       return [];
     }
     return matches;
@@ -4609,10 +4601,11 @@ async function runSession(
     }
     if (matches.length > 0) {
       fileCompletions = [];
-      const firstLine = dispatcher.state().buffer[0] ?? "";
+      const { buffer, col } = dispatcher.state();
       const next = computeTabCompletion({
         matches: matches.map((m) => m.name),
-        firstLine,
+        firstLine: buffer[0] ?? "",
+        col,
       });
       if (next === null) {
         return true;
