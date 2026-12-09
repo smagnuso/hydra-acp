@@ -898,10 +898,26 @@ export async function runWorkspaceRemove(opts: {
       const listed = await provider?.listWorkspaces(bound.workspace.sourceCwd).catch(() => []);
       const live = listed?.find((w) => w.path === row.path);
       if (live?.heldByUs === true) {
-        throw new Error(
-          `${shortenHomePath(row.path)} is locked, which means a session is live in it. ` +
-            `Close that session first, or pass --force if you know it is gone.`,
+        // The lock is only a proxy for "a session is live here": a crash,
+        // a hard kill or a pre-upgrade cold session leaves it behind, so
+        // ask the daemon. Unknown stays a refusal.
+        const warm = await readLiveSessions();
+        if (warm === undefined) {
+          throw new Error(
+            `${shortenHomePath(row.path)} is locked and the daemon could not be asked ` +
+              `whether a session is live in it. Start the daemon, or pass --force if you know it is gone.`,
+          );
+        }
+        const warmIds = new Set([...warm.keys()].map((id) => id.replace(/^hydra_session_/, "")));
+        const liveClaim = (row.sessions ?? []).some((c) =>
+          warmIds.has(c.sessionId.replace(/^hydra_session_/, "")),
         );
+        if (liveClaim) {
+          throw new Error(
+            `${shortenHomePath(row.path)} is locked, which means a session is live in it. ` +
+              `Close that session first, or pass --force if you know it is gone.`,
+          );
+        }
       }
     }
   }

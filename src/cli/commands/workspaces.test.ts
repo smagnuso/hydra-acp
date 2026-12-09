@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { paths, shortenHomePath } from "../../core/paths.js";
+import { workspaceRootFor } from "../../core/workspace/provider.js";
 import { writeDaemonPidFile } from "../../core/daemon-pidfile.js";
 import { writeServiceToken } from "../../core/service-token.js";
 import {
@@ -278,6 +279,11 @@ async function startFakeDaemon(): Promise<FakeDaemon> {
   const live = new Set<string>();
   const patches: Array<{ id: string; body: unknown }> = [];
   const server = createServer((req, res) => {
+    if (req.method === "GET" && (req.url ?? "").startsWith("/v1/sessions?")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ sessions: [...live].map((sessionId) => ({ sessionId })) }));
+      return;
+    }
     const match = /^\/v1\/sessions\/([^/?]+)$/.exec(req.url ?? "");
     if (req.method !== "PATCH" || match === null) {
       res.writeHead(404).end("{}");
@@ -484,6 +490,7 @@ describe("workspace remove — inactive", () => {
 
 describe("workspace remove — on disk", () => {
   let out: string;
+  let daemon: FakeDaemon | undefined;
 
   beforeEach(() => {
     out = "";
@@ -495,8 +502,64 @@ describe("workspace remove — on disk", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await daemon?.close();
+    daemon = undefined;
     await fs.rm(path.join(paths.home(), "sessions"), { recursive: true, force: true });
     await fs.rm(path.join(paths.home(), "workspaces"), { recursive: true, force: true });
+  });
+
+  async function lockedBinding(sessionId: string, label: string): Promise<{ dir: string }> {
+    const repo = await makeGitRepo();
+    const dir = path.join(workspaceRootFor(repo), label);
+    await fs.mkdir(path.dirname(dir), { recursive: true });
+    await exec("git", ["worktree", "add", "-b", `hydra/${label}`, dir], { cwd: repo });
+    await exec("git", ["worktree", "lock", "--reason", `hydra-acp:session ${sessionId}`, dir], {
+      cwd: repo,
+    });
+    await bindSession(sessionId, {
+      path: dir,
+      sourceCwd: repo,
+      label,
+      branch: `hydra/${label}`,
+      repoRoot: repo,
+    });
+    return { dir };
+  }
+
+  it("removes a locked workspace when no session is live in it", async () => {
+    daemon = await startFakeDaemon();
+    const { dir } = await lockedBinding("sess-stale", "stale");
+
+    await runWorkspaceRemove({ target: "sess-stale" });
+
+    await expect(fs.access(dir)).rejects.toThrow();
+  });
+
+  it("still refuses a locked workspace a warm session is in", async () => {
+    daemon = await startFakeDaemon();
+    daemon.live.add("sess-hot");
+    const { dir } = await lockedBinding("sess-hot", "hotlock");
+
+    await expect(runWorkspaceRemove({ target: "sess-hot" })).rejects.toThrow(/session is live/);
+    await expect(fs.access(dir)).resolves.toBeUndefined();
+  });
+
+  it("refuses a locked workspace when the daemon cannot be asked", async () => {
+    const { dir } = await lockedBinding("sess-blind", "blind");
+
+    await expect(runWorkspaceRemove({ target: "sess-blind" })).rejects.toThrow(
+      /could not be asked/,
+    );
+    await expect(fs.access(dir)).resolves.toBeUndefined();
+  });
+
+  it("keeps the uncommitted-work guard on a stale lock", async () => {
+    daemon = await startFakeDaemon();
+    const { dir } = await lockedBinding("sess-dirty", "dirtylock");
+    await fs.writeFile(path.join(dir, "scratch.txt"), "unsaved\n");
+
+    await expect(runWorkspaceRemove({ target: "sess-dirty" })).rejects.toThrow(/uncommitted/);
+    await expect(fs.access(dir)).resolves.toBeUndefined();
   });
 
   it("refuses when it cannot tell whether the directory holds work", async () => {
