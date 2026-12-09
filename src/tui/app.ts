@@ -1351,6 +1351,19 @@ const btwStash = new Map<string, BtwStash>();
 // Viewport position per session, only kept while scrolled back from the tail.
 const sessionScroll = new Map<string, { offset: number; max: number }>();
 
+// A deleted session never comes back, so whatever was parked for it goes too.
+// The parked /btw fork is a live daemon session and is killed with it.
+function forgetSession(target: RemoteTarget, id: string): void {
+  sessionDrafts.delete(id);
+  sessionViewOverrides.delete(id);
+  sessionScroll.delete(id);
+  const btw = btwStash.get(id);
+  if (btw !== undefined) {
+    btwStash.delete(id);
+    void killSession(target, btw.forkId).catch(() => undefined);
+  }
+}
+
 // Per-block expand choices keyed by toolCallId, which survives a replay.
 // The per-turn tools block key does not (it is a counter), so it is not kept.
 const sessionViewOverrides = new Map<
@@ -10080,6 +10093,9 @@ async function runSession(
       signal: abort.signal,
       onFrame: (frame) => {
         sessionStreamHealthy = true;
+        for (const id of frame.removed) {
+          forgetSession(target, id);
+        }
         let rows: DiscoveredSession[];
         if (firstOfConnection) {
           const resumed = viewPrefs.sessionCursor !== undefined;
