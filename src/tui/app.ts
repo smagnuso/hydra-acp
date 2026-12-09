@@ -1348,6 +1348,13 @@ interface BtwStash {
 }
 const btwStash = new Map<string, BtwStash>();
 
+// Per-block expand choices keyed by toolCallId, which survives a replay.
+// The per-turn tools block key does not (it is a counter), so it is not kept.
+const sessionViewOverrides = new Map<
+  string,
+  { editDiffs: Map<string, boolean>; toolsExpanded: Set<string> }
+>();
+
 const sidebarCarry = new SidebarCarryCache();
 // Not per session: the latest value is the right one for a clock or the like.
 let lastScriptOutputs: ReadonlyMap<string, string> = new Map();
@@ -6520,6 +6527,14 @@ async function runSession(
     } else {
       sessionDrafts.delete(resolvedSessionId);
     }
+    if (editDiffOverrides.size > 0 || perToolExpanded.size > 0) {
+      sessionViewOverrides.set(resolvedSessionId, {
+        editDiffs: new Map(editDiffOverrides),
+        toolsExpanded: new Set(perToolExpanded),
+      });
+    } else {
+      sessionViewOverrides.delete(resolvedSessionId);
+    }
     elicitations.cancelAll();
     stopWatchingFocus?.();
     stopWatchingFocus = null;
@@ -8823,7 +8838,9 @@ async function runSession(
   // toolCallId; true = force the full "diff" body, false = force the
   // one-line "edit" mark. Layered over viewPrefs.showFileUpdates for that
   // one block. Cleared when the global ^O File-updates toggle fires.
-  const editDiffOverrides = new Map<string, boolean>();
+  const savedViewOverrides = sessionViewOverrides.get(resolvedSessionId);
+  sessionViewOverrides.delete(resolvedSessionId);
+  const editDiffOverrides = new Map<string, boolean>(savedViewOverrides?.editDiffs);
   // toolCallId → Claude ExitPlanMode plan + latest status. Lives until
   // turn end (cleared alongside toolStates) so a permission resolution
   // landing as a tool_call_update can amend the rendered block in place.
@@ -8875,7 +8892,7 @@ async function runSession(
   // Per-tool expansion state: a Set of toolCallIds whose detail is expanded.
   // Cleared by the global ^O Tools toggle only — NOT by header-click or turn
   // boundary so a user can still click into a past turn's tool after a reset.
-  const perToolExpanded = new Set<string>();
+  const perToolExpanded = new Set<string>(savedViewOverrides?.toolsExpanded);
   // Maps tools:N key → an array whose length equals the number of lines in
   // that block's render, where each entry is either the toolCallId for that
   // row or null for the header line. Populated by buildToolsLines; used by
