@@ -1348,6 +1348,9 @@ interface BtwStash {
 }
 const btwStash = new Map<string, BtwStash>();
 
+// Viewport position per session, only kept while scrolled back from the tail.
+const sessionScroll = new Map<string, { offset: number; max: number }>();
+
 // Per-block expand choices keyed by toolCallId, which survives a replay.
 // The per-turn tools block key does not (it is a counter), so it is not kept.
 const sessionViewOverrides = new Map<
@@ -4049,6 +4052,8 @@ async function runSession(
     history: buildCombinedHistory(globalHistory, displayHistory),
   });
   dispatcherRef = dispatcher;
+  const savedScroll = sessionScroll.get(resolvedSessionId);
+  sessionScroll.delete(resolvedSessionId);
   const savedDraft = sessionDrafts.get(resolvedSessionId);
   sessionDrafts.delete(resolvedSessionId);
   if (opts.initialDraft) {
@@ -6534,6 +6539,12 @@ async function runSession(
       });
     } else {
       sessionViewOverrides.delete(resolvedSessionId);
+    }
+    const scrollAnchor = screen.getScrollAnchor();
+    if (scrollAnchor.offset > 0) {
+      sessionScroll.set(resolvedSessionId, scrollAnchor);
+    } else {
+      sessionScroll.delete(resolvedSessionId);
     }
     elicitations.cancelAll();
     stopWatchingFocus?.();
@@ -11353,6 +11364,8 @@ async function runSession(
     // frame as the replay instead of visibly jumping after attach.
     if (jumpToRecordedAt !== undefined) {
       screen.scrollToTurnAt(jumpToRecordedAt);
+    } else if (savedScroll !== undefined) {
+      screen.restoreScrollAnchor(savedScroll);
     }
   } finally {
     replayDraining = false;

@@ -6432,6 +6432,23 @@ export class Screen {
     this.repaint();
   }
 
+  // Where the viewport sits, in a form that can be reapplied to a rebuilt
+  // transcript. `max` lets the restore account for rows added meanwhile.
+  getScrollAnchor(): { offset: number; max: number } {
+    return { offset: this.settledScrollOffset(), max: this.maxScrollOffset() };
+  }
+
+  restoreScrollAnchor(anchor: { offset: number; max: number }): void {
+    this.cancelSlide();
+    const max = this.maxScrollOffset();
+    const next = Math.min(max, Math.max(0, anchor.offset + (max - anchor.max)));
+    if (next === this.scrollOffset) {
+      return;
+    }
+    this.scrollOffset = next;
+    this.repaint();
+  }
+
   scrollToTop(): void {
     this.cancelSlide();
     if (this.scrollbackSearch !== null) {
