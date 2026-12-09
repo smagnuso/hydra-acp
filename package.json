@@ -45,7 +45,7 @@
     "prepublishOnly": "npm run build && npm test"
   },
   "engines": {
-    "node": ">=20.18.1"
+    "node": ">=22"
   },
   "dependencies": {
     "@fastify/websocket": "^11.0.0",
