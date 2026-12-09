@@ -3216,14 +3216,14 @@ export class Screen {
     let lastVisible = -1;
     for (let i = hiIdx; i >= loIdx; i--) {
       const line = this.displayLineAt(i);
-      if (line && !this.isHiddenDisplayLine(i, line)) {
+      if (line && !this.isHiddenLine(line)) {
         lastVisible = i;
         break;
       }
     }
     for (let i = loIdx; i <= hiIdx; i++) {
       const line = this.displayLineAt(i);
-      if (!line || this.isHiddenDisplayLine(i, line)) {
+      if (!line || this.isHiddenLine(line)) {
         continue;
       }
       const id = this.lineIds.get(line);
@@ -3912,8 +3912,10 @@ export class Screen {
       const w = this.term.width;
       let grew = 0;
       for (let i = prevLen; i < this.btwOverlayLines.length; i++) {
-        grew +=
-          w > 4 ? this.wrapOne(this.btwOverlayLines[i]!, w).length : 1;
+        const line = this.btwOverlayLines[i]!;
+        if (!this.isHiddenLine(line)) {
+          grew += w > 4 ? this.wrapOne(line, w).length : 1;
+        }
       }
       this.btwOverlayScroll += grew;
     }
@@ -5975,13 +5977,6 @@ export class Screen {
       return undefined;
     }
     return this.btwOverlayLines[i - this.lines.length];
-  }
-
-  // isHiddenLine encodes scrollback-only rules (hideThoughts, folded
-  // runs). The overlay paints its buffer verbatim — wrapBtwWindow has no
-  // thought filter — so an overlay line is always on screen.
-  private isHiddenDisplayLine(i: number, line: FormattedLine): boolean {
-    return i < this.lines.length && this.isHiddenLine(line);
   }
 
   // Reverse lookup: source line id → FormattedLine. O(n) over the
@@ -9628,8 +9623,7 @@ export class Screen {
   // rows in original (top-down) order, the offset actually used — clamped
   // down when the buffer runs out, which is what pins the scroll at the top
   // of the overlay's content — and whether anything is hidden above it.
-  // Mirrors wrapTail's tail-walk pattern but over the overlay buffer and
-  // without the thought-filter. wrapOne skips its cache for lines that
+  // Mirrors wrapTail's tail-walk pattern but over the overlay buffer. wrapOne skips its cache for lines that
   // aren't in lineIds (overlay lines aren't), so this re-wraps every
   // repaint — fine, since the overlay is bounded by btwOverlayMaxHeight.
   private wrapBtwWindow(
@@ -9637,7 +9631,8 @@ export class Screen {
     needed: number,
     offset: number,
   ): { rows: FormattedLine[]; offset: number; more: boolean } {
-    const len = this.btwOverlayLines.length;
+    const lines = this.btwOverlayLines.filter((l) => !this.isHiddenLine(l));
+    const len = lines.length;
     if (needed <= 0 || len === 0) {
       return { rows: [], offset: 0, more: false };
     }
@@ -9646,7 +9641,7 @@ export class Screen {
       const end = len - clamped;
       const start = Math.max(0, end - needed);
       return {
-        rows: this.btwOverlayLines.slice(start, end),
+        rows: lines.slice(start, end),
         offset: clamped,
         more: start > 0,
       };
@@ -9655,7 +9650,7 @@ export class Screen {
     const batches: FormattedLine[][] = [];
     let total = 0;
     for (let i = len - 1; i >= 0; i--) {
-      const line = this.btwOverlayLines[i]!;
+      const line = lines[i]!;
       const wrapped = this.wrapOne(line, width);
       batches.push(wrapped);
       total += wrapped.length;

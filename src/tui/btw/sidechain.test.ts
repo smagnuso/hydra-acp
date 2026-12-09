@@ -404,28 +404,56 @@ describe("runBtwSidechain", () => {
       expect(cancelNotif).toBeDefined();
     });
 
-    it("interrupt cancels the turn without killing the fork", async () => {
+    const reused = async () => {
       const harness = makeHarness();
       const urls: string[] = [];
       const fetchImpl = (async (url: string) => {
         urls.push(url);
         return new Response("{}", { status: 200 });
       }) as unknown as typeof fetch;
-
-      const result = runBtwSidechain(target, "src-9", "prompt", {
+      const emitter = runBtwSidechain(target, "src-9", "prompt", {
         reuseSessionId: "forked-9",
         fetchImpl,
         _streamFactory: () => Promise.resolve(harness.stream),
       });
+      const methods = () => harness.sent.map((m) => (m as { method?: string }).method);
+      return { harness, urls, emitter, methods };
+    };
 
-      await result.then((emitter) => emitter.interrupt());
+    const queued = (harness: ReturnType<typeof makeHarness>) =>
+      harness.stream.emitMessage({
+        jsonrpc: "2.0",
+        method: "hydra-acp/prompt_queue/added",
+        params: { messageId: "m_ours", originator: { name: "hydra-acp-sidechain" } },
+      });
+
+    it("interrupt before the prompt goes out cancels nothing and keeps the fork", async () => {
+      const { urls, emitter, methods } = await reused();
+      await emitter.then((e) => e.interrupt());
       await tick();
 
-      const methods = harness.sent.map((m) => (m as { method?: string }).method);
-      expect(methods).toContain("session/cancel");
-      expect(methods).not.toContain("session/prompt");
-      expect(urls).toEqual([]);
+      expect(methods()).not.toContain("session/prompt");
+      expect(methods()).not.toContain("session/cancel");
+      expect(urls.filter((u) => u.includes("/kill"))).toEqual([]);
     });
+
+    for (const [reason, cancelsTurn] of [["ok", false], ["already_running", true]] as const) {
+      it(`interrupt of a sent prompt, withdraw says ${reason}`, async () => {
+        const { harness, emitter, methods } = await reused();
+        const running = await emitter;
+        await tick();
+        queued(harness);
+        await tick();
+
+        const done = running.interrupt();
+        await tick();
+        const withdraw = findRequest(harness.sent, "hydra-acp/prompt/cancel")!;
+        harness.stream.emitMessage({ jsonrpc: "2.0", id: withdraw.id, result: { reason } });
+        await done;
+
+        expect(methods().includes("session/cancel")).toBe(cancelsTurn);
+      });
+    }
 
     it("is idempotent after completion — does not emit a second terminal event", async () => {
       const harness = makeHarness();

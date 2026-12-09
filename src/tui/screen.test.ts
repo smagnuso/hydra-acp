@@ -1670,6 +1670,17 @@ describe("Screen btw overlay", () => {
     expect(overlayRows(screen)).toBe(5);
   });
 
+  it("follows the thought visibility setting", () => {
+    const screen = makeOverlayScreen({ width: 40, height: 24 });
+    screen.openBtwOverlay();
+    screen.setBtwOverlayContent([plain("a"), { body: "hmm", bodyStyle: "thought" }, plain("b")]);
+    expect(overlayRows(screen)).toBe(4);
+    screen.setHideThoughts(true);
+    expect(overlayRows(screen)).toBe(3);
+    screen.setHideThoughts(false);
+    expect(overlayRows(screen)).toBe(4);
+  });
+
   it("setBtwOverlayContent stores lines and shows last N when open", () => {
     const screen = makeOverlayScreen({ width: 40, height: 24 });
     screen.openBtwOverlay({ height: 5 });

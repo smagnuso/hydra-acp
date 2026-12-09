@@ -2192,22 +2192,14 @@ async function runSession(
     ]);
   };
 
-  // Holds the currently-active sidechain emitter so /btw can be cancelled
-  // on session teardown or switch. btwSessionId tracks the forked
-  // (daemon-side) sessionId — kept around across /btw invocations to
-  // enable reuse: a follow-up /btw on a still-warm fork skips the
-  // expensive forkSession + seedFromImport round-trip. btwReusableDirty
-  // flips true the moment the main session has a new turn_complete,
-  // signalling that the side fork's context is stale and the next /btw
-  // must fork fresh. The generation counter handles rapid double-/btw.
+  // The /btw side chat. An open pane means a follow-up continues the fork;
+  // once it is closed the next prompt forks fresh. The generation counter
+  // handles rapid double-/btw.
   let currentSidechain: SidechainEventEmitter | null = null;
   let btwSessionId: string | null = null;
-  let btwReusableDirty = false;
   // Newest main-session seq the retained fork has been sent since forking.
   let btwSeenSeq: number | undefined;
-  // A fork taken mid-turn is a snapshot of partial progress, so it can't be
-  // reused once the turn has moved on.
-  let btwForkedMidTurn = false;
+  let btwBuffer: BtwOverlayBuffer | null = null;
   let btwStartGen = 0;
 
   // Count of prompts currently in flight on the daemon — across ALL
@@ -2573,9 +2565,6 @@ async function runSession(
       adjustPendingTurns(1, from.origin, from.label);
     } else if (event?.kind === "turn-complete") {
       adjustPendingTurns(-1);
-      // The main session has advanced — any retained /btw fork's
-      // context is now stale. Next /btw must fork fresh.
-      btwReusableDirty = true;
     }
     // currentHeadMessageId is tracked from prompt_queue_removed{started}
     // (set) and cleared in the render-event handler's turn-complete
@@ -4702,6 +4691,17 @@ async function runSession(
     },
   );
 
+  // Closing cancels an answer in progress but keeps the fork, so a bare
+  // /btw can bring the conversation back.
+  const dismissBtwOverlay = (): void => {
+    if (currentSidechain) {
+      void currentSidechain.interrupt();
+      currentSidechain = null;
+      screen.setBtwOverlayStatus({ label: "cancelled", style: "cancelled" });
+    }
+    screen.closeBtwOverlay();
+  };
+
   // ESC / ^C always dismisses the btw overlay when it's open, regardless
   // of pane focus or dispatcher state. Runs before dispatcher.feed so we
   // don't rely on the dispatcher emitting a cancel effect — it only does
@@ -4717,17 +4717,7 @@ async function runSession(
     if (ev.name !== "escape" && ev.name !== "ctrl-c") {
       return false;
     }
-    if (currentSidechain) {
-      // Cancelling mid-turn — sidechain.cancel() kills the daemon-side
-      // fork. The session is gone; can't reuse it. Drop both refs.
-      currentSidechain.cancel();
-      currentSidechain = null;
-      btwSessionId = null;
-    }
-    // After a clean completion currentSidechain is already null and
-    // btwSessionId still points at a warm, reusable fork — leave it set
-    // so the next /btw can attach to it without re-forking.
-    screen.closeBtwOverlay();
+    dismissBtwOverlay();
     return true;
   };
 
@@ -7386,14 +7376,8 @@ async function runSession(
         // Defensive backstop — tryHandleBtwCloseKey claims ESC/^C before
         // the dispatcher in normal flows, but if a synthetic cancel
         // effect arrives some other way, still dismiss the overlay.
-        // Same reuse logic as the key handler.
         if (screen.isOverlayOpen()) {
-          if (currentSidechain) {
-            currentSidechain.cancel();
-            currentSidechain = null;
-            btwSessionId = null;
-          }
-          screen.closeBtwOverlay();
+          dismissBtwOverlay();
           return;
         }
         // Escape (prefill=true) wants the cancelled prompt put back into
@@ -8271,12 +8255,7 @@ async function runSession(
           // hidden-with-history → reopen, otherwise nothing to toggle and
           // we ask for a prompt.
           if (screen.isOverlayOpen()) {
-            if (currentSidechain) {
-              currentSidechain.cancel();
-              currentSidechain = null;
-              btwSessionId = null;
-            }
-            screen.closeBtwOverlay();
+            dismissBtwOverlay();
             return true;
           }
           if (screen.reopenBtwOverlay()) {
@@ -8301,16 +8280,7 @@ async function runSession(
         // fork.
         btwStartGen += 1;
         const myGen = btwStartGen;
-        // With the overlay up this is a follow-up, so continue the same fork;
-        // its prompt carries what main has done since. Once closed, reuse
-        // it only if main hasn't moved, otherwise start fresh.
-        let reuseSessionId: string | null = null;
-        if (
-          btwSessionId !== null &&
-          (screen.isOverlayOpen() || (!btwReusableDirty && !btwForkedMidTurn))
-        ) {
-          reuseSessionId = btwSessionId;
-        }
+        const reuseSessionId = screen.isOverlayOpen() ? btwSessionId : null;
         let interrupted = Promise.resolve();
         if (currentSidechain) {
           if (reuseSessionId !== null) {
@@ -8324,21 +8294,25 @@ async function runSession(
           void killSession(target, btwSessionId).catch(() => undefined);
           btwSessionId = null;
         }
-        btwReusableDirty = false;
-        if (reuseSessionId === null) {
-          btwForkedMidTurn = pendingTurns > 0;
-        }
         screen.openBtwOverlay();
         screen.setBtwOverlayStatus({ label: "busy", style: "busy" });
-        const buffer = new BtwOverlayBuffer({
-          getMaxWidth: () => {
-            const w = screen.width();
-            return w > 0 ? w : undefined;
-          },
-        });
-        buffer.on("changed", () => {
-          screen.setBtwOverlayContent(buffer.getLines());
-        });
+        // A continued fork keeps the pane's earlier exchanges.
+        if (reuseSessionId === null || btwBuffer === null) {
+          const fresh = new BtwOverlayBuffer({
+            getMaxWidth: () => {
+              const w = screen.width();
+              return w > 0 ? w : undefined;
+            },
+          });
+          fresh.on("changed", () => {
+            // A superseded buffer must not repaint over the current one.
+            if (fresh === btwBuffer) {
+              screen.setBtwOverlayContent(fresh.getLines());
+            }
+          });
+          btwBuffer = fresh;
+        }
+        const buffer = btwBuffer;
         // Running usage snapshot for the btw fork, fed by usage_update
         // session/update events. Mirrors how the main sessionbar tracks
         // usage; the formatted string lands in the overlay header.
@@ -8427,10 +8401,7 @@ async function runSession(
                   }
                 }
               } else if (ev.kind === "completed") {
-                // Clean completion — keep the session alive for reuse on
-                // a follow-up /btw. btwSessionId stays set; the next
-                // /btw will check btwReusableDirty and either reuse this
-                // session or kill it and fork fresh.
+                // Clean completion: keep the session for a follow-up.
                 screen.setBtwOverlayStatus({ label: "done", style: "done" });
                 btwSeenSeq = sendingThroughSeq ?? btwSeenSeq;
                 currentSidechain = null;

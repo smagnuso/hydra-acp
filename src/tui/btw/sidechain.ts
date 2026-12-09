@@ -168,7 +168,8 @@ export function runBtwSidechain(
       // event loop alive and the TUI would hang at ^D exit.
       let settled = false;
       const settle = (event: SidechainEvent): void => {
-        if (settled) return;
+        // Closing our own socket on interrupt/cancel is not a completion.
+        if (settled || emitter.stopped) return;
         settled = true;
         emitter.emit("event", event);
         void stream.close().catch(() => undefined);
@@ -188,6 +189,14 @@ export function runBtwSidechain(
           return;
         }
         emitter.emit("event", { kind: "update", update } as SidechainEvent);
+      });
+
+      // Our prompt's queue id, needed to withdraw it while it still waits.
+      conn.onNotification("hydra-acp/prompt_queue/added", (params) => {
+        const added = params as { messageId?: string; originator?: { name?: string } } | undefined;
+        if (added?.originator?.name === "hydra-acp-sidechain") {
+          emitter.queuedMessageId = added.messageId;
+        }
       });
 
       conn.onClose(() => {
@@ -227,6 +236,7 @@ export function runBtwSidechain(
         if (emitter.stopped) {
           return;
         }
+        emitter.promptSent = true;
         conn
           .request<{ stopReason?: string }>("session/prompt", {
             sessionId: forkedSessionId,
@@ -273,6 +283,8 @@ export class SidechainEventEmitter extends EventEmitter {
   private readonly _target: RemoteTarget;
   private readonly _fetchImpl: typeof fetch;
   private _cancelled = false;
+  promptSent = false;
+  queuedMessageId: string | undefined;
 
   constructor(
     conn: JsonRpcConnection,
@@ -299,14 +311,31 @@ export class SidechainEventEmitter extends EventEmitter {
     return this._cancelled;
   }
 
-  // Cancel the in-flight turn but keep the fork, so a follow-up can continue it.
+  // Stop our prompt but keep the fork, so a follow-up can continue it.
   async interrupt(): Promise<void> {
     if (this._cancelled) return;
     this._cancelled = true;
-    await this._conn
-      .notify("session/cancel", { sessionId: this._sessionId })
-      .catch(() => undefined);
+    if (this.promptSent && !(await this._withdrawQueuedPrompt())) {
+      await this._conn
+        .notify("session/cancel", { sessionId: this._sessionId })
+        .catch(() => undefined);
+    }
     await this._stream.close().catch(() => undefined);
+  }
+
+  // True when session/cancel would be wrong: the prompt never ran, or is
+  // already over. Cancelling then could cut off the fork's context seed.
+  private async _withdrawQueuedPrompt(): Promise<boolean> {
+    if (this.queuedMessageId === undefined) {
+      return false;
+    }
+    const result = await this._conn
+      .request<{ reason?: string }>("hydra-acp/prompt/cancel", {
+        sessionId: this._sessionId,
+        messageId: this.queuedMessageId,
+      })
+      .catch(() => undefined);
+    return result !== undefined && result.reason !== "already_running";
   }
 
   // Cancel the in-flight turn AND kill the daemon-side fork. Idempotent.
