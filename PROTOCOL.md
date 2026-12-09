@@ -2186,7 +2186,8 @@ both adapters':
   "sessionId": "<id>",
   "prompt":    [ /* ACP prompt array */ ],
   "_meta": {                                  // optional
-    "steering": { "idleBehavior": "promptRequired" }  // optional; see below
+    "steering": { "idleBehavior": "promptRequired" },  // optional; see below
+    "hydra-acp": { "sentBy": { /* see below */ } }     // optional
   }
 }
 // result
@@ -2259,6 +2260,13 @@ went out", which is what `mapUserText` and history search key off to
 drop it as a redundant echo. No `prompt_received` ever accompanies a
 steer, so reusing that stamp made this the only record of the steer and
 then discarded it in both readers.
+
+**Provenance.** `_meta["hydra-acp"].sentBy` is read and validated exactly
+as on [`session/prompt`](#prompt-provenance), and a too-deep chain is
+refused the same way. A steer that becomes a turn (either fallback) carries
+it on that turn's `prompt_received`. An injected steer carries it as
+`_meta.hydra-acp.sentBy` on its `user_message_chunk`, beside `steered`, and
+only when the steer had provenance.
 
 **Narrow race, now closed.** hydra checks for an in-flight turn, decides
 to forward natively, but the agent's own turn can settle in the gap

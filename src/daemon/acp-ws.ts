@@ -75,7 +75,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { McpTokenRegistry } from "./mcp/token-registry.js";
 import { mintExtensionMcpDescriptors, buildMintMcpServersForSwap } from "./extension-mcp-mint.js";
-import { normalizeSentBy } from "./sent-by.js";
+import { normalizeSentBy, type SentBy } from "./sent-by.js";
 import { PhaseTimer } from "../core/phase-timer.js";
 import {
   MAX_MESSAGE_DEPTH,
@@ -174,6 +174,24 @@ function rpcError(
     err.data = data;
   }
   return err;
+}
+
+function refuseTooDeepChain(
+  method: string,
+  sentBy: SentBy,
+  sessionId: string,
+  warn: (message: string) => void,
+): void {
+  if ((sentBy.depth ?? 0) <= MAX_MESSAGE_DEPTH) {
+    return;
+  }
+  warn(
+    `${method}: refusing depth ${sentBy.depth} chain from ${sentBy.fromSession} to ${sessionId}`,
+  );
+  throw rpcError(
+    JsonRpcErrorCodes.InvalidRequest,
+    `message chain too deep (${sentBy.depth} hops, max ${MAX_MESSAGE_DEPTH}): refusing to continue a session-to-session loop`,
+  );
 }
 
 // Resolve a live Session by id, or throw SessionNotFound. Used by the
@@ -2176,15 +2194,7 @@ export function registerAcpWsEndpoint(
       // Two guards on agent-to-agent traffic, both no-ops for a prompt
       // a human typed (no fromSession, so no depth and no edge).
       if (sentBy?.fromSession !== undefined) {
-        if ((sentBy.depth ?? 0) > MAX_MESSAGE_DEPTH) {
-          app.log.warn(
-            `session/prompt: refusing depth ${sentBy.depth} chain from ${sentBy.fromSession} to ${params.sessionId}`,
-          );
-          throw rpcError(
-            JsonRpcErrorCodes.InvalidRequest,
-            `message chain too deep (${sentBy.depth} hops, max ${MAX_MESSAGE_DEPTH}): refusing to continue a session-to-session loop`,
-          );
-        }
+        refuseTooDeepChain("session/prompt", sentBy, params.sessionId, (m) => app.log.warn(m));
         if (
           sentBy.awaiting === true &&
           wouldDeadlock(sentBy.fromSession, params.sessionId)
@@ -2345,6 +2355,15 @@ export function registerAcpWsEndpoint(
     connection.onRequest("_session/steering", async (raw) => {
       const params = SteeringParams.parse(raw);
       denyIfReadonly(params.sessionId, "_session/steering");
+      // Read off `raw`: SteeringParams does not carry `_meta["hydra-acp"]`.
+      const sentBy = await normalizeSentBy(raw, deps.manager, (claimed) => {
+        app.log.warn(
+          `_session/steering: dropping unknown sentBy.sessionId=${claimed} sessionId=${params.sessionId}`,
+        );
+      });
+      if (sentBy?.fromSession !== undefined) {
+        refuseTooDeepChain("_session/steering", sentBy, params.sessionId, (m) => app.log.warn(m));
+      }
       const att = state.attached.get(params.sessionId);
       if (!att) {
         throw rpcError(
@@ -2377,7 +2396,7 @@ export function registerAcpWsEndpoint(
         );
         await session.attach(client, "none");
       }
-      return session.steer(att.clientId, params);
+      return session.steer(att.clientId, params, sentBy);
     });
 
     // session/resume: attach without replaying prior turns. Same

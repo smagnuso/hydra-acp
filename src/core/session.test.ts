@@ -6967,6 +6967,126 @@ describe("Session", () => {
       expect(promptReceived).toBeDefined();
     });
 
+    describe("sentBy", () => {
+      const peer = {
+        fromSession: "hydra_session_peer",
+        fromSessionTitle: "schema work",
+        fromLabel: "jenkins:12847",
+      };
+
+      function findUpdate(
+        sent: readonly unknown[],
+        kind: string,
+      ): JsonRpcNotification | undefined {
+        return sent.find(
+          (m): m is JsonRpcNotification =>
+            typeof m === "object" &&
+            m !== null &&
+            "method" in m &&
+            (m as JsonRpcNotification).method === "session/update" &&
+            ((m as JsonRpcNotification).params as { update?: { sessionUpdate?: string } })
+              .update?.sessionUpdate === kind,
+        );
+      }
+
+      it("stamps an injected steer's user_message_chunk with its sender", async () => {
+        const { session, mock } = makeSession("hydra_session_steerSB1", "u_steerSB1");
+        const { client } = makeClient();
+        const { client: observer, stream: observerStream } = makeClient();
+        session.attach(client, "full");
+        session.attach(observer, "full");
+        mock.agent.steeringSupported = true;
+        const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+        requestMock.mockImplementationOnce(() => new Promise(() => undefined));
+        requestMock.mockResolvedValueOnce({ outcome: "injected" });
+
+        void session.prompt(client.clientId, {
+          sessionId: "hydra_session_steerSB1",
+          prompt: [{ type: "text", text: "original" }],
+        });
+        await new Promise((r) => setImmediate(r));
+        observerStream.sent.length = 0;
+
+        await session.steer(
+          client.clientId,
+          {
+            sessionId: "hydra_session_steerSB1",
+            prompt: [{ type: "text", text: "also check the index" }],
+          },
+          peer,
+        );
+
+        const chunk = findUpdate(observerStream.sent, "user_message_chunk");
+        expect(chunk).toMatchObject({
+          params: {
+            update: { _meta: { "hydra-acp": { steered: true, sentBy: peer } } },
+          },
+        });
+      });
+
+      it("carries the sender onto the turn an amend-steer splices in", async () => {
+        const { session, mock } = makeSession("hydra_session_steerSB2", "u_steerSB2");
+        const { client } = makeClient();
+        const { client: observer, stream: observerStream } = makeClient();
+        session.attach(client, "full");
+        session.attach(observer, "full");
+        mock.agent.steeringSupported = false;
+        const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+        let resolveM1: ((v: unknown) => void) | undefined;
+        requestMock.mockImplementationOnce(() => new Promise((r) => (resolveM1 = r)));
+        requestMock.mockResolvedValueOnce({ stopReason: "end_turn" });
+
+        void session.prompt(client.clientId, {
+          sessionId: "hydra_session_steerSB2",
+          prompt: [{ type: "text", text: "original" }],
+        });
+        await new Promise((r) => setImmediate(r));
+        observerStream.sent.length = 0;
+
+        await session.steer(
+          client.clientId,
+          {
+            sessionId: "hydra_session_steerSB2",
+            prompt: [{ type: "text", text: "redirect" }],
+          },
+          peer,
+        );
+        resolveM1?.({ stopReason: "cancelled" });
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+
+        expect(findUpdate(observerStream.sent, "prompt_received")).toMatchObject({
+          params: { update: { sentBy: peer } },
+        });
+      });
+
+      it("carries the sender onto the prompt an idle steer becomes", async () => {
+        const { session, mock } = makeSession("hydra_session_steerSB3", "u_steerSB3");
+        const { client } = makeClient();
+        const { client: observer, stream: observerStream } = makeClient();
+        session.attach(client, "full");
+        session.attach(observer, "full");
+        mock.agent.steeringSupported = true;
+        const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+        requestMock.mockResolvedValueOnce({ stopReason: "end_turn" });
+
+        await session.steer(
+          client.clientId,
+          {
+            sessionId: "hydra_session_steerSB3",
+            prompt: [{ type: "text", text: "hello" }],
+          },
+          peer,
+        );
+        await new Promise((r) => setImmediate(r));
+        await new Promise((r) => setImmediate(r));
+
+        expect(findUpdate(observerStream.sent, "prompt_received")).toMatchObject({
+          params: { update: { sentBy: peer } },
+        });
+      });
+    });
+
     // Regression: steering an IDLE session enqueues a plain prompt, but the
     // originator's steering response carries an outcome, never a stopReason.
     // The wire turn_complete is therefore its only turn-end signal, so it

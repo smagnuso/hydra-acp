@@ -3938,25 +3938,7 @@ export class Session {
     // prompt through while the agent was mid-flight, which it is supposed to
     // prevent — the `by=` tag in the close log is how that gets attributed.
     this.closeUnsolicitedTurn("superseded", `prompt:${entry.messageId}`);
-    const sentBy: Record<string, unknown> = { clientId: entry.originator.clientId };
-    if (entry.originator.name) {
-      sentBy.name = entry.originator.name;
-    }
-    if (entry.originator.version) {
-      sentBy.version = entry.originator.version;
-    }
-    if (entry.originator.fromSession) {
-      sentBy.fromSession = entry.originator.fromSession;
-    }
-    if (entry.originator.fromSessionTitle) {
-      sentBy.fromSessionTitle = entry.originator.fromSessionTitle;
-    }
-    if (entry.originator.fromLabel) {
-      sentBy.fromLabel = entry.originator.fromLabel;
-    }
-    if (entry.originator.depth !== undefined) {
-      sentBy.depth = entry.originator.depth;
-    }
+    const sentBy = wireSentBy(entry.originator);
     this.promptStartedAt = Date.now();
     this.fireListStateChange();
     this.turnRanTool = false;
@@ -5574,15 +5556,10 @@ export class Session {
     prompt: unknown[],
     targetMessageId: string,
     replaceQueue: boolean | undefined,
+    sentBy?: SentBy,
   ): AmendPromptResult {
     const newMessageId = generateMessageId();
-    const originator: PromptOriginator = { clientId: client.clientId };
-    if (client.clientInfo?.name) {
-      originator.name = client.clientInfo.name;
-    }
-    if (client.clientInfo?.version) {
-      originator.version = client.clientInfo.version;
-    }
+    const originator = this.originatorFor(client, sentBy);
 
     if (replaceQueue) {
       // Drop every other waiting user entry. Each gets a cancelled
@@ -5687,7 +5664,11 @@ export class Session {
   // branches is honestly "startedNewTurn" (a genuinely new turn starts
   // in both cases), never "injected" — that literal only ever comes back
   // verbatim from a native agent's own reply.
-  async steer(clientId: string, params: SteeringParams): Promise<SteeringResult> {
+  async steer(
+    clientId: string,
+    params: SteeringParams,
+    sentBy?: SentBy,
+  ): Promise<SteeringResult> {
     const client = this.clients.get(clientId);
     if (!client) {
       throw withCode(
@@ -5730,7 +5711,11 @@ export class Session {
         // The turn's boundary didn't change — record what was said, but
         // NOT as prompt_received, which would tell every attached client
         // a new turn just started when none did.
-        this.recordSteerAsUserMessageChunk(params.prompt, clientId);
+        this.recordSteerAsUserMessageChunk(
+          params.prompt,
+          clientId,
+          this.originatorFor(client, sentBy),
+        );
       }
       // A reply of "startedNewTurn"/"failed" here means the agent's own
       // turn settled in the narrow race between hydra's currentEntry
@@ -5759,6 +5744,7 @@ export class Session {
         params.prompt,
         this.currentEntry!.messageId,
         false,
+        sentBy,
       );
       return { outcome: "startedNewTurn" };
     }
@@ -5784,7 +5770,7 @@ export class Session {
     void this.prompt(
       clientId,
       { sessionId: params.sessionId, prompt: params.prompt },
-      undefined,
+      sentBy,
       { steerOriginated: true },
     ).catch((err: Error) => {
       // Returning early means this rejection no longer reaches the caller
@@ -5815,6 +5801,7 @@ export class Session {
   private recordSteerAsUserMessageChunk(
     prompt: unknown[],
     excludeClientId: string,
+    originator: PromptOriginator,
   ): void {
     const text = extractPromptText(prompt);
     if (text.length === 0) {
@@ -5827,7 +5814,16 @@ export class Session {
         update: {
           sessionUpdate: "user_message_chunk",
           content: { type: "text", text },
-          _meta: { "hydra-acp": { steered: true } },
+          _meta: {
+            "hydra-acp": {
+              steered: true,
+              // Only a steer with provenance carries it, so a plain steer's
+              // record is unchanged.
+              ...(originator.fromSession !== undefined || originator.fromLabel !== undefined
+                ? { sentBy: wireSentBy(originator) }
+                : {}),
+            },
+          },
         },
       },
       excludeClientId,
@@ -11121,15 +11117,7 @@ export class Session {
   // returned promise resolves with the upstream agent's session/prompt
   // result, or { stopReason: "cancelled" } if the entry is dropped via
   // cancelQueuedPrompt before reaching the head.
-  private async enqueueUserPrompt(
-    client: AttachedClient,
-    params: unknown,
-    messageId: string,
-    sentBy?: SentBy,
-    opts?: { steerOriginated?: boolean },
-  ): Promise<unknown> {
-    const promptArray = (((params ?? {}) as { prompt?: unknown[] }).prompt ??
-      []) as unknown[];
+  private originatorFor(client: AttachedClient, sentBy?: SentBy): PromptOriginator {
     const originator: PromptOriginator = { clientId: client.clientId };
     if (client.clientInfo?.name) originator.name = client.clientInfo.name;
     if (client.clientInfo?.version)
@@ -11146,6 +11134,19 @@ export class Session {
     if (sentBy?.depth !== undefined) {
       originator.depth = sentBy.depth;
     }
+    return originator;
+  }
+
+  private async enqueueUserPrompt(
+    client: AttachedClient,
+    params: unknown,
+    messageId: string,
+    sentBy?: SentBy,
+    opts?: { steerOriginated?: boolean },
+  ): Promise<unknown> {
+    const promptArray = (((params ?? {}) as { prompt?: unknown[] }).prompt ??
+      []) as unknown[];
+    const originator = this.originatorFor(client, sentBy);
     // Read `_meta["hydra-acp"].queuePosition` to let callers select
     // where in the queue this entry lands. Defaults to "tail" (the
     // historical behavior — every prompt was pushed to the end).
@@ -12516,4 +12517,27 @@ export function firstLine(text: string, max: number): string | undefined {
     return line.length > max ? `${line.slice(0, max)}…` : line;
   }
   return undefined;
+}
+
+function wireSentBy(originator: PromptOriginator): Record<string, unknown> {
+  const sentBy: Record<string, unknown> = { clientId: originator.clientId };
+  if (originator.name) {
+    sentBy.name = originator.name;
+  }
+  if (originator.version) {
+    sentBy.version = originator.version;
+  }
+  if (originator.fromSession) {
+    sentBy.fromSession = originator.fromSession;
+  }
+  if (originator.fromSessionTitle) {
+    sentBy.fromSessionTitle = originator.fromSessionTitle;
+  }
+  if (originator.fromLabel) {
+    sentBy.fromLabel = originator.fromLabel;
+  }
+  if (originator.depth !== undefined) {
+    sentBy.depth = originator.depth;
+  }
+  return sentBy;
 }
