@@ -124,6 +124,7 @@ import {
 import { ElicitationController } from "./elicitation-controller.js";
 import { runBtwSidechain, type SidechainEventEmitter, type SidechainOptions } from "./btw/sidechain.js";
 import { BtwOverlayBuffer } from "./btw/overlay-buffer.js";
+import { ParkedSessions, type ParkedSession } from "./parked-sessions.js";
 import { loadParentProgress } from "./btw/parent-progress.js";
 import {
   createPickerPrefs,
@@ -1327,49 +1328,18 @@ async function dispatchToTerminalHost(
   }
 }
 
-// Unsent composer text per session, so switching away and back (^p,
-// ctrl+up/down, /session) restores what was being typed.
-const sessionDrafts = new Map<
-  string,
-  { text: string; attachments: Attachment[]; mentions: Map<string, MentionTarget> }
->();
+// What each session left behind when it was switched away from (draft, /btw
+// fork, expand choices, scroll position). Parked forks are live daemon
+// sessions, so whatever drops a record must kill its fork.
+const parkedSessions = new ParkedSessions();
 
-// A /btw fork kept alive per parent session while the TUI is on another one,
-// so switching away and back restores the pane and its conversation. The
-// forks of whatever is left are killed when the TUI exits.
-interface BtwStash {
-  forkId: string;
-  buffer: BtwOverlayBuffer;
-  seenSeq: number | undefined;
-  open: boolean;
-  usage: SessionListUsage | undefined;
-  label: string;
-  style: "busy" | "done" | "cancelled" | "errored";
-}
-const btwStash = new Map<string, BtwStash>();
-
-// Viewport position per session, only kept while scrolled back from the tail.
-const sessionScroll = new Map<string, { offset: number; max: number }>();
-
-// A deleted session never comes back, so whatever was parked for it goes too.
-// The parked /btw fork is a live daemon session and is killed with it.
-function forgetSession(target: RemoteTarget, id: string): void {
-  sessionDrafts.delete(id);
-  sessionViewOverrides.delete(id);
-  sessionScroll.delete(id);
-  const btw = btwStash.get(id);
-  if (btw !== undefined) {
-    btwStash.delete(id);
-    void killSession(target, btw.forkId).catch(() => undefined);
+function killParkedForks(target: RemoteTarget, parked: Iterable<ParkedSession>): void {
+  for (const { btw } of parked) {
+    if (btw !== undefined) {
+      void killSession(target, btw.forkId).catch(() => undefined);
+    }
   }
 }
-
-// Per-block expand choices keyed by toolCallId, which survives a replay.
-// The per-turn tools block key does not (it is a counter), so it is not kept.
-const sessionViewOverrides = new Map<
-  string,
-  { editDiffs: Map<string, boolean>; toolsExpanded: Set<string> }
->();
 
 const sidebarCarry = new SidebarCarryCache();
 // Not per session: the latest value is the right one for a clock or the like.
@@ -1674,10 +1644,7 @@ export async function runTuiApp(opts: TuiOptions): Promise<void> {
       );
     }
   } finally {
-    for (const { forkId } of btwStash.values()) {
-      void killSession(target, forkId).catch(() => undefined);
-    }
-    btwStash.clear();
+    killParkedForks(target, parkedSessions.drain());
     // Clear the tmux pane option + OSC so consumers that treat the
     // value as "hydra is running now" (tmux-hardcopy.sh) stop firing
     // the transcript path after the TUI exits. The per-TTY sticky
@@ -4065,10 +4032,8 @@ async function runSession(
     history: buildCombinedHistory(globalHistory, displayHistory),
   });
   dispatcherRef = dispatcher;
-  const savedScroll = sessionScroll.get(resolvedSessionId);
-  sessionScroll.delete(resolvedSessionId);
-  const savedDraft = sessionDrafts.get(resolvedSessionId);
-  sessionDrafts.delete(resolvedSessionId);
+  const parked = parkedSessions.take(resolvedSessionId);
+  const savedDraft = parked?.draft;
   if (opts.initialDraft) {
     dispatcher.setBuffer(opts.initialDraft.text, opts.initialDraft.attachments);
     delete opts.initialDraft;
@@ -4760,36 +4725,31 @@ async function runSession(
       style = "cancelled";
       label = "cancelled";
     }
-    const prev = btwStash.get(resolvedSessionId);
-    if (prev && prev.forkId !== forkId) {
-      void killSession(target, prev.forkId).catch(() => undefined);
+    const prev = parkedSessions.take(resolvedSessionId);
+    const evicted = parkedSessions.update(
+      resolvedSessionId,
+      {
+        ...prev,
+        btw: {
+          forkId,
+          buffer,
+          seenSeq: btwSeenSeq,
+          open: state.open,
+          usage: state.usage,
+          label,
+          style,
+        },
+      },
+      config.tui.parkedSessionsMax,
+    );
+    if (prev?.btw !== undefined && prev.btw.forkId !== forkId) {
+      void killSession(target, prev.btw.forkId).catch(() => undefined);
     }
-    btwStash.delete(resolvedSessionId);
-    btwStash.set(resolvedSessionId, {
-      forkId,
-      buffer,
-      seenSeq: btwSeenSeq,
-      open: state.open,
-      usage: state.usage,
-      label,
-      style,
-    });
-    while (btwStash.size > config.tui.btwParkedMax) {
-      const oldest = btwStash.keys().next().value;
-      if (oldest === undefined) {
-        break;
-      }
-      const evicted = btwStash.get(oldest);
-      btwStash.delete(oldest);
-      if (evicted !== undefined) {
-        void killSession(target, evicted.forkId).catch(() => undefined);
-      }
-    }
+    killParkedForks(target, evicted.map(([, p]) => p));
   };
 
-  const stashed = btwStash.get(resolvedSessionId);
+  const stashed = parked?.btw;
   if (stashed !== undefined) {
-    btwStash.delete(resolvedSessionId);
     btwSessionId = stashed.forkId;
     btwSeenSeq = stashed.seenSeq;
     btwBuffer = stashed.buffer;
@@ -6548,29 +6508,34 @@ async function runSession(
     teardownStarted = true;
     const draftText = dispatcher.expandedText();
     const draftAttachments = dispatcher.state().attachments;
-    if (draftText.trim().length > 0 || draftAttachments.length > 0) {
-      sessionDrafts.set(resolvedSessionId, {
-        text: draftText,
-        attachments: [...draftAttachments],
-        mentions: new Map(completedMentions),
-      });
-    } else {
-      sessionDrafts.delete(resolvedSessionId);
-    }
-    if (editDiffOverrides.size > 0 || perToolExpanded.size > 0) {
-      sessionViewOverrides.set(resolvedSessionId, {
-        editDiffs: new Map(editDiffOverrides),
-        toolsExpanded: new Set(perToolExpanded),
-      });
-    } else {
-      sessionViewOverrides.delete(resolvedSessionId);
-    }
     const scrollAnchor = screen.getScrollAnchor();
-    if (scrollAnchor.offset > 0) {
-      sessionScroll.set(resolvedSessionId, scrollAnchor);
-    } else {
-      sessionScroll.delete(resolvedSessionId);
-    }
+    killParkedForks(
+      target,
+      parkedSessions
+        .update(
+          resolvedSessionId,
+          {
+            draft:
+              draftText.trim().length > 0 || draftAttachments.length > 0
+                ? {
+                    text: draftText,
+                    attachments: [...draftAttachments],
+                    mentions: new Map(completedMentions),
+                  }
+                : undefined,
+            view:
+              editDiffOverrides.size > 0 || perToolExpanded.size > 0
+                ? {
+                    editDiffs: new Map(editDiffOverrides),
+                    toolsExpanded: new Set(perToolExpanded),
+                  }
+                : undefined,
+            scroll: scrollAnchor.offset > 0 ? scrollAnchor : undefined,
+          },
+          config.tui.parkedSessionsMax,
+        )
+        .map(([, p]) => p),
+    );
     elicitations.cancelAll();
     stopWatchingFocus?.();
     stopWatchingFocus = null;
@@ -8874,9 +8839,7 @@ async function runSession(
   // toolCallId; true = force the full "diff" body, false = force the
   // one-line "edit" mark. Layered over viewPrefs.showFileUpdates for that
   // one block. Cleared when the global ^O File-updates toggle fires.
-  const savedViewOverrides = sessionViewOverrides.get(resolvedSessionId);
-  sessionViewOverrides.delete(resolvedSessionId);
-  const editDiffOverrides = new Map<string, boolean>(savedViewOverrides?.editDiffs);
+  const editDiffOverrides = new Map<string, boolean>(parked?.view?.editDiffs);
   // toolCallId → Claude ExitPlanMode plan + latest status. Lives until
   // turn end (cleared alongside toolStates) so a permission resolution
   // landing as a tool_call_update can amend the rendered block in place.
@@ -8928,7 +8891,7 @@ async function runSession(
   // Per-tool expansion state: a Set of toolCallIds whose detail is expanded.
   // Cleared by the global ^O Tools toggle only — NOT by header-click or turn
   // boundary so a user can still click into a past turn's tool after a reset.
-  const perToolExpanded = new Set<string>(savedViewOverrides?.toolsExpanded);
+  const perToolExpanded = new Set<string>(parked?.view?.toolsExpanded);
   // Maps tools:N key → an array whose length equals the number of lines in
   // that block's render, where each entry is either the toolCallId for that
   // row or null for the header line. Populated by buildToolsLines; used by
@@ -10106,7 +10069,7 @@ async function runSession(
       onFrame: (frame) => {
         sessionStreamHealthy = true;
         for (const id of frame.removed) {
-          forgetSession(target, id);
+          killParkedForks(target, [parkedSessions.take(id)].filter((p) => p !== undefined));
         }
         let rows: DiscoveredSession[];
         if (firstOfConnection) {
@@ -11392,8 +11355,8 @@ async function runSession(
     // frame as the replay instead of visibly jumping after attach.
     if (jumpToRecordedAt !== undefined) {
       screen.scrollToTurnAt(jumpToRecordedAt);
-    } else if (savedScroll !== undefined) {
-      screen.restoreScrollAnchor(savedScroll);
+    } else if (parked?.scroll !== undefined) {
+      screen.restoreScrollAnchor(parked.scroll);
     }
   } finally {
     replayDraining = false;

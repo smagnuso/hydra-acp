@@ -106,7 +106,7 @@ function fakeConfig(): HydraConfig {
       toolContent: "inline",
       diffContextLines: 3,
       promptHistoryMaxEntries: 2_000,
-      btwParkedMax: 20,
+      parkedSessionsMax: 20,
       maxToolItems: 5,
       maxPlanItems: 5,
       showFileUpdates: "none" as const,
