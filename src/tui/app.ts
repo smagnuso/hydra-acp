@@ -122,8 +122,9 @@ import {
   type FormState,
 } from "./modal-form.js";
 import { ElicitationController } from "./elicitation-controller.js";
-import { runBtwSidechain, type SidechainEventEmitter } from "./btw/sidechain.js";
+import { runBtwSidechain, type SidechainEventEmitter, type SidechainOptions } from "./btw/sidechain.js";
 import { BtwOverlayBuffer } from "./btw/overlay-buffer.js";
+import { loadParentProgress } from "./btw/parent-progress.js";
 import {
   createPickerPrefs,
   pickSession,
@@ -2202,6 +2203,8 @@ async function runSession(
   let currentSidechain: SidechainEventEmitter | null = null;
   let btwSessionId: string | null = null;
   let btwReusableDirty = false;
+  // Newest main-session seq the retained fork has been sent since forking.
+  let btwSeenSeq: number | undefined;
   // A fork taken mid-turn is a snapshot of partial progress, so it can't be
   // reused once the turn has moved on.
   let btwForkedMidTurn = false;
@@ -8299,7 +8302,7 @@ async function runSession(
         btwStartGen += 1;
         const myGen = btwStartGen;
         // With the overlay up this is a follow-up, so continue the same fork;
-        // the daemon shows it what main has done since. Once closed, reuse
+        // its prompt carries what main has done since. Once closed, reuse
         // it only if main hasn't moved, otherwise start fresh.
         let reuseSessionId: string | null = null;
         if (
@@ -8355,11 +8358,20 @@ async function runSession(
             content: { type: "text", text },
           });
         };
-        const sidechainOpts: { reuseSessionId?: string } = {};
+        const sidechainOpts: SidechainOptions = {};
         if (reuseSessionId !== null) {
           sidechainOpts.reuseSessionId = reuseSessionId;
         }
         const sourceSessionId = resolvedSessionId;
+        if (reuseSessionId === null) {
+          btwSeenSeq = undefined;
+        }
+        let sendingThroughSeq: number | undefined;
+        sidechainOpts.agentContext = async (sideId) => {
+          const progress = await loadParentProgress(target, sourceSessionId, sideId, btwSeenSeq);
+          sendingThroughSeq = progress?.throughSeq;
+          return progress?.context;
+        };
         void interrupted.then(() => runBtwSidechain(target, sourceSessionId, prompt, sidechainOpts)).then(
           (emitter) => {
             // Superseded by a newer /btw — discard this emitter so it
@@ -8420,6 +8432,7 @@ async function runSession(
                 // /btw will check btwReusableDirty and either reuse this
                 // session or kill it and fork fresh.
                 screen.setBtwOverlayStatus({ label: "done", style: "done" });
+                btwSeenSeq = sendingThroughSeq ?? btwSeenSeq;
                 currentSidechain = null;
               } else if (ev.kind === "cancelled") {
                 // Cancelled mid-turn — the side session's state is

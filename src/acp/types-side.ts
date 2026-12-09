@@ -7,8 +7,6 @@ export const SideInfoSchema = z.object({
     .object({ text: z.string().min(1), responsePartId: z.string().optional() })
     .optional(),
   contextThroughSeq: z.number().optional(),
-  // Highest parent seq the agent has been shown since the fork.
-  parentSeenSeq: z.number().optional(),
 });
 
 export type SideInfo = z.infer<typeof SideInfoSchema>;

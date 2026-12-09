@@ -95,7 +95,7 @@ import {
   OpencodeSummaryDetector,
 } from "./context-compaction-signal.js";
 import { coalesceReplay } from "./coalesce-replay.js";
-import { renderCompactionSeed, renderParentProgress } from "./compaction-seed.js";
+import { renderCompactionSeed } from "./compaction-seed.js";
 import { shortenHomePath } from "./paths.js";
 import {
   formatCompactionHistory,
@@ -483,7 +483,6 @@ export interface SessionInit {
   // workspace swaps did before this hook existed, since they skip the
   // synopsis generation that used to be the field's only persister.
   persistWatermarkHook?: (summarizedThroughEntry: number) => void;
-  persistSideHook?: (side: SideInfo) => void;
   // Called when /hydra uncompact is invoked. Provided by SessionManager;
   // performs all guards and the actual rollback. Returns a rejected
   // promise with a descriptive Error on guard failure.
@@ -775,7 +774,7 @@ interface UserPromptQueueEntry {
   // turnStartedAt, broadcastTurnComplete) fires normally.
   emitterName?: string;
   chainStartIdx?: number;
-  refreshSideContext?: boolean;
+  agentContext?: string;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
 }
@@ -831,7 +830,7 @@ export class Session {
   readonly parentSessionId: string | undefined;
   readonly forkedFromSessionId: string | undefined;
   readonly forkedFromMessageId: string | undefined;
-  side: SideInfo | undefined;
+  readonly side: SideInfo | undefined;
   forkSynthesisState: "running" | "failed" | undefined;
   readonly originatingClient: { name: string; version?: string } | undefined;
   // Tristate. Mutates from undefined → true on first prompt (or directly
@@ -1276,7 +1275,6 @@ export class Session {
   private clearRollbackBreadcrumbHook: (() => void) | undefined;
   private onCompactionSwapHook: ((breadcrumb: RollbackBreadcrumb) => void) | undefined;
   private persistWatermarkHook: ((summarizedThroughEntry: number) => void) | undefined;
-  private persistSideHook: ((side: SideInfo) => void) | undefined;
   private uncompactHook: (() => Promise<void>) | undefined;
   // Set by the SessionManager, which owns the record a rewind rewrites:
   // how /hydra clear rewinds this session.
@@ -1667,7 +1665,6 @@ export class Session {
     this.clearRollbackBreadcrumbHook = init.clearRollbackBreadcrumbHook;
     this.onCompactionSwapHook = init.onCompactionSwapHook;
     this.persistWatermarkHook = init.persistWatermarkHook;
-    this.persistSideHook = init.persistSideHook;
     this.uncompactHook = init.uncompactHook;
     this.forkHook = init.forkHook;
     this.cdHook = init.cdHook;
@@ -11182,8 +11179,9 @@ export class Session {
         entry.wasSteer = true;
       }
       const meta = (params as { _meta?: Record<string, unknown> } | undefined)?._meta;
-      if (extractHydraMeta(meta).refreshSideContext === true) {
-        entry.refreshSideContext = true;
+      const { agentContext } = extractHydraMeta(meta);
+      if (agentContext) {
+        entry.agentContext = agentContext;
       }
       const insertedAt = this.insertEntryAt(entry, queuePosition);
       this.persistRewrite();
@@ -11561,16 +11559,10 @@ export class Session {
         this.pendingSituationNote = undefined;
       }
       // A prefix would stop the agent recognizing a slash command.
-      const progress =
-        entry.refreshSideContext && !slashFirstWord ? await this.loadParentProgress() : undefined;
-      if (progress !== undefined) {
-        outboundPrompt = prefixPromptText(outboundPrompt, progress.prefix);
+      if (entry.agentContext !== undefined && !slashFirstWord) {
+        outboundPrompt = prefixPromptText(outboundPrompt, `${entry.agentContext}\n\n`);
       }
       response = await this.dispatchPrompt(entry, outboundPrompt);
-      if (progress !== undefined && this.side) {
-        this.side = { ...this.side, parentSeenSeq: progress.throughSeq };
-        this.persistSideHook?.(this.side);
-      }
     } catch (err) {
       // Deliberate force-cancel: the agent was killed on purpose. Resolve
       // the originator's prompt as cancelled (markClosed already broadcast
@@ -11606,29 +11598,6 @@ export class Session {
     }
     this.clearAmendIfMatches(entry.messageId);
     return response;
-  }
-
-  private async loadParentProgress(): Promise<{ prefix: string; throughSeq: number } | undefined> {
-    const parentId = this.forkedFromSessionId;
-    if (!this.side || parentId === undefined || !this.historyStore) {
-      return undefined;
-    }
-    const history = await this.historyStore.load(parentId).catch(() => []);
-    const progress = renderParentProgress(
-      history,
-      this.side.parentSeenSeq ?? this.side.contextThroughSeq ?? 0,
-      TAIL_K,
-    );
-    if (progress === undefined) {
-      return undefined;
-    }
-    return {
-      prefix:
-        `[Main session update] What session ${parentId} has done since you last looked. ` +
-        "This is context only: it is that session's work, not yours to continue.\n" +
-        `--- begin update ---\n${progress.text}\n--- end update ---\n\n`,
-      throughSeq: progress.throughSeq,
-    };
   }
 
   // Send one session/prompt to the agent, recovering once from an agent

@@ -2428,6 +2428,23 @@ describe("Session", () => {
       });
     };
 
+    it("shows agentContext to the agent without recording it", async () => {
+      const { session, mock } = makeSession("sess_ctx", "u_ctx");
+      const a = makeClient();
+      await session.attach(a.client, "none");
+      endTurn(mock);
+
+      await session.prompt(a.client.clientId, {
+        sessionId: "sess_ctx",
+        prompt: [{ type: "text", text: "hi" }],
+        _meta: { "hydra-acp": { agentContext: "SECRET_CONTEXT" } },
+      });
+
+      const sent = (mock.agent.connection.request as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
+      expect((sent[1] as { prompt: Array<{ text: string }> }).prompt[0]!.text).toBe("SECRET_CONTEXT\n\nhi");
+      expect(JSON.stringify(await session.getHistorySnapshot())).not.toContain("SECRET_CONTEXT");
+    });
+
     it("promotes an undecided session to interactive on a normal prompt", async () => {
       const { session, mock } = makeSession("sess_pi", "u_pi");
       const a = makeClient();

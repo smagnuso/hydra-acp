@@ -1750,8 +1750,6 @@ export class SessionManager {
         void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
       persistWatermarkHook: (summarizedThroughEntry) =>
         void this.mutateRecord(session.sessionId, { summarizedThroughEntry }).catch(() => undefined),
-      persistSideHook: (side) =>
-        void this.mutateRecord(session.sessionId, { side }).catch(() => undefined),
       clearRollbackBreadcrumbHook: () =>
         void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });
@@ -1923,8 +1921,6 @@ export class SessionManager {
         void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
       persistWatermarkHook: (summarizedThroughEntry) =>
         void this.mutateRecord(session.sessionId, { summarizedThroughEntry }).catch(() => undefined),
-      persistSideHook: (side) =>
-        void this.mutateRecord(session.sessionId, { side }).catch(() => undefined),
       clearRollbackBreadcrumbHook: () =>
         void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });

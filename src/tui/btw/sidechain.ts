@@ -31,6 +31,8 @@ export interface SidechainOptions {
   // a fresh forkSession + seedFromImport (which would otherwise replay
   // the entire main transcript through a new agent on every /btw).
   reuseSessionId?: string;
+  // Text for the side agent to see ahead of the prompt, kept out of its history.
+  agentContext?: (sideSessionId: string) => Promise<string | undefined>;
   // Custom fetch implementation. Injected so tests can mock daemon HTTP.
   fetchImpl?: typeof fetch;
   // Internal: stream factory for test injection. Production code omits this.
@@ -220,7 +222,8 @@ export function runBtwSidechain(
       // prompt rejection surfaces as an errored terminal event.
       resolve(emitter);
 
-      setImmediate(() => {
+      setImmediate(async () => {
+        const agentContext = await opts.agentContext?.(forkedSessionId).catch(() => undefined);
         if (emitter.stopped) {
           return;
         }
@@ -228,7 +231,9 @@ export function runBtwSidechain(
           .request<{ stopReason?: string }>("session/prompt", {
             sessionId: forkedSessionId,
             prompt: [{ type: "text", text: prompt }],
-            _meta: { [HYDRA_META_KEY]: { ancillary: true, refreshSideContext: true } },
+            _meta: {
+              [HYDRA_META_KEY]: { ancillary: true, ...(agentContext ? { agentContext } : {}) },
+            },
           })
           .then((response) => {
             // session/prompt response carries the terminal stopReason for
