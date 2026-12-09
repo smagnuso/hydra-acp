@@ -691,6 +691,10 @@ const TuiConfig = z.object({
   // installs can grow past this — it's enforced at load time and per
   // append in memory.
   promptHistoryMaxEntries: z.number().int().positive().default(2_000),
+  // Cap on /btw forks kept alive for sessions the TUI has switched away
+  // from. Each is a live daemon session, so the oldest parked one is killed
+  // once this is exceeded.
+  btwParkedMax: z.number().int().positive().default(20),
   // Cap on tool rows shown inside the collapsed tools block. When more
   // tools have fired than the cap, only the most recent N are visible
   // and the header advertises "^O expand" so the user can see the rest.

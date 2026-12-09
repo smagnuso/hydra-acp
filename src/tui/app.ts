@@ -4764,6 +4764,7 @@ async function runSession(
     if (prev && prev.forkId !== forkId) {
       void killSession(target, prev.forkId).catch(() => undefined);
     }
+    btwStash.delete(resolvedSessionId);
     btwStash.set(resolvedSessionId, {
       forkId,
       buffer,
@@ -4773,6 +4774,17 @@ async function runSession(
       label,
       style,
     });
+    while (btwStash.size > config.tui.btwParkedMax) {
+      const oldest = btwStash.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      const evicted = btwStash.get(oldest);
+      btwStash.delete(oldest);
+      if (evicted !== undefined) {
+        void killSession(target, evicted.forkId).catch(() => undefined);
+      }
+    }
   };
 
   const stashed = btwStash.get(resolvedSessionId);
