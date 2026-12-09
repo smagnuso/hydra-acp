@@ -556,6 +556,7 @@ export class SessionManager {
   // the live sessions" and "remove the directory" has its workspace
   // deleted out from under it.
   private workspaceQueues = new Map<string, Promise<unknown>>();
+  private pendingUnlocks = new Set<Promise<unknown>>();
   // Short-TTL cache for list(). Coalesces the extension polling storm
   // (slack/browser/notifier/archiver each poll /v1/sessions every ~2s)
   // into a single fs sweep. Keyed by filter so picker variants (cwd
@@ -6089,7 +6090,11 @@ export class SessionManager {
       if (deleteRecord && session.workspace !== undefined) {
         void this.releaseWorkspace(session.workspace, session.sessionId).catch(() => undefined);
       } else if (session.workspace !== undefined) {
-        void this.dropWorkspaceLock(session.workspace, session.sessionId).catch(() => undefined);
+        const unlock = this.dropWorkspaceLock(session.workspace, session.sessionId).catch(
+          () => undefined,
+        );
+        this.pendingUnlocks.add(unlock);
+        void unlock.finally(() => this.pendingUnlocks.delete(unlock));
       }
       if (deleteRecord) {
         // Tombstone before unlink so the next agent sync doesn't
@@ -8370,6 +8375,15 @@ export class SessionManager {
       sessions.map((s) => s.close({ deleteRecord: false, by: "daemon-shutdown" })),
     );
     this.sessions.clear();
+    // Bounded so a hung git call cannot hold up a daemon restart.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled([...this.pendingUnlocks]),
+      new Promise((r) => {
+        timer = setTimeout(r, 1500);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   // Daemon shutdown calls this after closeAll to let in-flight background

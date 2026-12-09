@@ -589,4 +589,17 @@ describe("session isolation end-to-end: lifecycle", () => {
     expect(revived.workspace).toBeDefined();
     expect(await lockReason(repo, revived.cwd)).toMatch(/^hydra-acp:/);
   });
+
+  it("has dropped the workspace lock by the time closeAll resolves", async () => {
+    const repo = await makeGitRepo();
+    const session = await manager.create({
+      agentId: "claude-code",
+      cwd: repo,
+      workspace: { label: "shutdownlock" },
+    });
+    expect(await lockReason(repo, session.cwd)).toMatch(/^hydra-acp:/);
+
+    await manager.closeAll();
+    expect(await lockReason(repo, session.cwd)).toBeUndefined();
+  });
 });
