@@ -20,6 +20,7 @@ import * as path from "node:path";
 import type { SessionManager } from "../core/session-manager.js";
 import { extractHydraMeta } from "../acp/types-hydra-meta.js";
 import { buildHydraSessionMeta } from "../acp/types-session-list.js";
+import { parseWorktreeListPorcelain } from "../core/workspace/worktree-list.js";
 import {
   drainSnapshots,
   exec,
@@ -512,5 +513,80 @@ describe("session isolation end-to-end: lifecycle", () => {
     });
     await manager.deleteRecord(session.sessionId);
     await fs.access(marker);
+  });
+
+  async function lockReason(repo: string, workspacePath: string): Promise<string | undefined> {
+    const { stdout } = await exec("git", ["worktree", "list", "--porcelain"], { cwd: repo });
+    const target = await fs.realpath(workspacePath);
+    for (const entry of parseWorktreeListPorcelain(stdout)) {
+      if ((await fs.realpath(entry.path).catch(() => entry.path)) === target) {
+        return entry.lockedReason;
+      }
+    }
+    return undefined;
+  }
+
+  it("drops the workspace lock on cold-down and takes it back on resurrect", async () => {
+    // The lock tells `hydra workspace remove` a session is live in the
+    // directory. A cold session is not, and the lock it left behind made
+    // its workspace removable only with --force, which also skips the
+    // uncommitted-work guard.
+    const repo = await makeGitRepo();
+    const session = await manager.create({
+      agentId: "claude-code",
+      cwd: repo,
+      workspace: { label: "coldlock" },
+    });
+    const workspacePath = session.cwd;
+    expect(await lockReason(repo, workspacePath)).toMatch(/^hydra-acp:/);
+
+    await session.close({ deleteRecord: false });
+    await vi.waitFor(async () => {
+      expect(await lockReason(repo, workspacePath)).toBeUndefined();
+    });
+    await fs.access(workspacePath);
+
+    const reloaded = await manager.loadFromDisk(session.sessionId);
+    const revived = await manager.resurrect(reloaded!);
+    expect(revived.cwd).toBe(workspacePath);
+    expect(await lockReason(repo, workspacePath)).toMatch(/^hydra-acp:/);
+  });
+
+  it("keeps the workspace lock while a co-tenant is still live", async () => {
+    const repo = await makeGitRepo();
+    const owner = await manager.create({
+      agentId: "claude-code",
+      cwd: repo,
+      workspace: { label: "coldshared" },
+    });
+    const guest = await manager.create({
+      agentId: "claude-code",
+      cwd: repo,
+      workspace: { label: "coldshared", adopt: true },
+    });
+    expect(guest.cwd).toBe(owner.cwd);
+
+    await owner.close({ deleteRecord: false });
+    await drainSnapshots(manager);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await lockReason(repo, guest.cwd)).toMatch(/^hydra-acp:/);
+  });
+
+  it("locks a workspace rebuilt on resurrect", async () => {
+    const repo = await makeGitRepo();
+    const session = await manager.create({
+      agentId: "claude-code",
+      cwd: repo,
+      workspace: { label: "rebuiltlock" },
+    });
+    const originalPath = session.cwd;
+    await fs.rm(originalPath, { recursive: true, force: true });
+
+    const restarted = makeManager();
+    const reloaded = await restarted.loadFromDisk(session.sessionId);
+    const revived = await restarted.resurrect(reloaded!);
+
+    expect(revived.workspace).toBeDefined();
+    expect(await lockReason(repo, revived.cwd)).toMatch(/^hydra-acp:/);
   });
 });
