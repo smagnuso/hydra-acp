@@ -1754,6 +1754,7 @@ export class SessionManager {
         void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });
     await this.attachManagerHooks(session);
+    await this.holdWorkspaceLock(session);
     return session;
   }
 
@@ -1925,6 +1926,7 @@ export class SessionManager {
         void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });
     await this.attachManagerHooks(session);
+    await this.holdWorkspaceLock(session);
     // Fire and forget — the seed runs through enqueuePrompt inside
     // Session, so any user prompt arriving mid-seed queues behind it.
     if (params.forkedFromSessionId && params.forkSynthesisState === "running") {
@@ -2038,6 +2040,51 @@ export class SessionManager {
     // defaultCwd is not isolated, and saying otherwise would make it
     // filterable by a source tree it can no longer affect.
     return { cwd: expandHome(this.defaultCwd) };
+  }
+
+  /**
+   * Take the workspace lock for a resurrected session.
+   *
+   * A cold-down drops the lock (dropWorkspaceLock), and a workspace the
+   * recovery ladder rebuilt never had one, so both need it back before
+   * the agent works in the directory again.
+   */
+  private async holdWorkspaceLock(session: Session): Promise<void> {
+    const ws = session.workspace;
+    const provider = ws !== undefined ? getWorkspaceProvider(ws.provider) : undefined;
+    if (ws === undefined || provider === undefined || !provider.capabilities().locking) {
+      return;
+    }
+    await this.enqueueKeyed(this.workspaceQueues, ws.path, async () => {
+      await provider
+        .lock(this.asWorkspace(ws), `session ${session.sessionId}`)
+        .catch(() => undefined);
+    });
+  }
+
+  /**
+   * Drop the workspace lock when a session cools down.
+   *
+   * The lock means "a session is live in here", which is what
+   * `workspace remove` reads before refusing. A cold session keeps its
+   * workspace for resurrect but is not live, so leaving the lock made a
+   * cold workspace removable only with --force, which also skips the
+   * uncommitted-work guard. A co-tenant still live keeps it locked.
+   */
+  private async dropWorkspaceLock(
+    workspace: PersistedWorkspace,
+    sessionId: string,
+  ): Promise<void> {
+    const provider = getWorkspaceProvider(workspace.provider);
+    if (provider === undefined || !provider.capabilities().locking) {
+      return;
+    }
+    await this.enqueueKeyed(this.workspaceQueues, workspace.path, async () => {
+      if (this.liveSessionsIn(workspace.path, sessionId).length > 0) {
+        return;
+      }
+      await provider.unlock(this.asWorkspace(workspace)).catch(() => undefined);
+    });
   }
 
   /**
@@ -6041,6 +6088,8 @@ export class SessionManager {
       // still there.
       if (deleteRecord && session.workspace !== undefined) {
         void this.releaseWorkspace(session.workspace, session.sessionId).catch(() => undefined);
+      } else if (session.workspace !== undefined) {
+        void this.dropWorkspaceLock(session.workspace, session.sessionId).catch(() => undefined);
       }
       if (deleteRecord) {
         // Tombstone before unlink so the next agent sync doesn't
