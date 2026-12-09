@@ -177,7 +177,6 @@ import { expandBarConfig } from "./bar/slots.js";
 import { foreignCwdOwner, isRemoteSession } from "./bar/types.js";
 import { mintScriptTokens, revokeScriptTokens } from "./shared/script-tokens.js";
 import { createProcessRunner } from "./shared/process-runner.js";
-import { SidebarCarryCache } from "./sidebar/carry.js";
 import {
   collectSidebarGadgetCommands,
   collectSidebarGadgetConfigs,
@@ -1341,7 +1340,6 @@ function killParkedForks(target: RemoteTarget, parked: Iterable<ParkedSession>):
   }
 }
 
-const sidebarCarry = new SidebarCarryCache();
 // Not per session: the latest value is the right one for a clock or the like.
 let lastScriptOutputs: ReadonlyMap<string, string> = new Map();
 
@@ -5146,7 +5144,7 @@ async function runSession(
   screen.setSidebarWidth(config.tui.sidebar.width ?? null);
   screen.setSidebarBorder(config.tui.sidebar.border);
   screen.setSidebarSnapshot({
-    ...sidebarCarry.load(resolvedSessionId),
+    ...parked?.sidebar?.data,
     lastTurnEndedAt,
     usage: { ...usage },
     model: initialModel ?? null,
@@ -6569,7 +6567,16 @@ async function runSession(
     // reuses it), so a surviving ticker would keep pushing this session's
     // snapshot into the next session's sidebar.
     stopSidebarTicker();
-    sidebarCarry.save(resolvedSessionId, screen.sidebarCarry());
+    killParkedForks(
+      target,
+      parkedSessions
+        .update(
+          resolvedSessionId,
+          { sidebar: { data: screen.sidebarCarry(), savedAt: Date.now() } },
+          config.tui.parkedSessionsMax,
+        )
+        .map(([, p]) => p),
+    );
     lastScriptOutputs = screen.scriptOutputSnapshot();
     stopGitPoll();
     stopSessionStream();

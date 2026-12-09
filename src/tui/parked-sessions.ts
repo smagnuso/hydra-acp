@@ -5,6 +5,7 @@
 import type { Attachment } from "./input.js";
 import type { BtwOverlayBuffer } from "./btw/overlay-buffer.js";
 import type { MentionTarget } from "./file-search.js";
+import { SIDEBAR_CARRY_MAX_AGE_MS, type SidebarCarry } from "./sidebar/carry.js";
 import type { SessionListUsage } from "../acp/types.js";
 
 export interface ParkedBtw {
@@ -23,6 +24,9 @@ export interface ParkedSession {
   // tools block key is a counter and does not, so it is not kept.
   view?: { editDiffs: Map<string, boolean>; toolsExpanded: Set<string> };
   scroll?: { offset: number; max: number };
+  // Slow-to-fetch sidebar blocks; unlike the rest this goes stale, so it
+  // expires on its own after SIDEBAR_CARRY_MAX_AGE_MS.
+  sidebar?: { data: SidebarCarry; savedAt: number };
   // A live daemon session: whoever drops this record must kill the fork.
   btw?: ParkedBtw;
 }
@@ -37,16 +41,21 @@ export class ParkedSessions {
     return this.entries.size;
   }
 
-  // Removes and returns the record: whoever takes it owns it.
-  take(id: string): ParkedSession | undefined {
+  // Removes and returns the record: whoever takes it owns it. A stale
+  // sidebar part is left out.
+  take(id: string, now = Date.now()): ParkedSession | undefined {
     const parked = this.entries.get(id);
     this.entries.delete(id);
+    if (parked?.sidebar !== undefined && isStale(parked.sidebar.savedAt, now)) {
+      delete parked.sidebar;
+    }
     return parked;
   }
 
   // Merges `patch` over the record; a key set to undefined clears that part.
   // Returns the records pushed out to stay within `max`.
-  update(id: string, patch: ParkedSession, max: number): ParkedEntry[] {
+  update(id: string, patch: ParkedSession, max: number, now = Date.now()): ParkedEntry[] {
+    this.expireSidebars(now);
     const merged: ParkedSession = { ...this.entries.get(id), ...patch };
     for (const key of Object.keys(merged) as Array<keyof ParkedSession>) {
       if (merged[key] === undefined) {
@@ -68,9 +77,26 @@ export class ParkedSessions {
     return evicted;
   }
 
+  // Runs on every update, so stale sidebar data is released without a timer
+  // that would hold the event loop open.
+  private expireSidebars(now: number): void {
+    for (const [id, parked] of this.entries) {
+      if (parked.sidebar !== undefined && isStale(parked.sidebar.savedAt, now)) {
+        delete parked.sidebar;
+        if (Object.keys(parked).length === 0) {
+          this.entries.delete(id);
+        }
+      }
+    }
+  }
+
   drain(): ParkedSession[] {
     const all = [...this.entries.values()];
     this.entries.clear();
     return all;
   }
+}
+
+function isStale(savedAt: number, now: number): boolean {
+  return now - savedAt > SIDEBAR_CARRY_MAX_AGE_MS;
 }
