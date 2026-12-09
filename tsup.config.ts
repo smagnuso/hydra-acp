@@ -6,7 +6,7 @@ export default defineConfig({
     daemon: "src/daemon-entry.ts",
   },
   format: ["esm"],
-  target: "node20",
+  target: "node22",
   dts: true,
   clean: true,
   splitting: false,

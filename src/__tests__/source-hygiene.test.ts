@@ -20,8 +20,7 @@ import { dirname, join } from "node:path";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-// readdirSync's `recursive` rather than fs.globSync: globSync does not
-// exist before Node 22, and package.json still supports Node 20.
+// readdirSync's `recursive` option rather than fs.globSync.
 function tsSources(): string[] {
   return readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((f) =>
     f.endsWith(".ts"),

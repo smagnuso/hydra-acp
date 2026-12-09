@@ -37,7 +37,7 @@ opencode, pi, or anything else in the ACP registry. Hydra defaults to
 at whatever you have a license for](#choosing-an-agent) is a one-liner.
 
 ```bash
-npm install -g @hydra-acp/cli    # Node 20+
+npm install -g @hydra-acp/cli    # Node 22+
 hydra-acp                        # launch the TUI and start a session
 ```
 
