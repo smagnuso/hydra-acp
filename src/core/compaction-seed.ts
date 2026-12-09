@@ -203,6 +203,52 @@ export function renderCompactionSeed(
   return lines.join("\n");
 }
 
+const PROGRESS_KINDS = new Set([
+  "prompt_received",
+  "agent_message_chunk",
+  "tool_call",
+  "tool_call_update",
+  "turn_complete",
+]);
+
+// What a side chat's parent has done past `afterSeq`, starting from the top of the turn it was in.
+export function renderParentProgress(
+  history: Array<{ method?: unknown; params?: unknown; seq?: number }>,
+  afterSeq: number,
+  maxTurns: number,
+): { text: string; throughSeq: number } | undefined {
+  const kindOf = (entry: { params?: unknown }): string =>
+    (entry.params as { update?: SessionUpdate } | undefined)?.update?.sessionUpdate ?? "";
+  const firstNew = history.findIndex(
+    (entry) => typeof entry.seq === "number" && entry.seq > afterSeq && PROGRESS_KINDS.has(kindOf(entry)),
+  );
+  if (firstNew < 0) {
+    return undefined;
+  }
+  let start = firstNew;
+  while (start > 0 && kindOf(history[start]!) !== "prompt_received") {
+    start -= 1;
+  }
+  const { closed, open } = extractTurns(history.slice(start) as HistoryEntryLike[]);
+  const parts: string[] = [];
+  if (closed.length > 0) {
+    parts.push(renderTurns(closed.slice(-maxTurns)));
+  }
+  if (open) {
+    parts.push("(still in progress)", renderTurns([open]));
+  }
+  if (parts.length === 0) {
+    return undefined;
+  }
+  let throughSeq = afterSeq;
+  for (const entry of history) {
+    if (typeof entry.seq === "number" && entry.seq > throughSeq) {
+      throughSeq = entry.seq;
+    }
+  }
+  return { text: parts.join("\n"), throughSeq };
+}
+
 // Render a section with bullet points, or an empty string when the field
 // is absent / empty so callers can skip adding it.
 function renderSection(

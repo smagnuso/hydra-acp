@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderCompactionSeed } from "./compaction-seed.js";
+import { renderParentProgress, renderCompactionSeed } from "./compaction-seed.js";
 
 function synopsis(overrides?: Partial<typeof defaultSynopsis>) {
   return { ...defaultSynopsis, ...overrides };
@@ -432,6 +432,25 @@ describe("renderCompactionSeed", () => {
 
     const fork = renderCompactionSeed({ tail: buildHistory(1), tailK: 5 });
     expect(fork).not.toContain("[Side conversation]");
+  });
+});
+
+describe("renderParentProgress", () => {
+  const history = buildHistory(3).map((entry, i) => ({ ...entry, seq: i + 1 }));
+
+  it("renders only what is past the cursor", () => {
+    const progress = renderParentProgress(history, 3, 8);
+    expect(progress?.text).not.toContain("prompt 1");
+    expect(progress?.text).toContain("response 3");
+    expect(progress?.throughSeq).toBe(9);
+  });
+
+  it("starts at the top of a turn the cursor landed inside", () => {
+    expect(renderParentProgress(history, 7, 8)?.text).toContain("prompt 3");
+  });
+
+  it("is empty when there is nothing new", () => {
+    expect(renderParentProgress(history, 9, 8)).toBeUndefined();
   });
 });
 

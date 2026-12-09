@@ -221,11 +221,14 @@ export function runBtwSidechain(
       resolve(emitter);
 
       setImmediate(() => {
+        if (emitter.stopped) {
+          return;
+        }
         conn
           .request<{ stopReason?: string }>("session/prompt", {
             sessionId: forkedSessionId,
             prompt: [{ type: "text", text: prompt }],
-            _meta: { [HYDRA_META_KEY]: { ancillary: true } },
+            _meta: { [HYDRA_META_KEY]: { ancillary: true, refreshSideContext: true } },
           })
           .then((response) => {
             // session/prompt response carries the terminal stopReason for
@@ -285,6 +288,20 @@ export class SidechainEventEmitter extends EventEmitter {
    * ancillary fork when the user dismisses the overlay with `d`. */
   get sessionId(): string {
     return this._sessionId;
+  }
+
+  get stopped(): boolean {
+    return this._cancelled;
+  }
+
+  // Cancel the in-flight turn but keep the fork, so a follow-up can continue it.
+  async interrupt(): Promise<void> {
+    if (this._cancelled) return;
+    this._cancelled = true;
+    await this._conn
+      .notify("session/cancel", { sessionId: this._sessionId })
+      .catch(() => undefined);
+    await this._stream.close().catch(() => undefined);
   }
 
   // Cancel the in-flight turn AND kill the daemon-side fork. Idempotent.

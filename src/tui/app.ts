@@ -8298,19 +8298,26 @@ async function runSession(
         // fork.
         btwStartGen += 1;
         const myGen = btwStartGen;
+        // With the overlay up this is a follow-up, so continue the same fork;
+        // the daemon shows it what main has done since. Once closed, reuse
+        // it only if main hasn't moved, otherwise start fresh.
+        let reuseSessionId: string | null = null;
+        if (
+          btwSessionId !== null &&
+          (screen.isOverlayOpen() || (!btwReusableDirty && !btwForkedMidTurn))
+        ) {
+          reuseSessionId = btwSessionId;
+        }
+        let interrupted = Promise.resolve();
         if (currentSidechain) {
-          currentSidechain.cancel();
+          if (reuseSessionId !== null) {
+            interrupted = currentSidechain.interrupt();
+          } else {
+            currentSidechain.cancel();
+          }
           currentSidechain = null;
         }
-        // Reuse decision: if a prior /btw left a fork alive AND the main
-        // session hasn't moved since (no turn_complete), attach to that
-        // fork instead of paying for a fresh fork + seedFromImport. This
-        // makes follow-up /btws feel snappy. If main HAS moved, the
-        // retained context is stale — kill the old fork and start fresh.
-        let reuseSessionId: string | null = null;
-        if (btwSessionId !== null && !btwReusableDirty && !btwForkedMidTurn) {
-          reuseSessionId = btwSessionId;
-        } else if (btwSessionId !== null) {
+        if (reuseSessionId === null && btwSessionId !== null) {
           void killSession(target, btwSessionId).catch(() => undefined);
           btwSessionId = null;
         }
@@ -8352,12 +8359,18 @@ async function runSession(
         if (reuseSessionId !== null) {
           sidechainOpts.reuseSessionId = reuseSessionId;
         }
-        void runBtwSidechain(target, resolvedSessionId, prompt, sidechainOpts).then(
+        const sourceSessionId = resolvedSessionId;
+        void interrupted.then(() => runBtwSidechain(target, sourceSessionId, prompt, sidechainOpts)).then(
           (emitter) => {
             // Superseded by a newer /btw — discard this emitter so it
             // doesn't clobber the active one.
             if (myGen !== btwStartGen) {
-              emitter.cancel();
+              // A reused fork now belongs to the newer /btw.
+              if (reuseSessionId !== null) {
+                void emitter.interrupt();
+              } else {
+                emitter.cancel();
+              }
               return;
             }
             currentSidechain = emitter;

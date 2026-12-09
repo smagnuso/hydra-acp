@@ -404,6 +404,29 @@ describe("runBtwSidechain", () => {
       expect(cancelNotif).toBeDefined();
     });
 
+    it("interrupt cancels the turn without killing the fork", async () => {
+      const harness = makeHarness();
+      const urls: string[] = [];
+      const fetchImpl = (async (url: string) => {
+        urls.push(url);
+        return new Response("{}", { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const result = runBtwSidechain(target, "src-9", "prompt", {
+        reuseSessionId: "forked-9",
+        fetchImpl,
+        _streamFactory: () => Promise.resolve(harness.stream),
+      });
+
+      await result.then((emitter) => emitter.interrupt());
+      await tick();
+
+      const methods = harness.sent.map((m) => (m as { method?: string }).method);
+      expect(methods).toContain("session/cancel");
+      expect(methods).not.toContain("session/prompt");
+      expect(urls).toEqual([]);
+    });
+
     it("is idempotent after completion — does not emit a second terminal event", async () => {
       const harness = makeHarness();
 

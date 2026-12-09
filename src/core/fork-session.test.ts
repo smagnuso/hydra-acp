@@ -13,6 +13,7 @@ vi.mock("./synopsis-agent.js", () => ({
 import { generateSynopsis } from "./synopsis-agent.js";
 import { SessionManager, forkMoveNote } from "./session-manager.js";
 import { Registry, type RegistryAgent } from "./registry.js";
+import { HistoryStore } from "./history-store.js";
 import { makeMockAgent, type MockAgentControls } from "../__tests__/test-utils.js";
 import { Session } from "./session.js";
 
@@ -453,6 +454,55 @@ describe("forkSession — verbatim mode preserves today's behavior", () => {
 
     const plain = await manager.forkSession(source.sessionId, { mode: "verbatim" });
     expect((await readHistory(plain.sessionId)).length).toBe(2);
+  });
+
+  it("a side session prompt carries what the parent did since it last looked", async () => {
+    const mocks: MockAgentControls[] = [];
+    const manager = new SessionManager(
+      fakeRegistry([fakeRegistryAgent("claude-code")]),
+      () => {
+        const m = makeMockAgent({ agentId: "claude-code", cwd: process.cwd() });
+        mocks.push(m);
+        (m.agent.connection.request as ReturnType<typeof vi.fn>)
+          .mockResolvedValueOnce({ protocolVersion: 1 })
+          .mockResolvedValueOnce({ sessionId: "u_side" })
+          .mockResolvedValue({ stopReason: "end_turn" });
+        return m.agent;
+      },
+    );
+    const source = await manager.importBundle(
+      bundleWith({
+        lineageId: "lin_side_refresh",
+        history: [userPrompt("one"), turnComplete("m_one")],
+      }),
+    );
+    const side = await manager.forkSession(source.sessionId, { side: {} });
+    const session = await manager.resurrect((await manager.loadFromDisk(side.sessionId))!);
+    const { JsonRpcConnection } = await import("../acp/connection.js");
+    const { makeControlledStream } = await import("../__tests__/test-utils.js");
+    await session.attach(
+      { clientId: "c1", connection: new JsonRpcConnection(makeControlledStream()) },
+      "full",
+    );
+
+    const later = { ...userPrompt("PARENT_MOVED_ON"), seq: Date.now() };
+    await new HistoryStore().append(source.sessionId, later);
+
+    const ask = async (text: string): Promise<string> => {
+      await session.prompt("c1", {
+        sessionId: side.sessionId,
+        prompt: [{ type: "text", text }],
+        _meta: { "hydra-acp": { ancillary: true, refreshSideContext: true } },
+      });
+      const calls = (mocks[0]!.agent.connection.request as ReturnType<typeof vi.fn>).mock.calls;
+      const last = calls.filter((c) => c[0] === "session/prompt").at(-1)!;
+      return (last[1] as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+    };
+
+    const first = await ask("how is it going?");
+    expect(first).toContain("User: PARENT_MOVED_ON");
+    expect(first.endsWith("how is it going?")).toBe(true);
+    expect(await ask("and now?")).toBe("and now?");
   });
 
   it("forkAt slices history in synthesis mode too", async () => {

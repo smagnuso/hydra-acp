@@ -319,6 +319,9 @@ export interface HydraMeta {
   // it does NOT promote an undecided session to interactive. Absent (the
   // default) means a normal human turn that promotes undefined → true.
   ancillary?: boolean;
+  // Set on a session/prompt to a side session: show the agent what the parent
+  // session has done since it last looked.
+  refreshSideContext?: boolean;
   // Present on a session/prompt response, and on the matching turn_complete,
   // when hydra settled the turn from the agent's own autonomous terminal
   // rather than from a session/prompt response the agent never sent. See
@@ -613,6 +616,9 @@ export function extractHydraMeta(
   }
   if (typeof obj.ancillary === "boolean") {
     out.ancillary = obj.ancillary;
+  }
+  if (typeof obj.refreshSideContext === "boolean") {
+    out.refreshSideContext = obj.refreshSideContext;
   }
   if (obj.salvaged && typeof obj.salvaged === "object" && !Array.isArray(obj.salvaged)) {
     const s = obj.salvaged as Record<string, unknown>;
