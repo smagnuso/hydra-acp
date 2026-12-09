@@ -3973,6 +3973,20 @@ export class Screen {
     return true;
   }
 
+  getBtwOverlayState(): {
+    open: boolean;
+    usage: UsageState | undefined;
+    label: string;
+    style: "busy" | "done" | "cancelled" | "errored";
+  } {
+    return {
+      open: this.btwOverlayOpen,
+      usage: this.btwOverlayUsage ? { ...this.btwOverlayUsage } : undefined,
+      label: this.btwOverlayLabel,
+      style: this.btwOverlayStatus,
+    };
+  }
+
   hasBtwOverlayHistory(): boolean {
     return this.btwOverlayLines.length > 0;
   }

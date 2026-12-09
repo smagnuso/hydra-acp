@@ -1331,6 +1331,20 @@ async function dispatchToTerminalHost(
 // ctrl+up/down, /session) restores what was being typed.
 const sessionDrafts = new Map<string, { text: string; attachments: Attachment[] }>();
 
+// A /btw fork kept alive per parent session while the TUI is on another one,
+// so switching away and back restores the pane and its conversation. The
+// forks of whatever is left are killed when the TUI exits.
+interface BtwStash {
+  forkId: string;
+  buffer: BtwOverlayBuffer;
+  seenSeq: number | undefined;
+  open: boolean;
+  usage: SessionListUsage | undefined;
+  label: string;
+  style: "busy" | "done" | "cancelled" | "errored";
+}
+const btwStash = new Map<string, BtwStash>();
+
 const sidebarCarry = new SidebarCarryCache();
 // Not per session: the latest value is the right one for a clock or the like.
 let lastScriptOutputs: ReadonlyMap<string, string> = new Map();
@@ -1634,6 +1648,10 @@ export async function runTuiApp(opts: TuiOptions): Promise<void> {
       );
     }
   } finally {
+    for (const { forkId } of btwStash.values()) {
+      void killSession(target, forkId).catch(() => undefined);
+    }
+    btwStash.clear();
     // Clear the tmux pane option + OSC so consumers that treat the
     // value as "hydra is running now" (tmux-hardcopy.sh) stop firing
     // the transcript path after the TUI exits. The per-TTY sticky
@@ -2201,6 +2219,7 @@ async function runSession(
   let btwSeenSeq: number | undefined;
   let btwBuffer: BtwOverlayBuffer | null = null;
   let btwStartGen = 0;
+  let stashBtw: () => void = () => undefined;
 
   // Count of prompts currently in flight on the daemon — across ALL
   // clients, not just ours. Incremented when we observe a peer's
@@ -4691,6 +4710,67 @@ async function runSession(
     },
   );
 
+  // Idempotent. An in-flight answer is interrupted, not killed, so the fork
+  // stays reusable; a fork that is no longer reusable is just dropped.
+  stashBtw = (): void => {
+    const side = currentSidechain;
+    currentSidechain = null;
+    btwStartGen += 1;
+    const forkId = btwSessionId;
+    btwSessionId = null;
+    const buffer = btwBuffer;
+    btwBuffer = null;
+    if (forkId === null || buffer === null || resolvedSessionId === "__new__") {
+      side?.cancel();
+      return;
+    }
+    const state = screen.getBtwOverlayState();
+    let style = state.style;
+    let label = state.label;
+    if (side) {
+      void side.interrupt();
+      style = "cancelled";
+      label = "cancelled";
+    }
+    const prev = btwStash.get(resolvedSessionId);
+    if (prev && prev.forkId !== forkId) {
+      void killSession(target, prev.forkId).catch(() => undefined);
+    }
+    btwStash.set(resolvedSessionId, {
+      forkId,
+      buffer,
+      seenSeq: btwSeenSeq,
+      open: state.open,
+      usage: state.usage,
+      label,
+      style,
+    });
+  };
+
+  const stashed = btwStash.get(resolvedSessionId);
+  if (stashed !== undefined) {
+    btwStash.delete(resolvedSessionId);
+    btwSessionId = stashed.forkId;
+    btwSeenSeq = stashed.seenSeq;
+    btwBuffer = stashed.buffer;
+    const restored = stashed.buffer;
+    restored.on("changed", () => {
+      if (restored === btwBuffer) {
+        screen.setBtwOverlayContent(restored.getLines());
+      }
+    });
+    screen.openBtwOverlay();
+    screen.setBtwOverlayContent(restored.getLines());
+    screen.setBtwOverlayMeta({ sessionId: stashed.forkId });
+    if (stashed.usage !== undefined) {
+      screen.setBtwOverlayMeta({ usage: stashed.usage });
+    }
+    screen.setBtwOverlayStatus({ label: stashed.label, style: stashed.style });
+    if (!stashed.open) {
+      screen.closeBtwOverlay();
+    }
+  }
+
   // Closing cancels an answer in progress but keeps the fork, so a bare
   // /btw can bring the conversation back.
   const dismissBtwOverlay = (): void => {
@@ -6436,19 +6516,8 @@ async function runSession(
     elicitations.cancelAll();
     stopWatchingFocus?.();
     stopWatchingFocus = null;
-    // Cancel any in-flight btw sidechain so its events don't land on a
-    // stale screen after we've torn down this session. Then kill any
-    // retained reusable fork — without an active TUI it would otherwise
-    // sit cold until the GC sweep.
-    if (currentSidechain) {
-      currentSidechain.cancel();
-      currentSidechain = null;
-      btwSessionId = null;
-    } else if (btwSessionId !== null) {
-      const dead = btwSessionId;
-      void killSession(target, dead).catch(() => undefined);
-      btwSessionId = null;
-    }
+    // Park the btw fork for when this session is shown again.
+    stashBtw();
     process.off("SIGINT", sigintHandler);
     if (process.platform !== "win32") {
       process.off("SIGCONT", onSigCont);
@@ -6530,18 +6599,8 @@ async function runSession(
       // still up).
       return;
     }
-    // Cancel any in-flight btw sidechain AND kill any retained reusable
-    // fork before tearing down this session. Switching sessions strands
-    // the reusable — nothing left to attach to it.
-    if (currentSidechain) {
-      currentSidechain.cancel();
-      currentSidechain = null;
-      btwSessionId = null;
-    } else if (btwSessionId !== null) {
-      const dead = btwSessionId;
-      void killSession(target, dead).catch(() => undefined);
-      btwSessionId = null;
-    }
+    // Park the btw fork for when this session is shown again.
+    stashBtw();
     // Tear down the synthesis poller when switching away from a session.
     stopSynthesisPoll();
     // Likewise the cold watch: it targets the session we're leaving, and a
