@@ -20,6 +20,7 @@ import * as path from "node:path";
 import type { SessionManager } from "../core/session-manager.js";
 import { extractHydraMeta } from "../acp/types-hydra-meta.js";
 import { buildHydraSessionMeta } from "../acp/types-session-list.js";
+import { paths } from "../core/paths.js";
 import { parseWorktreeListPorcelain } from "../core/workspace/worktree-list.js";
 import {
   drainSnapshots,
@@ -590,7 +591,7 @@ describe("session isolation end-to-end: lifecycle", () => {
     expect(await lockReason(repo, revived.cwd)).toMatch(/^hydra-acp:/);
   });
 
-  it("has dropped the workspace lock by the time closeAll resolves", async () => {
+  it("waits for a queued unlock before closeAll resolves", async () => {
     const repo = await makeGitRepo();
     const session = await manager.create({
       agentId: "claude-code",
@@ -599,7 +600,44 @@ describe("session isolation end-to-end: lifecycle", () => {
     });
     expect(await lockReason(repo, session.cwd)).toMatch(/^hydra-acp:/);
 
+    // Park the workspace queue so the unlock cannot run until released.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const queues = (manager as unknown as { workspaceQueues: Map<string, Promise<unknown>> })
+      .workspaceQueues;
+    queues.set(session.workspace!.path, gate);
+    setTimeout(release, 150);
+
     await manager.closeAll();
     expect(await lockReason(repo, session.cwd)).toBeUndefined();
+  });
+
+  it("takes the lock back when resurrect reseeds from an import", async () => {
+    const repo = await makeGitRepo();
+    const session = await manager.create({
+      agentId: "claude-code",
+      cwd: repo,
+      workspace: { label: "importlock" },
+    });
+    const workspacePath = session.cwd;
+    await session.close({ deleteRecord: false });
+    await vi.waitFor(async () => {
+      expect(await lockReason(repo, workspacePath)).toBeUndefined();
+    });
+
+    // An empty upstream id is what routes resurrect through doResurrectFromImport.
+    const meta = path.join(paths.home(), "sessions", session.sessionId, "meta.json");
+    const rec = JSON.parse(await fs.readFile(meta, "utf8")) as Record<string, unknown>;
+    rec.upstreamSessionId = "";
+    await fs.writeFile(meta, JSON.stringify(rec));
+
+    const restarted = makeManager();
+    const reloaded = await restarted.loadFromDisk(session.sessionId);
+    const revived = await restarted.resurrect(reloaded!);
+
+    expect(revived.cwd).toBe(workspacePath);
+    expect(await lockReason(repo, workspacePath)).toMatch(/^hydra-acp:/);
   });
 });
