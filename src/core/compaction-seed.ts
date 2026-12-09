@@ -14,6 +14,7 @@ import {
   extractText,
   extractContentText,
 } from "./history-transcript.js";
+import { sideNotice } from "./side-context.js";
 
 // Shared entry shape so callers that hold full HistoryEntry records can
 // pass them without casts.
@@ -71,6 +72,8 @@ export interface RenderCompactionSeedOptions {
   // are only incidentally the same number. Defaults to true, which is
   // what every pre-existing caller meant.
   recallArmed?: boolean;
+  // Set when the seeded session is a side chat.
+  side?: { parentSessionId: string | undefined };
 }
 
 const UNTITLED = "(untitled)";
@@ -164,6 +167,11 @@ export function renderCompactionSeed(
     lines.push("--- end current in-flight turn ---");
   }
 
+  if (opts.side !== undefined) {
+    lines.push("");
+    lines.push(sideNotice(opts.side.parentSessionId));
+  }
+
   // closing note
   const recallArmed = opts.recallArmed ?? true;
   lines.push("");
@@ -184,11 +192,11 @@ export function renderCompactionSeed(
     );
   } else if (recallArmed) {
     lines.push(
-      "(This is a side conversation forked from another session. The turns above are the most recent; earlier history is available on demand via the hydra-recall tools. Do NOT call any tools yet. Do NOT read any files or run any commands. Reply with the single word 'OK' and wait for the next user message.)",
+      "(This conversation was forked from another session. The turns above are the most recent; earlier history is available on demand via the hydra-recall tools. Do NOT call any tools yet. Do NOT read any files or run any commands. Reply with the single word 'OK' and wait for the next user message.)",
     );
   } else {
     lines.push(
-      "(This is a side conversation forked from another session. The turns above are the most recent. Do NOT call any tools yet. Do NOT read any files or run any commands. Reply with the single word 'OK' and wait for the next user message.)",
+      "(This conversation was forked from another session. The turns above are the most recent. Do NOT call any tools yet. Do NOT read any files or run any commands. Reply with the single word 'OK' and wait for the next user message.)",
     );
   }
 

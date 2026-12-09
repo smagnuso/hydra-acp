@@ -417,8 +417,21 @@ describe("renderCompactionSeed", () => {
       tailK: 5,
       recallArmed: false,
     });
-    expect(forked).toContain("side conversation forked from another session");
+    expect(forked).toContain("conversation was forked from another session");
     expect(forked).not.toContain("hydra-recall");
+  });
+
+  it("warns only a side chat off the parent session's work", () => {
+    const side = renderCompactionSeed({
+      tail: buildHistory(1),
+      tailK: 5,
+      side: { parentSessionId: "hydra_session_parent" },
+    });
+    expect(side).toContain("alongside session hydra_session_parent");
+    expect(side).toContain("do not continue or finish it");
+
+    const fork = renderCompactionSeed({ tail: buildHistory(1), tailK: 5 });
+    expect(fork).not.toContain("[Side conversation]");
   });
 });
 

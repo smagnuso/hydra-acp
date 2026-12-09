@@ -1,7 +1,7 @@
 import type { SideInfo } from "../acp/types-side.js";
 import { withEditStats } from "./edit-stats.js";
 import { elidedExtensionName, prefixedExtensionNames } from "./extension-names.js";
-import { ownEntries } from "./side-context.js";
+import { ownEntries, sideNotice } from "./side-context.js";
 import { customAlphabet } from "nanoid";
 import { parseForeignSessionId } from "./foreign-session-id.js";
 import { restoreCurrentMode, restoreCurrentModel } from "./restore-agent-settings.js";
@@ -2640,6 +2640,7 @@ export class Session {
     }
 
     const seedText = renderCompactionSeed({
+      ...this.sideSeedOption(),
       ...(opts.artifact !== undefined ? { synopsis: opts.artifact } : {}),
       ...(opts.note !== undefined ? { note: opts.note } : {}),
       ...(opts.framing !== undefined ? { framing: opts.framing } : {}),
@@ -9462,7 +9463,12 @@ export class Session {
       "--- begin transcript ---",
       ...coalesced,
       "--- end transcript ---",
+      ...(this.side ? ["", sideNotice(this.forkedFromSessionId)] : []),
     ].join("\n");
+  }
+
+  private sideSeedOption(): { side?: { parentSessionId: string | undefined } } {
+    return this.side ? { side: { parentSessionId: this.forkedFromSessionId } } : {};
   }
 
   // Replay the persisted history into a freshly-spawned agent so an
@@ -9518,6 +9524,7 @@ export class Session {
       // tail landed mid-agent-turn, yielding an empty tail (synopsis-only
       // seed). Mirrors swapUpstream's compaction path.
       const seedText = renderCompactionSeed({
+        ...this.sideSeedOption(),
         synopsis,
         title,
         tail: historyEntries,

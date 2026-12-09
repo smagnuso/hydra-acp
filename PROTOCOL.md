@@ -897,6 +897,8 @@ When the fork lands in a different directory from the source (an explicit `cwd`,
 
 Branch a local session for an aside. A side session is a verbatim fork whose copied history is context for the agent only: it is marked on the record, and replays and history pages leave it out, so a client shows just what happens in the side session itself. Everything else matches `POST /v1/sessions/:id/fork`; `mode` is not accepted (always `verbatim`).
 
+The side session's agent is also told which session it branched from, that that session may still be working, and not to change files or kill processes unless the user asks it to in the side session. This is guidance to the model, not an enforced restriction.
+
 **Request body**
 
 ```jsonc
