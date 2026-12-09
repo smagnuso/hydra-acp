@@ -1329,7 +1329,10 @@ async function dispatchToTerminalHost(
 
 // Unsent composer text per session, so switching away and back (^p,
 // ctrl+up/down, /session) restores what was being typed.
-const sessionDrafts = new Map<string, { text: string; attachments: Attachment[] }>();
+const sessionDrafts = new Map<
+  string,
+  { text: string; attachments: Attachment[]; mentions: Map<string, MentionTarget> }
+>();
 
 // A /btw fork kept alive per parent session while the TUI is on another one,
 // so switching away and back restores the pane and its conversation. The
@@ -4649,7 +4652,7 @@ async function runSession(
   };
 
   // "@token" -> cwd-relative file, recorded when Tab commits a mention.
-  const completedMentions = new Map<string, MentionTarget>();
+  const completedMentions = new Map<string, MentionTarget>(savedDraft?.mentions);
 
   const buildPromptBlocks = (
     text: string,
@@ -6509,7 +6512,11 @@ async function runSession(
     const draftText = dispatcher.expandedText();
     const draftAttachments = dispatcher.state().attachments;
     if (draftText.trim().length > 0 || draftAttachments.length > 0) {
-      sessionDrafts.set(resolvedSessionId, { text: draftText, attachments: [...draftAttachments] });
+      sessionDrafts.set(resolvedSessionId, {
+        text: draftText,
+        attachments: [...draftAttachments],
+        mentions: new Map(completedMentions),
+      });
     } else {
       sessionDrafts.delete(resolvedSessionId);
     }
