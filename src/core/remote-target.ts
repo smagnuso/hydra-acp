@@ -6,6 +6,7 @@
 // for local (service-token) and remote (password-issued session-token)
 // connections.
 
+import { isIP } from "node:net";
 import * as os from "node:os";
 import { DEFAULT_DAEMON_PORT, type HydraConfig } from "./config.js";
 import {
@@ -374,7 +375,12 @@ async function probeChainValidation(
       }
       resolve(result);
     };
-    const socket = tls.connect({ host, port, servername: host, autoSelectFamily: true } as unknown as Parameters<typeof tls.connect>[0]);
+    const socket = tls.connect({
+      host,
+      port,
+      ...(isIP(host) === 0 ? { servername: host } : {}),
+      autoSelectFamily: true,
+    } as unknown as Parameters<typeof tls.connect>[0]);
     const timer = setTimeout(
       () => finish({ kind: "error", message: `TLS connect timed out after ${timeoutMs}ms` }),
       timeoutMs,

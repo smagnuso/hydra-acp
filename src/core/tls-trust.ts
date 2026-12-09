@@ -19,6 +19,7 @@
 //      upgrades honor the same pins.
 
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import * as tls from "node:tls";
 import {
   Agent,
@@ -90,7 +91,8 @@ export async function fetchPeerFingerprint(
     const socket = tls.connect({
       host,
       port,
-      servername: host,
+      // Node 26 rejects an IP literal as the SNI name.
+      ...(isIP(host) === 0 ? { servername: host } : {}),
       rejectUnauthorized: false,
       autoSelectFamily: true,
     } as tls.ConnectionOptions);
