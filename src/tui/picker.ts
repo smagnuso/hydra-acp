@@ -5962,6 +5962,15 @@ function isFromThisMachine(
   return locals.has(importedFromMachine);
 }
 
+// A mirror imported from another machine that was never attached here, so
+// the "__local" host filter hides it.
+export function isPassiveImport(
+  s: { importedFromMachine?: string; upstreamSessionId?: string },
+  hostnames: Set<string> = localMachines(),
+): boolean {
+  return !isFromThisMachine(s.importedFromMachine, hostnames) && !s.upstreamSessionId;
+}
+
 // True when a federated entry is, on the *peer's own* side, a dormant
 // import mirror it has never attached to — importedFromMachine rides
 // through the merge unchanged from the peer's own record (see
@@ -6054,9 +6063,7 @@ export function filterByHost(
     return sessions;
   }
   const isLocal = (s: DiscoveredSession): boolean =>
-    !s.remote &&
-    (isFromThisMachine(s.importedFromMachine, hostnames) ||
-      !!s.upstreamSessionId);
+    !s.remote && !isPassiveImport(s, hostnames);
   if (hostFilter === "__local") {
     return sessions.filter(isLocal);
   }

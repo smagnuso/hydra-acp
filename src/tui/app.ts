@@ -128,6 +128,7 @@ import { ParkedSessions, type ParkedSession } from "./parked-sessions.js";
 import { loadParentProgress } from "./btw/parent-progress.js";
 import {
   createPickerPrefs,
+  isPassiveImport,
   pickSession,
   type PickerPrefs,
   type PickerResult,
@@ -10011,8 +10012,11 @@ async function runSession(
   // Cold sessions still worth a row: a turn nobody has read, or marked high
   // priority. Only unread ones join the next/prev cycle; priority never
   // clears by itself, so the cycle would wake that session on every lap.
+  // Priority doesn't count for a passive import: the picker hides those by
+  // default, so there'd be no obvious place to clear it.
   const keptCold = (s: DiscoveredSession, forCycle: boolean): boolean =>
-    s.unread === true || (!forCycle && (s.priority ?? 0) > 0);
+    s.unread === true ||
+    (!forCycle && (s.priority ?? 0) > 0 && !isPassiveImport(s));
 
   const sidebarRows = (): DiscoveredSession[] =>
     sessionRows.filter(
