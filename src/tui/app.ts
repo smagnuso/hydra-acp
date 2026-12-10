@@ -1103,7 +1103,7 @@ const HELP_ENTRIES_TAIL: ReadonlyArray<readonly [string, string] | null> = [
   ["^N", "line / history down; on the last line, new session in a cwd you pick"],
   ["Alt+N / Alt+Tab / ^↓", "next warm session (list order)"],
   ["Alt+P / ^↑", "previous warm session (list order)"],
-  ["Alt+K", "park this session (send it cold) and go to the next warm one"],
+  ["Alt+K", "park this session (send it cold) and go to the next warm one, else the picker"],
   ["Alt+I", "toggle high priority on this session (also /hydra priority)"],
   ["^T", "transpose chars mid-line; otherwise show / hide thoughts"],
   ["^S", "show / hide sidebar (with an empty draft; amends otherwise)"],
@@ -7135,7 +7135,7 @@ async function runSession(
     resume(nextOpts);
   };
 
-  // Alt+K: send this session cold and move on to the next live one.
+  // Alt+K: send this session cold and move on to the next live one, or the picker.
   const parkSession = async (): Promise<void> => {
     if (opts.readonly === true) {
       screen.notify("view-only: cannot park this session");
@@ -7160,7 +7160,7 @@ async function runSession(
       }
     }
     if (!(await cycleLiveSession("next")))
-      screen.notify("parked; no other live session");
+      await switchSession();
   };
 
   const togglePriority = async (): Promise<void> => {
