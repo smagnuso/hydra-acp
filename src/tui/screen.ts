@@ -2824,6 +2824,10 @@ export class Screen {
     if (!this.started) {
       return;
     }
+    if (this.repaintPaused > 0) {
+      this.repaintPending = true;
+      return;
+    }
     withSync(() => {
       this.term.hideCursor();
       paint();

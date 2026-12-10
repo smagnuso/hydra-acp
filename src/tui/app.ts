@@ -11387,7 +11387,6 @@ async function runSession(
     }
   }
   livePeerHistoryRecording = true;
-  screen.resumeRepaint();
 
   // The sidebar is opened before the replay (above), from viewPrefs, not
   // config or the Screen. Every session builds a fresh Screen, so asking
@@ -11591,6 +11590,9 @@ async function runSession(
       ? undefined
       : toSidebarArmedTasks(initialArmedTaskList),
   );
+
+  // Not before the banner is reconciled, or a running session flashes "ready".
+  screen.resumeRepaint();
 
   // Everything from here on is live. Set after the reconcile above, not
   // after the replay drain: that snap-to-zero is still accounting for
