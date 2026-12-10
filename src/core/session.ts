@@ -1805,6 +1805,11 @@ export class Session {
         captureInternalChunk(this.internalPromptCapture, params);
         return;
       }
+      // A replacement not yet installed can only be printing a startup
+      // banner or replaying session/load; neither is conversation.
+      if (agent !== this.agent && !isStateUpdate("session/update", params)) {
+        return;
+      }
       // Synthesize edge events (tool.completed, file.edited) before the
       // chain. Edges fire based on what the agent emitted, independent
       // of whether response transformers later drop the update.
@@ -3000,6 +3005,7 @@ export class Session {
     this.agentMeta = fresh.agentMeta;
     this.agentCapabilities = fresh.agentCapabilities;
     this.resetModelVerb(fresh.modelVerb);
+    this.sawTurnComplete = false;
 
     this.broadcastMergedCommands();
     this.broadcastConfigOptions();
@@ -3083,6 +3089,7 @@ export class Session {
     this.agentMeta = fresh.agentMeta;
     this.agentCapabilities = fresh.agentCapabilities;
     this.resetModelVerb(fresh.modelVerb);
+    this.sawTurnComplete = false;
 
     this.broadcastMergedCommands();
     this.broadcastConfigOptions();
@@ -9343,6 +9350,7 @@ export class Session {
     this.agentMeta = fresh.agentMeta;
     this.agentCapabilities = fresh.agentCapabilities;
     this.resetModelVerb(fresh.modelVerb);
+    this.sawTurnComplete = false;
     this.agentAdvertisedCommands = [];
     this.broadcastMergedCommands();
     // Re-advertise the restarted agent's models/modes from its session/new

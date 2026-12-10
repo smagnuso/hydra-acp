@@ -1512,4 +1512,44 @@ describe("armed background tasks across a rotation", () => {
 
     expect(session.isQuiescedSync()).toBe(true);
   });
+
+  it("ignores startup output that arrives while the model is being restored", async () => {
+    const { spawnReplacementAgent, oldMock, newMock } = makeSpawnMock({
+      agentId: "a1",
+      initialModel: "default-model",
+    });
+    const store = new HistoryStore();
+    const session = new Session({
+      sessionId: "hydra_swap_startup_during_restore",
+      cwd: "/w",
+      agentId: "a1",
+      agent: oldMock.agent,
+      upstreamSessionId: "u1",
+      historyStore: store,
+      spawnReplacementAgent,
+      currentModel: "picked-model",
+    });
+    (session as unknown as { sawTurnComplete: boolean }).sawTurnComplete = true;
+    let bannerSent = false;
+    (newMock.agent.connection.request as ReturnType<typeof vi.fn>).mockImplementation(
+      async (method: string) => {
+        if (method !== "session/prompt" && !bannerSent) {
+          bannerSent = true;
+          await triggerUpdate(newMock, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "New version available" },
+          });
+        }
+        return {};
+      },
+    );
+
+    await session.swapUpstream({ artifact: makeSynopsis(), tailK: 2 });
+
+    expect(bannerSent).toBe(true);
+    expect(session.isQuiescedSync()).toBe(true);
+    expect(JSON.stringify(await store.load(session.sessionId))).not.toContain(
+      "New version available",
+    );
+  });
 });
