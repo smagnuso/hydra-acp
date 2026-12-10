@@ -250,6 +250,59 @@ describe("forkSession — synthesis mode (default)", () => {
   });
 });
 
+describe("forkSession — priority", () => {
+  it("does not inherit the source's priority", async () => {
+    const manager = new SessionManager(
+      fakeRegistry([fakeRegistryAgent("claude-code")]),
+      () => {
+        throw new Error("spawner should not be called from forkSession");
+      },
+    );
+
+    const source = await manager.importBundle(
+      bundleWith({
+        lineageId: "lin_priority",
+        history: [turnComplete("m_one")],
+      }),
+    );
+    await manager.setPriority(source.sessionId, 1);
+
+    const fork = await manager.forkSession(source.sessionId, { mode: "verbatim" });
+
+    expect((await readMeta(source.sessionId)).priority).toBe(1);
+    expect((await readMeta(fork.sessionId)).priority).toBeUndefined();
+  });
+});
+
+describe("forkSession — updated time", () => {
+  it("stamps the fork with the fork time, not the source's", async () => {
+    const manager = new SessionManager(
+      fakeRegistry([fakeRegistryAgent("claude-code")]),
+      () => {
+        throw new Error("spawner should not be called from forkSession");
+      },
+    );
+
+    const source = await manager.importBundle(
+      bundleWith({
+        lineageId: "lin_updated_at",
+        history: [turnComplete("m_one")],
+      }),
+    );
+
+    const before = Date.now();
+    const fork = await manager.forkSession(source.sessionId, { mode: "verbatim" });
+
+    const meta = await readMeta(fork.sessionId);
+    expect(Date.parse(meta.updatedAt as string)).toBeGreaterThanOrEqual(before);
+    const historyStat = await fs.stat(
+      path.join(process.env.HYDRA_ACP_HOME!, "sessions", fork.sessionId, "history.jsonl"),
+    );
+    // Allow for filesystems that truncate mtime.
+    expect(historyStat.mtimeMs).toBeGreaterThan(before - 2000);
+  });
+});
+
 describe("forkSession — synthesis with synopsis failure (graceful degrade)", () => {
   beforeEach(() => {
     mockGenerate.mockClear();

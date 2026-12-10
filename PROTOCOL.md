@@ -862,7 +862,7 @@ Out-of-range bounds **clamp rather than error**: `last=99` on a 5-turn session r
 
 #### `POST /v1/sessions/:id/fork`
 
-Branch a local session. `forkAt` names the last turn to copy, by any messageId recorded in it (its prompt's, an agent message's, or its `turn_complete`'s), and the fork keeps that turn whole; it defaults to the source's most-recent `turn_complete`. `cwd` and `agentId` default to the source's. The new session is minted with a fresh local id + `lineageId` and carries `forkedFromSessionId` for ancestry views.
+Branch a local session. `forkAt` names the last turn to copy, by any messageId recorded in it (its prompt's, an agent message's, or its `turn_complete`'s), and the fork keeps that turn whole; it defaults to the source's most-recent `turn_complete`. `cwd` and `agentId` default to the source's. The new session is minted with a fresh local id + `lineageId` and carries `forkedFromSessionId` for ancestry views. It starts at normal priority, whatever the source's, and its `updatedAt` is the time of the fork.
 
 When the fork lands in a different directory from the source (an explicit `cwd`, or a derived workspace, see [Workspace isolation](#workspace-isolation)), the record also carries `forkedFromCwd`, the source's cwd, and the first prompt the fork's agent receives is prefixed with a `[Situation]` line saying where its copied context came from. The note goes on that prompt rather than the seed because a synthesis fork that is attached before its synopsis lands is never seeded. It is added only on the way to the agent; the transcript keeps the prompt as sent.
 
