@@ -5440,6 +5440,21 @@ describe("SessionManager.forkSession", () => {
     expect(history.map((e) => (e.params as { update: { messageId: string } }).update.messageId)).toEqual(["p1", "a1", "t1"]);
   });
 
+  it("prefixes the inherited title with fork:, only once", async () => {
+    const manager = noSpawnManager();
+    const source = await manager.importBundle(
+      bundleWith({
+        lineageId: "lin_title",
+        title: "feature-X",
+        history: [turnComplete("m_one", 1)],
+      }),
+    );
+    const fork = await manager.forkSession(source.sessionId, { mode: "verbatim" });
+    expect((await readMeta(fork.sessionId)).title).toBe("fork: feature-X");
+    const again = await manager.forkSession(fork.sessionId, { mode: "verbatim" });
+    expect((await readMeta(again.sessionId)).title).toBe("fork: feature-X");
+  });
+
   it("mints a fresh lineageId for the fork", async () => {
     const manager = noSpawnManager();
     const source = await manager.importBundle(
@@ -5546,7 +5561,7 @@ describe("SessionManager.forkSession", () => {
     const fork = await manager.forkSession(source.sessionId, { agentId: "codex" });
     const forkMeta = await readMeta(fork.sessionId);
     expect(forkMeta.agentId).toBe("codex");
-    expect(forkMeta.title).toBe("shared title");
+    expect(forkMeta.title).toBe("fork: shared title");
     expect(forkMeta.currentModel).toBeUndefined();
     expect(forkMeta.currentMode).toBeUndefined();
     expect(forkMeta.currentUsage).toBeUndefined();
@@ -5688,7 +5703,7 @@ describe("SessionManager.forkSession", () => {
     );
     const fork = await manager.forkSession(source.sessionId, { agentId: "codex" });
     const forkMeta = await readMeta(fork.sessionId);
-    expect(forkMeta.title).toBe("research thread");
+    expect(forkMeta.title).toBe("fork: research thread");
     expect(forkMeta.currentModel).toBeUndefined();
     const forkHist = await readHistory(fork.sessionId);
     expect(forkHist.length).toBe(2);

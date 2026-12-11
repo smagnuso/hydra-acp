@@ -7325,7 +7325,9 @@ export class SessionManager {
       interactive: false,
       ...(forkSynthesisState !== undefined ? { forkSynthesisState } : {}),
       summarizedThroughEntry: slicedHistory.length,
-      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      title:
+        opts.title ??
+        (opts.side ? sourceRecord.title : forkTitle(sourceRecord.title)),
       // A fork is a new session: its first turn re-pays for the carried
       // context (cache miss on the new session id, full prompt re-sent),
       // so cumulativeCost from turn 1 onward is the true cost of this
@@ -8856,6 +8858,13 @@ export function matchesCwdFilter(
   }
   const source = session.workspace?.sourceCwd;
   return source !== undefined && pathKey(source) === target;
+}
+
+function forkTitle(sourceTitle: string | undefined): string | undefined {
+  if (sourceTitle === undefined || sourceTitle.startsWith("fork: ")) {
+    return sourceTitle;
+  }
+  return `fork: ${sourceTitle}`;
 }
 
 // What a fork's agent is told when it lands outside its source's directory.
