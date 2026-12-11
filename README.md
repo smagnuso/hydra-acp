@@ -117,6 +117,10 @@ hydra-acp --session hydra_session_abc123    # attach to a specific session
 hydra-acp --workspace                       # new sessions get their own isolated checkout
 ```
 
+Hydra ships agent skills that let an agent read and message your other
+sessions, and trace which session made a change. Install them with
+`hydra-acp skill install`.
+
 `--workspace` is a mode, not a name: every session you *create* in that TUI runs
 in its own workspace, so two sessions in one repo can't edit each other's files.
 It applies to creation only — attaching to an existing session never changes
@@ -499,6 +503,11 @@ hydra-acp config path                      # print the config file path
 hydra-acp auth                             # list active session tokens
 hydra-acp auth password [--force]          # set the daemon's master password
 hydra-acp auth revoke <id>                 # revoke a session token
+
+hydra-acp skill                            # bundled agent skills and their install state
+hydra-acp skill install [<name>...]        # symlink them into ~/.agents/skills (and ~/.claude/skills
+                                           # if ~/.claude exists); rerun after switching Node versions
+hydra-acp skill uninstall [<name>...]      # remove those links
 ```
 
 Any `hydra-acp <name>` that isn't a built-in verb is exec'd as `hydra-acp-<name>`

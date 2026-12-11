@@ -30,6 +30,8 @@ const BUILTIN_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "sessions",
   "acp",
   "shim",
+  "skill",
+  "skills",
   "transformer",
   "transformers",
   "tui",

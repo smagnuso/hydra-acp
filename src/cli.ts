@@ -96,6 +96,11 @@ import {
   runRemoteList,
   runRemoteRemove,
 } from "./cli/commands/remotes.js";
+import {
+  runSkillsInstall,
+  runSkillsList,
+  runSkillsUninstall,
+} from "./cli/commands/skills.js";
 import { runShim } from "./shim/proxy.js";
 import { runCat } from "./cli/commands/cat.js";
 import {
@@ -981,6 +986,29 @@ async function main(): Promise<void> {
       process.exit(2);
       return;
     }
+    case "skill":
+    case "skills": {
+      const sub = positional[1];
+      const skillOpts = {
+        dir: typeof flags.dir === "string" ? flags.dir : undefined,
+        force: flags.force === true,
+      };
+      if (sub === undefined || sub === "list") {
+        await runSkillsList(skillOpts);
+        return;
+      }
+      if (sub === "install") {
+        await runSkillsInstall(positional.slice(2), skillOpts);
+        return;
+      }
+      if (sub === "uninstall" || sub === "remove" || sub === "rm") {
+        await runSkillsUninstall(positional.slice(2), skillOpts);
+        return;
+      }
+      process.stderr.write(`Unknown skill subcommand: ${sub}\n`);
+      process.exit(2);
+      return;
+    }
     case "config": {
       const sub = positional[1];
       if (sub === undefined || sub === "list") {
@@ -1347,6 +1375,7 @@ const REGISTRY = ["registry"] as const;
 const CONFIG = ["config"] as const;
 const AUTH = ["auth"] as const;
 const REMOTE = ["remote", "remotes"] as const;
+const SKILL = ["skill", "skills"] as const;
 
 function printHelp(subcommand?: string): void {
   const lines: readonly HelpLine[] = [
@@ -1485,6 +1514,9 @@ function printHelp(subcommand?: string): void {
     [AGENT, "  hydra-acp agent sync <id>                   Spawn <id> just long enough to ACP session/list it, then persist any sessions it remembers (across every cwd) as cold rows in `session list`"],
     [AGENT, "  hydra-acp agent log <id> [-f] [-n N]         Tail or follow an agent's spawn/stderr log"],
     [AGENT, "  hydra-acp agent auth <id>                      Run the auth flow for <id>"],
+    [SKILL, "  hydra-acp skill [list]                      Show the bundled agent skills and whether they're installed"],
+    [SKILL, "  hydra-acp skill install [<name>...] [--dir <path>] [--force]  Symlink bundled skills into ~/.agents/skills, plus ~/.claude/skills if ~/.claude exists (or just into <path>)"],
+    [SKILL, "  hydra-acp skill uninstall [<name>...] [--dir <path>] [--force]  Remove those links"],
     [CONFIG, "  hydra-acp config [list] [<dotted.key>]      Print effective config (or one subtree) as JSON"],
     [CONFIG, "  hydra-acp config get <dotted.key>           Print a single effective value (e.g. `tui.openFileCommand`)"],
     [CONFIG, "  hydra-acp config set <dotted.key> <value>   Persist a value; <value> is parsed as JSON when possible, else stored as a string. Validated against the schema before write."],
