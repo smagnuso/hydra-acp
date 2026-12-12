@@ -14,6 +14,15 @@ export const SessionCancelParams = z.object({
 });
 export type SessionCancelParams = z.infer<typeof SessionCancelParams>;
 
+// hydra-acp/session/presence: a client's lease that a person is behind it.
+// presentForMs is how long from now a person stays behind it (relative, so
+// no client clock matters); null or <= 0 marks the client away.
+export const SessionPresenceParams = z.object({
+  sessionId: z.string(),
+  presentForMs: z.number().nullable(),
+});
+export type SessionPresenceParams = z.infer<typeof SessionPresenceParams>;
+
 // hydra-acp/prompt_queue_* wire shapes. The daemon owns the prompt
 // queue per RFD-draft "Prompt Queueing" + visibility extensions; these
 // notifications keep all attached clients in sync so any of them can

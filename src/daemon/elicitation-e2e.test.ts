@@ -248,6 +248,10 @@ describe("elicitation end to end (real daemon, scripted agent)", { timeout: 30_0
     const plain = await connect("editor", false);
     const other = await connect("viewer", false);
     const sessionId = await startSession(plain, other);
+    await plain.request("hydra-acp/session/presence", {
+      sessionId,
+      presentForMs: 60_000,
+    });
 
     await plain.request("session/prompt", {
       sessionId,

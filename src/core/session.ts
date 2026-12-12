@@ -158,6 +158,19 @@ export interface AttachedClient {
   // True when the connection advertised clientCapabilities.elicitation.form
   // on initialize. Only these clients are sent `elicitation/create`.
   elicitationForm?: boolean;
+  // Epoch ms until which a person is behind this client, as the client
+  // reported it (span capped by PRESENCE_MAX_MS). Unset means unreported or away.
+  presentUntil?: number;
+}
+
+// Longest lease a client may claim, so a buggy one cannot look present forever.
+export const PRESENCE_MAX_MS = 30 * 60 * 1000;
+
+// How long a form nobody could be asked waits for a person before it cancels.
+export const ELICITATION_HOLD_MS = 10 * 60 * 1000;
+
+export function isClientPresent(client: AttachedClient, now = Date.now()): boolean {
+  return client.readonly !== true && client.presentUntil !== undefined && client.presentUntil > now;
 }
 
 export type CachedNotification = HistoryEntry;
@@ -1193,6 +1206,7 @@ export class Session {
   // ("permission:<requestId>"). Does NOT persist — rebuilt as new
   // permission requests arrive after a restart.
   private permissionCallbacks = new Map<string, (client: AttachedClient) => void>();
+  private elicitationHoldMs = ELICITATION_HOLD_MS;
   private elicitationCallbacks = new Map<string, (client: AttachedClient) => void>();
   private elicitationCancellers = new Map<string, () => void>();
   private permissionCancellers = new Map<string, () => void>();
@@ -3645,6 +3659,20 @@ export class Session {
         }
       }
     }
+  }
+
+  // Records a client's presence lease, as a span from now. Null or a
+  // non-positive span marks the client away.
+  setClientPresence(clientId: string, presentForMs: number | null): void {
+    const client = this.clients.get(clientId);
+    if (client === undefined) {
+      return;
+    }
+    if (presentForMs === null || presentForMs <= 0) {
+      delete client.presentUntil;
+      return;
+    }
+    client.presentUntil = Date.now() + Math.min(presentForMs, PRESENCE_MAX_MS);
   }
 
   detach(clientId: string): void {
@@ -10880,15 +10908,26 @@ export class Session {
   // the agent sees a dismissed form instead of a failed call.
   private async handleElicitationRequest(params: unknown): Promise<unknown> {
     const allClients = [...this.clients.values()];
-    if (allClients.length === 0) {
-      return { action: "cancel" };
-    }
     const initialClients = allClients.filter(canAnswerElicitation);
+    // Nobody can show a form. With a person behind some client the question
+    // goes to chat as text; with nobody there it waits for one to attach.
+    let holding = false;
     if (initialClients.length === 0) {
+      const nobodyHere =
+        this._interactive !== false && !allClients.some((c) => isClientPresent(c));
+      if (!nobodyHere) {
+        if (allClients.length === 0) {
+          return { action: "cancel" };
+        }
+        this.recordElicitationText(
+          `${formatElicitationQuestion(params)}\n_No attached client can show a form, so this was not answered. Reply here to answer._`,
+        );
+        return { action: "cancel" };
+      }
+      holding = true;
       this.recordElicitationText(
-        `${formatElicitationQuestion(params)}\n_No attached client can show a form, so this was not answered. Reply here to answer._`,
+        `${formatElicitationQuestion(params)}\n_Waiting for a client to answer. Open this session in one that can show forms, or reply here._`,
       );
-      return { action: "cancel" };
     }
     const requestId = generateMessageId();
     const base = (this.rewriteForClient(params) as Record<string, unknown> | null) ?? {};
@@ -10918,11 +10957,13 @@ export class Session {
       let dropped = false;
       const outbound: AttachedClient[] = [];
 
+      let holdTimer: ReturnType<typeof setTimeout> | undefined;
       const settle = (fn: () => void): void => {
         if (settled) {
           return;
         }
         settled = true;
+        clearTimeout(holdTimer);
         this.clearAttentionFlag("daemon", `elicitation:${requestId}`);
         this.elicitationCallbacks.delete(requestId);
         this.elicitationCancellers.delete(requestId);
@@ -11040,6 +11081,15 @@ export class Session {
           resolve({ action: "cancel" });
         });
       });
+      if (holding) {
+        holdTimer = setTimeout(() => {
+          settle(() => {
+            this.recordElicitationText(formatElicitationOutcome(params, { action: "cancel" }, undefined));
+            resolve({ action: "cancel" });
+          });
+        }, this.elicitationHoldMs);
+        holdTimer.unref?.();
+      }
       for (const client of initialClients) {
         sendTo(client);
       }

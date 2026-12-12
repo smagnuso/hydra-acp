@@ -4477,6 +4477,35 @@ async function runSession(
     });
   };
 
+  // Tells the daemon how long a person stays behind this pane, so a form no
+  // client can show waits for one instead of being cancelled. A lease the
+  // daemon expires on its own: going idle needs no message, only focus loss
+  // sends an explicit away.
+  const PRESENCE_UNLIMITED_IDLE_MS = 120_000;
+  let presenceSentUntil = 0;
+  let presenceSentSpan = 0;
+  const sendPresence = (): void => {
+    const sessionId = resolvedSessionId;
+    if (sessionId === null || sessionId === "__new__") {
+      return;
+    }
+    void paneInView({ terminalFocused: screen.isTerminalFocused(), host: terminalHost() }).then((seen) => {
+      const now = Date.now();
+      const left = READ_IDLE_MS > 0 ? lastInputAt + READ_IDLE_MS - now : PRESENCE_UNLIMITED_IDLE_MS;
+      const span = seen && left > 0 ? left : null;
+      presenceSentSpan = span ?? 0;
+      presenceSentUntil = span === null ? 0 : now + span;
+      void conn.request("hydra-acp/session/presence", { sessionId, presentForMs: span }).catch(() => undefined);
+    });
+  };
+  // Input keeps the lease alive; resend only once half of it is used up.
+  const refreshPresence = (now: number): void => {
+    if (presenceSentUntil - now > presenceSentSpan / 2) {
+      return;
+    }
+    sendPresence();
+  };
+
   // Keep the plan block anchored at the bottom of its turn. Without this
   // the plan stays wherever it was first emitted (often near the top of
   // the turn, above all subsequent tool calls / agent text), forcing the
@@ -11604,6 +11633,7 @@ async function runSession(
   // last turn to the moment we attached.
   attachSettled = true;
   markReadIfSeen();
+  sendPresence();
   // A pane coming back into view has now been seen. herdr does not forward
   // focus reports to the pane, so its own focus events stand in there.
   const focusGained = (focused: boolean): void => {
@@ -11611,6 +11641,7 @@ async function runSession(
       lastInputAt = Date.now();
       markReadIfSeen();
     }
+    sendPresence();
   };
   const stopInputWatch = screen.onInput(() => {
     const now = Date.now();
@@ -11622,6 +11653,7 @@ async function runSession(
     if (wasIdle) {
       markReadIfSeen();
     }
+    refreshPresence(now);
   });
   const stopTerminalFocus = screen.onTerminalFocusChange(focusGained);
   const stopHostFocus = terminalHost()?.onFocusChange?.(focusGained);

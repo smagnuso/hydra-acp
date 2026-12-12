@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { Session, type AttachedClient } from "./session.js";
+import { PRESENCE_MAX_MS, Session, type AttachedClient } from "./session.js";
 import type { AttentionFlag } from "../acp/types-attention.js";
 import { ExtensionCommandRegistry } from "./extension-commands.js";
 import { JsonRpcConnection } from "../acp/connection.js";
@@ -75,7 +75,7 @@ function isStateSnapshotEntry(entry: { method: string; params: unknown }): boole
 
 function makeClient(
   clientInfo?: { name: string; version?: string },
-  opts: { elicitationForm?: boolean } = {},
+  opts: { elicitationForm?: boolean; presentUntil?: number } = {},
 ): {
   client: AttachedClient;
   conn: JsonRpcConnection;
@@ -88,6 +88,7 @@ function makeClient(
     connection: conn,
     ...(clientInfo ? { clientInfo } : {}),
     ...(opts.elicitationForm === true ? { elicitationForm: true } : {}),
+    ...(opts.presentUntil !== undefined ? { presentUntil: opts.presentUntil } : {}),
   };
   return { client, conn, stream };
 }
@@ -682,9 +683,9 @@ describe("Session", () => {
       await expect(requestPromise).resolves.toEqual({ action: "cancel" });
     });
 
-    it("records the question and cancels when no client can show a form", async () => {
+    it("records the question and cancels when a present client cannot show a form", async () => {
       const { session, mock } = makeSession("sess_hyd", "u_agent");
-      const plain = makeClient();
+      const plain = makeClient(undefined, { presentUntil: Date.now() + 60_000 });
       session.attach(plain.client, "full");
       const result = await mock.triggerRequest("elicitation/create", {
         mode: "form",
@@ -699,6 +700,71 @@ describe("Session", () => {
             JSON.stringify(m.params).includes("No attached client can show a form"),
         ),
       ).toBe(true);
+    });
+
+    const formParams = {
+      mode: "form",
+      message: "Which cache?",
+      requestedSchema: { type: "object", properties: {} },
+    };
+
+    it("holds the form when only clients with nobody behind them are attached", async () => {
+      const { session, mock } = makeSession("sess_hyd", "u_agent");
+      session.attach(makeClient().client, "full");
+      let settled = false;
+      const pending = mock.triggerRequest("elicitation/create", formParams).then((r) => {
+        settled = true;
+        return r;
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(settled).toBe(false);
+
+      const browser = makeClient({ name: "browser" }, { elicitationForm: true });
+      session.attach(browser.client, "full");
+      session.replayPendingPermissions(browser.client);
+      await new Promise((r) => setImmediate(r));
+      const req = browser.stream.sent.find(
+        (m): m is JsonRpcRequest => "method" in m && m.method === "elicitation/create",
+      )!;
+      browser.stream.emitMessage({
+        jsonrpc: "2.0",
+        id: (req as { id: string | number }).id,
+        result: { action: "accept", content: { a: 1 } },
+      });
+      await expect(pending).resolves.toEqual({ action: "accept", content: { a: 1 } });
+    });
+
+    it("holds the form when no client is attached, then cancels after the hold times out", async () => {
+      const { session, mock } = makeSession("sess_hyd", "u_agent");
+      (session as unknown as { elicitationHoldMs: number }).elicitationHoldMs = 30;
+      await expect(mock.triggerRequest("elicitation/create", formParams)).resolves.toEqual({
+        action: "cancel",
+      });
+    });
+
+    it("holds the form once a client's presence lease has run out", async () => {
+      const { session, mock } = makeSession("sess_hyd", "u_agent");
+      (session as unknown as { elicitationHoldMs: number }).elicitationHoldMs = 30;
+      const lapsed = makeClient();
+      session.attach(lapsed.client, "full");
+      session.setClientPresence(lapsed.client.clientId, 5);
+      await new Promise((r) => setTimeout(r, 20));
+      await expect(mock.triggerRequest("elicitation/create", formParams)).resolves.toEqual({
+        action: "cancel",
+      });
+      const texts = lapsed.stream.sent.map((m) => ("method" in m ? JSON.stringify(m.params) : ""));
+      expect(texts.some((t) => t.includes("Waiting for a client"))).toBe(true);
+      expect(texts.some((t) => t.includes("No attached client can show a form"))).toBe(false);
+    });
+
+    it("caps a claimed presence lease and clears it on away", () => {
+      const { session } = makeSession("sess_hyd", "u_agent");
+      const c = makeClient();
+      session.attach(c.client, "full");
+      session.setClientPresence(c.client.clientId, 10 * PRESENCE_MAX_MS);
+      expect(c.client.presentUntil! - Date.now()).toBeLessThanOrEqual(PRESENCE_MAX_MS);
+      session.setClientPresence(c.client.clientId, null);
+      expect(c.client.presentUntil).toBeUndefined();
     });
 
     it("rewrites permission requests bearing a subagent (foreign) sessionId to the hydra session id", async () => {

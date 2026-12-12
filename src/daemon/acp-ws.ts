@@ -21,6 +21,7 @@ import {
   SessionDetachParams,
   SessionListParams,
   SessionNewParams,
+  SessionPresenceParams,
   SessionPromptParams,
   SteeringParams,
   UpdatePromptParams,
@@ -2313,6 +2314,17 @@ export function registerAcpWsEndpoint(
       denyIfReadonly(params.sessionId, "hydra-acp/session/force_cancel");
       const session = requireLiveSession(deps.manager, params.sessionId);
       return session.forceCancel();
+    });
+
+    connection.onRequest("hydra-acp/session/presence", async (raw) => {
+      const params = SessionPresenceParams.parse(raw);
+      const att = state.attached.get(params.sessionId);
+      if (!att) {
+        throw rpcError(JsonRpcErrorCodes.SessionNotFound, "not attached to session");
+      }
+      const session = requireLiveSession(deps.manager, params.sessionId);
+      session.setClientPresence(att.clientId, params.presentForMs);
+      return {};
     });
 
     connection.onRequest("hydra-acp/prompt/update", async (raw) => {
