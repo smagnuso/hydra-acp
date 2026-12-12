@@ -279,6 +279,38 @@ describe("unsolicited turn detection", () => {
     expect(session.inUnsolicitedTurn).toBe(true);
   });
 
+  it("ignores a tool call announced already failed, such as an aborted compaction", async () => {
+    const { session, mock } = await makeSessionAfterOneTurn();
+
+    mock.triggerNotification("session/update", {
+      sessionId: "u_agent",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "compact-1",
+        title: "Compact conversation",
+        status: "failed",
+      },
+    });
+
+    expect(session.inUnsolicitedTurn).toBe(false);
+  });
+
+  it("still opens one for a tool call announced in progress", async () => {
+    const { session, mock } = await makeSessionAfterOneTurn();
+
+    mock.triggerNotification("session/update", {
+      sessionId: "u_agent",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "compact-1",
+        title: "Compact conversation",
+        status: "in_progress",
+      },
+    });
+
+    expect(session.inUnsolicitedTurn).toBe(true);
+  });
+
   it("reports itself non-quiesced while one is open", async () => {
     const { session, mock } = await makeSessionAfterOneTurn();
     expect(session.isQuiescedSync()).toBe(true);

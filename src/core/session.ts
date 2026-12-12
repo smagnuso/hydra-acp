@@ -647,6 +647,24 @@ function isToolCallUpdate(params: unknown): boolean {
     update.sessionUpdate === "tool_call_update";
 }
 
+// True for a tool_call announced already completed or failed. It reports a
+// finished result, not work in flight, so it is no evidence the agent started
+// anything. Observed: cancelling a compaction made claude-acp emit "Compaction
+// failed: Request was aborted" as a fresh failed tool_call 10ms after the
+// cancel; it opened an unsolicited turn that no origin-stamped usage_update
+// ever closed, leaving the session BUSY with nothing running.
+function isFinishedToolCall(params: unknown): boolean {
+  const update = (params as { update?: Record<string, unknown> } | undefined)
+    ?.update;
+  if (!update || typeof update !== "object") {
+    return false;
+  }
+  return (
+    update.sessionUpdate === "tool_call" &&
+    (update.status === "completed" || update.status === "failed")
+  );
+}
+
 // Whether a session/set_config_option reply is reporting the agent's whole
 // config set or just the id that was set. Nothing in the wire shape says
 // which — both are `{ configOptions: [...] }` — so this reads it off the
@@ -4372,7 +4390,7 @@ export class Session {
     if (this.promptInFlight || !this.sawTurnComplete) {
       return;
     }
-    if (isToolCallUpdate(envelope)) {
+    if (isToolCallUpdate(envelope) || isFinishedToolCall(envelope)) {
       return;
     }
     this.openUnsolicitedTurn();
