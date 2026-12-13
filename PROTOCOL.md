@@ -1860,6 +1860,7 @@ top-level field, per the no-non-spec-fields rule above):
 {
   "label":    "feature-x",  // optional; generated when omitted
   "from":     "<snapshot>", // optional; OPAQUE provider token, never constructed by hand
+  "ref":      "main",       // optional; branch or tag to start from; exclusive with `from`
   "required": false,        // optional; see below
   "adopt":    false,        // optional; bind to an EXISTING workspace — see below
   "provider": "git"         // optional; defaults to git
@@ -1882,6 +1883,14 @@ A miss is an error **even under `required: false`**. Fail-open exists so a
 broken setup does not stop you working; falling back here would instead hand
 back a tree that silently lacks the work the caller asked to work in, which is
 the failure this flag exists to prevent.
+
+**`ref`** starts the workspace from a named line of development instead of the
+source tree's current commit: for the git provider, a branch, tag or commit.
+It is resolved to a commit when the workspace is created, so the recorded
+snapshot stays a commit id if the branch later moves. A ref that does not
+resolve fails the create (under `required: false` it falls back like any other
+isolation failure), and `ref` together with `from` is rejected. The copy
+provider has no named lines and refuses it.
 
 **The session's effective `cwd` becomes the workspace path.** `cwd` in the
 request names the tree to derive *from*; `cwd` in every response and in

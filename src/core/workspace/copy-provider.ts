@@ -176,6 +176,9 @@ export class CopyProvider implements IsolationProvider {
         reason: "copy provider cannot create from a snapshot; it records none",
       };
     }
+    if (opts.ref !== undefined) {
+      return { ok: false, reason: "copy provider has no named lines to start from" };
+    }
     const source = path.resolve(opts.sourceCwd);
     // Content may come from elsewhere (forking an isolated session copies
     // the parent workspace) while the workspace still BELONGS to

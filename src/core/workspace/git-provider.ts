@@ -408,7 +408,22 @@ export class GitProvider implements IsolationProvider {
       return { ok: false, reason: `${repoRoot} has no commits yet, so there is nothing to branch from` };
     }
 
-    const base = opts.from ?? asSnapshotId(head.stdout.trim());
+    if (opts.ref !== undefined && opts.from !== undefined) {
+      return { ok: false, reason: "workspace.ref and workspace.from are mutually exclusive" };
+    }
+    let base = opts.from ?? asSnapshotId(head.stdout.trim());
+    if (opts.ref !== undefined) {
+      // Pin to the commit so the recorded snapshot stays a sha if the branch moves.
+      const resolved = await runGit(
+        ["rev-parse", "--verify", "--quiet", "--end-of-options", `${opts.ref}^{commit}`],
+        repoRoot,
+        QUERY_TIMEOUT_MS,
+      );
+      if (!resolved.ok) {
+        return { ok: false, reason: `${opts.ref} is not a branch, tag or commit in ${repoRoot}` };
+      }
+      base = asSnapshotId(resolved.stdout.trim());
+    }
     const requested = sanitizeLabel(opts.label);
     const root = workspaceRootFor(source);
 

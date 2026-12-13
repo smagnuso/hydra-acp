@@ -103,6 +103,12 @@ export interface WorkspaceRequestMeta {
    */
   from?: string;
   /**
+   * Name of a line of development to start from, such as a git branch or
+   * tag. Resolved by the provider when the workspace is created; a ref
+   * that does not resolve fails the create. Mutually exclusive with `from`.
+   */
+  ref?: string;
+  /**
    * Fail session creation rather than falling back to the source tree.
    *
    * Default (false) is fail-open, which suits an interactive session. A
@@ -421,6 +427,9 @@ export function extractHydraMeta(
     }
     if (typeof w.from === "string") {
       req.from = w.from;
+    }
+    if (typeof w.ref === "string" && w.ref.length > 0) {
+      req.ref = w.ref;
     }
     if (w.required === true) {
       req.required = true;

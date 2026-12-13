@@ -275,6 +275,8 @@ export interface WorkspaceRequest {
    * provider handed out earlier.
    */
   from?: string;
+  /** Named line of development to start from; see WorkspaceRequestMeta.ref. */
+  ref?: string;
   /**
    * When true, a failure to isolate fails session creation instead of
    * falling back to the source tree.
@@ -1127,6 +1129,7 @@ export class SessionManager {
         sourceCwd: params.cwd,
         label,
         ...(request.from !== undefined ? { from: asSnapshotId(request.from) } : {}),
+        ...(request.ref !== undefined ? { ref: request.ref } : {}),
       })
       .catch((err: unknown) => ({ ok: false as const, reason: String(err) }));
 

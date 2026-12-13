@@ -210,6 +210,12 @@ export interface CreateWorkspaceOptions {
   /** Omit for "current state of sourceCwd". */
   readonly from?: SnapshotId;
   /**
+   * A named line of development to start from (a git branch or tag).
+   * The provider resolves it; an unresolvable name fails the create.
+   * Mutually exclusive with `from`.
+   */
+  readonly ref?: string;
+  /**
    * Materialize initial content from this directory instead of
    * sourceCwd, without changing which tree the workspace belongs to.
    *
