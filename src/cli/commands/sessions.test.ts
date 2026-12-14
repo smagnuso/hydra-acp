@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { bundleToSummary } from "./sessions.js";
+import { bundleToSummary, renderRecall } from "./sessions.js";
 import { toRow } from "../session-row.js";
 import type { Bundle } from "../../core/bundle.js";
 
@@ -64,5 +64,39 @@ describe("bundleToSummary", () => {
     const row = toRow(s);
     expect(row.agent).toBe("opencode");
     expect(row.cost).toBe("$37");
+  });
+});
+
+describe("renderRecall", () => {
+  it("renders search hits with a pointer to range", () => {
+    const out = renderRecall("search", {
+      matches: [{ entryId: 7, speaker: "tool", snippet: "make\nzebra" }],
+      truncated: false,
+    });
+    expect(out).toContain("#7 [tool] make zebra");
+    expect(out).toContain("range <n> <n>");
+  });
+
+  it("says so when nothing matched", () => {
+    expect(renderRecall("search", { matches: [] })).toBe("no matches\n");
+    expect(renderRecall("tool-calls", { calls: [] })).toBe("no matching tool calls\n");
+  });
+
+  it("indents tool output and flags truncation", () => {
+    const out = renderRecall("tool-calls", {
+      calls: [
+        {
+          entryId: 3,
+          tool: "Bash",
+          kind: "execute",
+          args: { command: "ls" },
+          status: "completed",
+          output: "a\nb",
+          outputTruncated: true,
+        },
+      ],
+    });
+    expect(out).toContain("#3 Bash (execute) completed: command=ls");
+    expect(out).toContain("  | a\n  | b\n  | ... (output truncated)");
   });
 });

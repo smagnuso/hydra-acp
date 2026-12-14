@@ -1,3 +1,10 @@
+import {
+  RecallInputError,
+  type RecallSource,
+  recallRange,
+  recallSearch,
+  recallToolCalls,
+} from "../../core/recall-ops.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1000,6 +1007,98 @@ export function registerSessionRoutes(
     }
     reply.header("Content-Type", "text/plain; charset=utf-8");
     reply.code(200).send(blob);
+  });
+
+  // Recall verbs over a session's full history (archives plus live), for
+  // agents without the recall MCP server and for federated agents that
+  // cannot read the daemon's files. Same logic as the MCP tools, but not
+  // gated on the session having been compacted.
+  const recallSourceFor = async (
+    request: { params: unknown },
+    reply: { code: (n: number) => { send: (b: unknown) => void } },
+  ): Promise<RecallSource | undefined> => {
+    const raw = (request.params as { id: string }).id;
+    const id = await manager.resolveCanonicalId(raw);
+    if (!id) {
+      reply.code(404).send({ error: "session not found" });
+      return undefined;
+    }
+    return manager.recallSource(id);
+  };
+  const recallInt = (v: string | undefined): number | undefined => {
+    if (v === undefined || v === "") {
+      return undefined;
+    }
+    return Number(v);
+  };
+  const recallBool = (v: string | undefined, dflt: boolean): boolean =>
+    v === undefined ? dflt : v === "1" || v === "true" || v === "yes";
+  // Bad input is a RecallInputError from recall-ops, which owns the limits
+  // and the required-filter rules; anything else is a real failure.
+  const recallReply = async (
+    reply: { code: (n: number) => { send: (b: unknown) => void }; send: (b: unknown) => void },
+    run: () => Promise<unknown>,
+  ): Promise<void> => {
+    try {
+      reply.send(await run());
+    } catch (err) {
+      if (err instanceof RecallInputError) {
+        reply.code(400).send({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  };
+
+  app.get("/v1/sessions/:id/recall/search", async (request, reply) => {
+    const src = await recallSourceFor(request, reply);
+    if (!src) {
+      return;
+    }
+    const q = request.query as { q?: string; limit?: string; tools?: string };
+    const limit = recallInt(q.limit);
+    await recallReply(reply, () =>
+      recallSearch(src, {
+        query: q.q ?? "",
+        ...(limit !== undefined ? { limit } : {}),
+        includeToolCalls: recallBool(q.tools, true),
+      }),
+    );
+  });
+
+  app.get("/v1/sessions/:id/recall/range", async (request, reply) => {
+    const src = await recallSourceFor(request, reply);
+    if (!src) {
+      return;
+    }
+    const q = request.query as { from?: string; to?: string };
+    await recallReply(reply, () =>
+      recallRange(src, recallInt(q.from) ?? Number.NaN, recallInt(q.to) ?? Number.NaN),
+    );
+  });
+
+  app.get("/v1/sessions/:id/recall/tool-calls", async (request, reply) => {
+    const src = await recallSourceFor(request, reply);
+    if (!src) {
+      return;
+    }
+    const q = request.query as {
+      tool?: string;
+      kind?: string;
+      path?: string;
+      limit?: string;
+      output?: string;
+    };
+    const limit = recallInt(q.limit);
+    await recallReply(reply, () =>
+      recallToolCalls(src, {
+        ...(q.tool ? { tool_name: q.tool } : {}),
+        ...(q.kind ? { kind: q.kind } : {}),
+        ...(q.path ? { file_path: q.path } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        include_output: recallBool(q.output, true),
+      }),
+    );
   });
 
   // Render a session as a markdown transcript. Shares the bundle

@@ -306,6 +306,12 @@ Two escape hatches, typed in any composer:
 | `/hydra compact` | Compact now instead of waiting for the heuristic. `/hydra compact status` reports state without triggering. |
 | `/hydra uncompact` | Roll back the most recent compaction. Only available immediately after one, before any new turns. |
 
+Agents whose adapter has no MCP support (pi, for one) don't get the recall
+tools, and federated agents can't read the daemon's files. Both can use the
+same capability through the CLI: `hydra session recall <id> search <text>`,
+`range <from> <to>` and `tool-calls --kind execute`. The bundled
+`hydra-acp-recall` skill (`hydra skills`) teaches an agent to do this.
+
 The thresholds that decide when this fires, how much recent history survives
 verbatim, and what context window to assume for an unfamiliar model all live
 under `compaction` in `~/.hydra-acp/config.json`. `hydra-acp config get
@@ -396,6 +402,8 @@ hydra-acp session collect [--max-age-days <n>] [--limit <n>] [--json]
 hydra-acp session export <id> [--out <file>|.]
                                             # write a session bundle (meta + history) to <file>,
                                             # to a default-named file when --out=., or to stdout
+hydra-acp session recall <id> search <text>|range <from> <to>|tool-calls --kind <k>
+                                            # search / page back through a session's full history
 hydra-acp session transcript <id>|<file> [--out <file>|.]
                                             # render a session (id via daemon, or a local .hydra
                                             # bundle) as a markdown transcript

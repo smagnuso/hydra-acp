@@ -891,3 +891,146 @@ function splitHostPort(input: string, defaultPort: number): { host: string; port
   }
   return { host: input, port: defaultPort };
 }
+
+export interface RecallCliOptions {
+  json?: boolean;
+  limit?: number;
+  noTools?: boolean;
+  tool?: string;
+  kind?: string;
+  path?: string;
+  noOutput?: boolean;
+}
+
+const RECALL_USAGE = `Usage:
+  hydra-acp session recall <id> search <query> [--limit <n>] [--no-tools] [--json]
+  hydra-acp session recall <id> range <from> <to> [--json]
+  hydra-acp session recall <id> tool-calls [--tool <name>] [--kind <kind>] [--path <p>] [--limit <n>] [--no-output] [--json]
+`;
+
+// Search, page back, and list tool calls over a session's full history,
+// archives included. The CLI form of the recall MCP tools, for agents that
+// have no MCP and cannot read the daemon's files.
+export async function runSessionsRecall(
+  id: string | undefined,
+  verb: string | undefined,
+  args: string[],
+  options: RecallCliOptions = {},
+): Promise<void> {
+  const fail = (msg: string): never => {
+    process.stderr.write(`hydra-acp: ${msg}\n${RECALL_USAGE}`);
+    process.exit(2);
+  };
+  if (!id || !verb) {
+    fail("session recall needs a session id and a verb");
+  }
+  const query = new URLSearchParams();
+  let route: string;
+  if (verb === "search") {
+    const q = args.join(" ");
+    if (!q) {
+      fail("search needs a query");
+    }
+    route = "search";
+    query.set("q", q);
+    if (options.limit !== undefined) {
+      query.set("limit", String(options.limit));
+    }
+    if (options.noTools) {
+      query.set("tools", "0");
+    }
+  } else if (verb === "range") {
+    const [from, to] = args;
+    if (from === undefined || to === undefined) {
+      fail("range needs <from> and <to> entry numbers");
+    }
+    route = "range";
+    query.set("from", from!);
+    query.set("to", to!);
+  } else if (verb === "tool-calls") {
+    route = "tool-calls";
+    if (options.tool) {
+      query.set("tool", options.tool);
+    }
+    if (options.kind) {
+      query.set("kind", options.kind);
+    }
+    if (options.path) {
+      query.set("path", options.path);
+    }
+    if (options.limit !== undefined) {
+      query.set("limit", String(options.limit));
+    }
+    if (options.noOutput) {
+      query.set("output", "0");
+    }
+  } else {
+    return fail(`unknown recall verb: ${verb}`);
+  }
+  const serviceToken = await loadServiceToken();
+  const baseUrl = await localDaemonBaseUrl();
+  const response = await fetch(
+    `${baseUrl}/v1/sessions/${encodeURIComponent(id!)}/recall/${route}?${query.toString()}`,
+    { headers: { Authorization: `Bearer ${serviceToken}` } },
+  );
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    process.stderr.write(`Daemon returned HTTP ${response.status}: ${text}\n`);
+    process.exit(1);
+  }
+  const body = (await response.json()) as Record<string, unknown>;
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(renderRecall(verb, body));
+}
+
+export function renderRecall(verb: string, body: Record<string, unknown>): string {
+  const out: string[] = [];
+  if (verb === "range") {
+    const text = String(body.text ?? "");
+    out.push(text.endsWith("\n") ? text.slice(0, -1) : text);
+    out.push(`(${body.entry_count} entries${body.truncated ? ", truncated to the session's range" : ""})`);
+    return `${out.join("\n")}\n`;
+  }
+  if (verb === "search") {
+    const matches = (body.matches ?? []) as Array<{
+      entryId: number;
+      speaker: string;
+      snippet: string;
+    }>;
+    for (const m of matches) {
+      out.push(`#${m.entryId} [${m.speaker}] ${m.snippet.replace(/\s+/g, " ")}`);
+    }
+    out.push(
+      matches.length === 0
+        ? "no matches"
+        : `${matches.length} match(es)${body.truncated ? ", more may exist (raise --limit)" : ""}; read one with: range <n> <n>`,
+    );
+    return `${out.join("\n")}\n`;
+  }
+  const calls = (body.calls ?? []) as Array<{
+    entryId: number;
+    tool: string;
+    kind?: string;
+    args: Record<string, unknown>;
+    status: string;
+    output?: string;
+    outputTruncated?: boolean;
+  }>;
+  for (const c of calls) {
+    const argText = Object.entries(c.args)
+      .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+      .join(" ");
+    out.push(`#${c.entryId} ${c.tool}${c.kind ? ` (${c.kind})` : ""} ${c.status}: ${argText}`);
+    if (c.output !== undefined) {
+      out.push(
+        ...c.output.split("\n").map((l) => `  | ${l}`),
+        ...(c.outputTruncated ? ["  | ... (output truncated)"] : []),
+      );
+    }
+  }
+  out.push(calls.length === 0 ? "no matching tool calls" : `${calls.length} call(s)${body.truncated ? ", more may exist (raise --limit)" : ""}`);
+  return `${out.join("\n")}\n`;
+}

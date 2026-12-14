@@ -970,6 +970,65 @@ describe("session routes: termination broadcasts session_closed", () => {
     expect(summaryBody).toContain("/repo/foo.ts");
   });
 
+  it("GET /recall/* searches, ranges and lists tool calls without MCP or compaction", async () => {
+    const s = await harness.manager.create({ cwd: "/w", agentId: "claude-code" });
+    const history = new TrackedHistoryStore();
+    const upd = (update: Record<string, unknown>, recordedAt: number) => ({
+      method: "session/update",
+      params: { update },
+      recordedAt,
+    });
+    await history.append(
+      s.sessionId,
+      upd({ sessionUpdate: "prompt_received", prompt: [{ type: "text", text: "run the zebra build" }] }, 1),
+    );
+    await history.append(
+      s.sessionId,
+      upd({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Bash", kind: "execute", rawInput: {} }, 2),
+    );
+    await history.append(
+      s.sessionId,
+      upd(
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "t1",
+          status: "completed",
+          rawInput: { command: "make zebra" },
+          rawOutput: { output: "built zebra ok" },
+        },
+        3,
+      ),
+    );
+
+    const auth = { Authorization: "Bearer test" } as Record<string, string>;
+    const get = async (suffix: string) =>
+      fetch(`${harness.baseUrl}/v1/sessions/${s.sessionId}/recall/${suffix}`, { headers: auth });
+
+    const search = (await (await get("search?q=zebra")).json()) as {
+      matches: Array<{ entryId: number; speaker: string }>;
+    };
+    expect(search.matches.map((m) => m.speaker)).toEqual(["user", "tool"]);
+
+    const range = (await (await get("range?from=0&to=2")).json()) as { text: string; entry_count: number };
+    expect(range.entry_count).toBe(3);
+    expect(range.text).toContain("zebra");
+
+    const calls = (await (await get("tool-calls?kind=execute")).json()) as {
+      calls: Array<{ args: { command?: string }; output?: string }>;
+    };
+    expect(calls.calls).toHaveLength(1);
+    expect(calls.calls[0]!.args.command).toBe("make zebra");
+    expect(calls.calls[0]!.output).toBe("built zebra ok");
+
+    expect((await get("search")).status).toBe(400);
+    expect((await get("search?q=x&limit=99")).status).toBe(400);
+    expect((await get("tool-calls?kind=execute&limit=101")).status).toBe(400);
+    expect((await get("range?from=3&to=1")).status).toBe(400);
+    expect((await get("tool-calls")).status).toBe(400);
+    const missing = await fetch(`${harness.baseUrl}/v1/sessions/nope/recall/search?q=x`, { headers: auth });
+    expect(missing.status).toBe(404);
+  });
+
   it("GET /export?tools=references ships ref-form history + deduped gzipped toolBlobs", async () => {
     const s = await harness.manager.create({ cwd: "/w", agentId: "claude-code" });
     const history = new TrackedHistoryStore();

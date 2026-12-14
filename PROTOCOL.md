@@ -860,6 +860,16 @@ Out-of-range bounds **clamp rather than error**: `last=99` on a 5-turn session r
 
 **Response — `400 Bad Request`** when `from`, `to`, `last`, or `since` is non-numeric. Body: `{ "error": "<param> must be a number" }`.
 
+#### `GET /v1/sessions/:id/recall/{search,range,tool-calls}`
+
+The recall MCP tools (`search`, `range`, `tool_calls`; see [Agent-facing MCP](#mcp-endpoints)) over REST, for agents whose ACP adapter drops `mcpServers` (pi-acp) and for federated agents that cannot read the daemon's files. Same implementation (`core/recall-ops.ts`), reading every spilled `history.jsonl.N` archive plus the live file, so cold sessions work too. Unlike the MCP tools these are **not gated on compaction**: they answer for any session. An unknown id is `404`.
+
+- `search?q=<text>[&limit=1-50][&tools=0]` returns `{ matches: [{ entryId, speaker, snippet, timestamp }], total_matched, truncated }`. Case-insensitive substring over messages, tool arguments and tool output. `q` is required.
+- `range?from=<n>&to=<n>` returns `{ text, entry_count, truncated }`: entries verbatim with tool output, at most 50 per call. `from` and `to` are zero-based entry ids as returned by `search` and `tool-calls`. Inverted or oversized ranges are `400`.
+- `tool-calls?[tool=<substr>][&kind=<kind>][&path=<substr>][&limit=1-100][&output=0]` returns `{ calls: [{ entryId, tool, kind, args, status, output, outputBytes, outputTruncated, timestamp }], truncated }`. At least one of `tool`, `kind`, `path` is required. Prefer `kind` over `tool`: tool names vary by agent.
+
+Entry ids are stable within one call sequence but can shift if a history archive is evicted between calls; do not persist them. The CLI form is `hydra session recall <id> search|range|tool-calls`.
+
 #### `POST /v1/sessions/:id/fork`
 
 Branch a local session. `forkAt` names the last turn to copy, by any messageId recorded in it (its prompt's, an agent message's, or its `turn_complete`'s), and the fork keeps that turn whole; it defaults to the source's most-recent `turn_complete`. `cwd` and `agentId` default to the source's. The new session is minted with a fresh local id + `lineageId` and carries `forkedFromSessionId` for ancestry views. It starts at normal priority, whatever the source's, and its `updatedAt` is the time of the fork. Its title is the source's prefixed with `fork: ` (never doubled).

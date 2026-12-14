@@ -36,6 +36,7 @@ import {
   runSessionsRemove,
   runSessionsShare,
   runSessionsTranscript,
+  runSessionsRecall,
   runSessionsUndelete,
   parseSinceToEpochMs,
 } from "./cli/commands/sessions.js";
@@ -767,6 +768,27 @@ async function main(): Promise<void> {
         await runSessionsTranscript(positional[2], out, transcriptOpts);
         return;
       }
+      if (sub === "recall") {
+        const limitRaw = resolveOption(flags, "limit");
+        const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+          process.stderr.write("hydra-acp: --limit takes a positive integer\n");
+          process.exit(2);
+        }
+        const tool = resolveOption(flags, "tool");
+        const kind = resolveOption(flags, "kind");
+        const recallPath = resolveOption(flags, "path");
+        await runSessionsRecall(positional[2], positional[3], positional.slice(4), {
+          json: flags.json === true,
+          noTools: flags["no-tools"] === true,
+          noOutput: flags["no-output"] === true,
+          ...(limit !== undefined ? { limit } : {}),
+          ...(tool !== undefined ? { tool } : {}),
+          ...(kind !== undefined ? { kind } : {}),
+          ...(recallPath !== undefined ? { path: recallPath } : {}),
+        });
+        return;
+      }
       if (sub === "import") {
         const cwd = resolveOption(flags, "cwd");
         await runSessionsImport(positional[2], {
@@ -1485,6 +1507,8 @@ function printHelp(subcommand?: string): void {
     [SESSION, "                                     With no ids, list deleted sessions (tombstones). With ids (the old hydra session id or the upstream id), restore them: the tombstone is dropped and the agent is re-synced so the row comes back under a new id. Only works while the agent still remembers the session; one that it no longer lists stays deleted. A hydra id with several tombstones is ambiguous, so pass an upstream id."],
     [SESSION, "  hydra-acp session export <id> [--out <file>|.]"],
     [SESSION, "                                     Write a session bundle to <file>, to a default-named file when --out=., or to stdout"],
+    [SESSION, "  hydra-acp session recall <id> search <query>|range <from> <to>|tool-calls [--tool <n>] [--kind <k>] [--path <p>] [--limit <n>] [--no-tools] [--no-output] [--json]"],
+    [SESSION, "                                     Search or page back through a session's full history, archives included: the CLI form of the recall MCP tools, for agents without MCP and for federated agents. Entry numbers from search/tool-calls feed range (max 50 entries). Not gated on compaction."],
     [SESSION, "  hydra-acp session transcript <id>|<file> [--out <file>|.] [--tools] [--thoughts] [--last <n>] [--from <n>] [--to <n>] [--since <dur>]"],
     [SESSION, "                                     Render a session as a markdown transcript. Accepts a session id (renders via the daemon) or a local .hydra bundle file (rendered in-process). Writes to <file>, to a default-named file when --out=., or to stdout. --tools adds the tool-call list, --thoughts adds the agent's reasoning stream (both off by default)."],
     [SESSION, "                                     Windowing: a turn starts at each user prompt. --last <n> renders the final n turns; --from/--to take 1-indexed turn numbers where negatives count from the end (--from -5 is the last five, --from 3 --to 7 a middle slice); --since takes a duration (45s, 10m, 2h, 3d) and keeps turns with activity in it. A windowed render says which turns it covers so a slice can't be mistaken for a short session."],

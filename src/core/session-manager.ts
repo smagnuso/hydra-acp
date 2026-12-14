@@ -1,3 +1,4 @@
+import { type RecallSource, storeSource } from "./recall-ops.js";
 import type { SideInfo } from "../acp/types-side.js";
 import { SessionListHub } from "./session-list-hub.js";
 import { coalesceReplay } from "./coalesce-replay.js";
@@ -6566,6 +6567,12 @@ export class SessionManager {
       return prefixed;
     }
     return undefined;
+  }
+
+  // History source for the recall verbs. Keyed by id, so it serves cold
+  // sessions as well as warm ones.
+  recallSource(sessionId: string): RecallSource {
+    return storeSource(this.histories, sessionId);
   }
 
   require(sessionId: string): Session {
