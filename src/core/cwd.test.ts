@@ -23,6 +23,8 @@ describe("pathShadowBoundary", () => {
     ["/etc/passwd/~user/", "/etc/passwd/~user/"],
     ["/etc//foo", "/foo"],
     ["/etc///foo", "/foo"],
+    ["/etc//t", "/t"], // a character after two slashes confirms it
+    ["~/dev//home/me", "/home/me"],
     ["foo//bar", "/bar"],
     ["foo//", "/"],
     ["//", "/"],
@@ -55,6 +57,8 @@ describe("pathShadowCommitBoundary", () => {
     ["/etc//", "/etc//"], // exactly two slashes — not yet committed
     ["/etc///", "/"], // a third slash confirms it — commits
     ["/etc///foo", "/foo"],
+    ["/etc//t", "/t"], // a character after two slashes confirms it
+    ["~/dev//home/me", "/home/me"],
     ["/etc/", "/etc/"],
     ["~", "~"],
     ["", ""],

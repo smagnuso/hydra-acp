@@ -4,8 +4,8 @@
 // picker; now a centered bordered dialog matching
 // promptForImportAction's look.
 //
-// Esc returns "back" so the caller can re-show the action dialog. ^C /
-// ^D return "cancel" which the caller treats as a full TUI exit. Enter
+// Esc returns "back" so the caller can re-show the action dialog. ^C
+// returns "cancel" which the caller treats as a full TUI exit. Enter
 // awaits validateLocalCwd() and only resolves with the path if the
 // directory exists; otherwise the error is rendered inline and the
 // user keeps editing.
@@ -342,8 +342,15 @@ export async function promptForImportCwd(
         finish({ kind: "back" });
         return;
       }
-      if (name === "CTRL_C" || name === "CTRL_D") {
+      if (name === "CTRL_C") {
         finish({ kind: "cancel" });
+        return;
+      }
+      if (name === "CTRL_D") {
+        editor.deleteForward();
+        errorLine = null;
+        matchesLine = null;
+        repaintInput();
         return;
       }
       if (name === "TAB") {

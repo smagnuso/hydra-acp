@@ -86,10 +86,10 @@ export function pathShadowBoundary(text: string): number {
 // needs an explicit trailing "/" before it's safe to eat the prefix in
 // front of it. And two slashes might still be a typo the user is about
 // to backspace out of, rather than a deliberate "start over from root"
-// — so a run of exactly two is left alone too; only once it grows to
-// three (confirming it was deliberate) does the run collapse, down to
-// the single trailing "/" that's left once the redundant ones are
-// dropped. Once the whole line is being resolved instead of edited
+// — so a trailing run of exactly two is left alone too; only once it
+// grows to three, or any other character follows it (confirming it was
+// deliberate), does the run collapse, down to the single "/" that's left
+// once the redundant ones are dropped. Once the whole line is being resolved instead of edited
 // live (accept, or Tab-completed), neither caveat applies — that's what
 // pathShadowBoundary is for.
 export function pathShadowCommitBoundary(text: string): number {
@@ -104,7 +104,7 @@ export function pathShadowCommitBoundary(text: string): number {
       while (text[end] === "/") {
         end++;
       }
-      if (end - i >= 3 && end - 1 > boundary) {
+      if ((end - i >= 3 || end < text.length) && end - 1 > boundary) {
         boundary = end - 1;
       }
     } else if (next === "~" && isPathSeparator(text[i + 2])) {
