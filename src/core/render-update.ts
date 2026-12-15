@@ -865,8 +865,12 @@ function mapToolCallUpdate(
   // meaningful — otherwise we'd suppress it and never learn what ran.
   const detail = extractToolDetail(u);
   const resultSummary = extractToolResultSummary(u);
+  const terminalChunk =
+    typeof (u._meta as { terminal_output?: { data?: unknown } } | undefined)
+      ?.terminal_output?.data === "string";
   const meaningful =
     title !== undefined ||
+    terminalChunk ||
     diff !== null ||
     detail !== undefined ||
     resultSummary !== undefined ||
@@ -947,11 +951,12 @@ export function extractToolResultSummary(update: unknown): string | undefined {
   if (!update || typeof update !== "object") {
     return undefined;
   }
-  const rawOutput = (update as UpdateLike).rawOutput;
-  if (!rawOutput || typeof rawOutput !== "object" || Array.isArray(rawOutput)) {
-    return undefined;
-  }
-  const ro = rawOutput as Record<string, unknown>;
+  const u = update as UpdateLike;
+  const rawOutput = u.rawOutput;
+  const ro: Record<string, unknown> =
+    rawOutput && typeof rawOutput === "object" && !Array.isArray(rawOutput)
+      ? (rawOutput as Record<string, unknown>)
+      : {};
   const num = (key: string): number | undefined => {
     const v = ro[key];
     return typeof v === "number" && Number.isFinite(v) ? v : undefined;
@@ -975,7 +980,14 @@ export function extractToolResultSummary(update: unknown): string | undefined {
     parts.push("truncated");
   }
   // Exit code only when it's a failure: "exit 0" is noise on every shell row.
-  const exitCode = num("exitCode");
+  // Pi reports it as `_meta.terminal_exit` rather than in rawOutput.
+  const meta = u._meta as Record<string, unknown> | undefined;
+  const terminalExit = meta?.terminal_exit as
+    | { exit_code?: unknown }
+    | undefined;
+  const metaExit =
+    typeof terminalExit?.exit_code === "number" ? terminalExit.exit_code : undefined;
+  const exitCode = num("exitCode") ?? metaExit;
   if (exitCode !== undefined && exitCode !== 0) {
     parts.push(`exit ${exitCode}`);
   }

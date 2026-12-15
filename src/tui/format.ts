@@ -1848,6 +1848,11 @@ export interface ToolLineState {
   // or 4096 characters. Used by the expansion renderer to append a
   // "… (truncated)" trailer after the last visible line.
   resultTruncated?: boolean;
+  // Raw terminal stream for agents that deliver shell output as
+  // `_meta.terminal_output` chunks (pi) instead of `content[]`. Capped.
+  terminalOutput?: string;
+  // Line count of the full output, taken before `resultText` is truncated.
+  outputLineCount?: number;
   // One-line outcome from `rawOutput` counts ("1113 matches, truncated").
   // Appended to the collapsed row after the detail, before the duration —
   // it's a number, so making the user expand the row to read it would be
@@ -1946,8 +1951,21 @@ export function formatToolLine(
   // Append the outcome count, when the agent gave us one. Sits after the
   // detail (what ran) and before the duration (how long), so a Cursor row
   // reads "grep · 1113 matches, truncated · 2s" instead of a bare "grep".
+  const summaryParts: string[] = [];
   if (state.resultSummary) {
-    title = `${title} · ${sanitizeSingleLine(state.resultSummary)}`;
+    summaryParts.push(sanitizeSingleLine(state.resultSummary));
+  }
+  if (
+    state.rawKind === "execute" &&
+    state.outputLineCount !== undefined &&
+    state.outputLineCount > 0
+  ) {
+    summaryParts.push(
+      `${state.outputLineCount} ${state.outputLineCount === 1 ? "line" : "lines"}`,
+    );
+  }
+  if (summaryParts.length > 0) {
+    title = `${title} · ${summaryParts.join(", ")}`;
   }
   // Append a duration: a live "running for Xs" counter while in flight,
   // frozen as the total once the call hits a terminal status. Inherits the

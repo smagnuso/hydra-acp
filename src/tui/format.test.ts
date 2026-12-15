@@ -1769,3 +1769,32 @@ describe("edit-diff header hyperlink", () => {
     expect(lines[0]?.ansi).toBeFalsy();
   });
 });
+
+describe("formatToolLine execute output hints", () => {
+  it("appends exit code and line count for shell rows", () => {
+    const [line] = formatToolLine({
+      initialTitle: "bash",
+      latestTitle: "ls",
+      status: "failed",
+      startedAt: 0,
+      endedAt: 1000,
+      rawKind: "execute",
+      outputLineCount: 12,
+      resultSummary: "exit 2",
+    });
+    expect(line?.body).toBe("bash · ls · exit 2, 12 lines · 1s");
+  });
+
+  it("omits the line count for non-shell rows", () => {
+    const [line] = formatToolLine({
+      initialTitle: "read",
+      latestTitle: "read",
+      status: "completed",
+      startedAt: 0,
+      endedAt: 1000,
+      rawKind: "read",
+      outputLineCount: 400,
+    });
+    expect(line?.body).toBe("read · 1s");
+  });
+});

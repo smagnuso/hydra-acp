@@ -9364,6 +9364,37 @@ async function runSession(
     return parts.length > 0 ? parts : null;
   }
 
+  const countLines = (text: string): number => {
+    const trimmed = text.endsWith("\n") ? text.slice(0, -1) : text;
+    return trimmed.length === 0 ? 0 : trimmed.split("\n").length;
+  };
+
+  const TERMINAL_OUTPUT_CAP = 256 * 1024;
+
+  // Pi streams shell output as `_meta.terminal_output.data` deltas and puts
+  // nothing in content[]; accumulate them so the row can expand and count.
+  const appendTerminalOutput = (
+    state: ToolLineState,
+    rawUpdate: unknown,
+  ): boolean => {
+    const meta = (rawUpdate as { _meta?: { terminal_output?: { data?: unknown } } })
+      ?._meta;
+    const data = meta?.terminal_output?.data;
+    if (typeof data !== "string" || data.length === 0) {
+      return false;
+    }
+    const acc = ((state.terminalOutput ?? "") + sanitizeWireText(data)).slice(
+      0,
+      TERMINAL_OUTPUT_CAP,
+    );
+    state.terminalOutput = acc;
+    const { text, truncated } = truncateResultText(acc);
+    state.resultText = text;
+    state.resultTruncated = truncated;
+    state.outputLineCount = countLines(acc);
+    return true;
+  };
+
   const applyResultParts = (
     state: ToolLineState,
     parts: Array<{ text: string } | { hash: string }>,
@@ -9377,6 +9408,7 @@ async function runSession(
     const { text, truncated } = truncateResultText(joined);
     state.resultText = text;
     state.resultTruncated = truncated;
+    state.outputLineCount = countLines(joined);
   };
 
   // Per-tool guard so a content-blob fetch isn't issued twice when the
@@ -9572,6 +9604,7 @@ async function runSession(
     // text shows immediately; blob refs (lean references mode) are
     // fetched asynchronously and spliced in once they arrive.
     if (rawUpdate !== undefined) {
+      appendTerminalOutput(state, rawUpdate);
       const extracted = extractResultText(rawUpdate);
       if (extracted !== null) {
         applyResultParts(state, extracted);

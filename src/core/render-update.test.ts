@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractEditDiff,
   extractRawOutputResultValues,
+  extractToolResultSummary,
   isExitPlanModeTool,
   mapUpdate,
   sanitizeSingleLine,
@@ -1246,5 +1247,26 @@ describe("isExitPlanModeTool", () => {
     expect(isExitPlanModeTool("")).toBe(false);
     expect(isExitPlanModeTool("ExitPlanModeX")).toBe(false);
     expect(isExitPlanModeTool("Read file")).toBe(false);
+  });
+});
+
+describe("terminal meta carriers (pi)", () => {
+  it("surfaces a nonzero terminal_exit as a summary", () => {
+    expect(
+      extractToolResultSummary({ _meta: { terminal_exit: { exit_code: 2 } } }),
+    ).toBe("exit 2");
+    expect(
+      extractToolResultSummary({ _meta: { terminal_exit: { exit_code: 0 } } }),
+    ).toBeUndefined();
+  });
+
+  it("does not drop a terminal_output chunk update", () => {
+    const ev = mapUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "a",
+      status: "in_progress",
+      _meta: { terminal_output: { data: "x\n" } },
+    });
+    expect(ev).not.toBeNull();
   });
 });
