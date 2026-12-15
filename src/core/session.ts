@@ -640,6 +640,19 @@ function isUsageUpdate(params: unknown): boolean {
 // message or thought chunk, a new tool_call, a plan. Those still open the
 // turn. claude-acp's own triggers are never tool_call_update, so this is
 // unreachable for it.
+function isAgentProgressUpdate(params: unknown): boolean {
+  const update = (params as { update?: Record<string, unknown> } | undefined)
+    ?.update;
+  if (!update || typeof update !== "object") {
+    return false;
+  }
+  return (
+    update.sessionUpdate === "agent_message_chunk" ||
+    update.sessionUpdate === "agent_thought_chunk" ||
+    update.sessionUpdate === "tool_call"
+  );
+}
+
 function isToolCallUpdate(params: unknown): boolean {
   const update = (params as { update?: Record<string, unknown> } | undefined)
     ?.update;
@@ -1116,6 +1129,11 @@ export class Session {
   // window, and left alone it survives to mislabel some unrelated turn
   // minutes later. See the invalidation in noteAgentActivity.
   private pendingSteerDetach: { messageId: string } | undefined;
+  // Steers the agent accepted ("injected") but has shown no sign of reading
+  // yet. An agent blocked in a long tool call cannot act on one, and a
+  // cancel then discards it with the turn. cancel() re-queues these as the
+  // next prompt so ^C does not silently eat them.
+  private unackedSteers: { prompt: unknown[]; clientId: string }[] = [];
   // Set when a queue entry superseded an unsolicited turn that was still
   // running. The agent is now inside a lane it started by itself, with our
   // prompt injected on top, and claude-acp owes exactly one SDK result for
@@ -4230,6 +4248,7 @@ export class Session {
     // From here on, agent output with no prompt in flight means the agent
     // resumed a turn on its own. See noteAgentActivity.
     this.sawTurnComplete = true;
+    this.unackedSteers = [];
     // Snapshot the workspace at the turn boundary. A turn is the natural
     // unit: it is where the agent has stopped writing, so the tree is
     // momentarily coherent. Fire-and-forget by contract, because the
@@ -4379,6 +4398,9 @@ export class Session {
       return;
     }
     this.noteBackgroundTaskArming(envelope);
+    if (this.unackedSteers.length > 0 && isAgentProgressUpdate(envelope)) {
+      this.unackedSteers = [];
+    }
     if (this.unsolicitedTurn !== undefined) {
       // Already tracked. Its end arrives as the autonomous terminal handled
       // above, so activity inside it needs nothing from us. Deliberately
@@ -5352,7 +5374,11 @@ export class Session {
 
   private broadcastQueueAdded(
     entry: UserPromptQueueEntry,
-    options?: { amending?: string; position?: number },
+    options?: {
+      amending?: string;
+      position?: number;
+      requeuedSteer?: boolean;
+    },
   ): void {
     const depth = this.visibleQueueDepth();
     // entry just landed at the tail of the queue. Its position equals
@@ -5375,6 +5401,9 @@ export class Session {
       params._meta = {
         "hydra-acp": { amending: options.amending },
       };
+    }
+    if (options?.requeuedSteer === true) {
+      params._meta = { "hydra-acp": { requeuedSteer: true } };
     }
     this.broadcastQueueNotification("hydra-acp/prompt_queue/added", params);
   }
@@ -5784,6 +5813,7 @@ export class Session {
         // NOT as prompt_received, which would tell every attached client
         // a new turn just started when none did.
         this.recordSteerAsUserMessageChunk(params.prompt, clientId);
+        this.unackedSteers.push({ prompt: params.prompt, clientId });
       }
       // A reply of "startedNewTurn"/"failed" here means the agent's own
       // turn settled in the narrow race between hydra's currentEntry
@@ -5887,14 +5917,35 @@ export class Session {
     );
   }
 
+  // Re-queue steers the agent never acted on at the head of the queue, so
+  // the turn a cancel is about to end does not take them with it.
+  private requeueUnackedSteers(): void {
+    const steers = this.unackedSteers;
+    this.unackedSteers = [];
+    if (steers.length === 0 || this.currentEntry?.kind !== "user") {
+      return;
+    }
+    const client = this.clients.get(steers[0]!.clientId);
+    if (!client) {
+      return;
+    }
+    const entry = this.buildFollowUpEntry(
+      client,
+      steers.flatMap((s) => s.prompt),
+    );
+    entry.wasSteer = true;
+    this.promptQueue.unshift(entry);
+    this.persistRewrite();
+    this.broadcastQueueAdded(entry, { position: 0, requeuedSteer: true });
+  }
+
   // Send the amendment as a plain follow-up prompt — used when the
   // target already completed and the caller opted in to send_anyway.
   // Returns the new prompt's messageId so the result can surface it.
-  private enqueueAmendmentAsFollowUp(
+  private buildFollowUpEntry(
     client: AttachedClient,
     prompt: unknown[],
-  ): string {
-    const messageId = generateMessageId();
+  ): UserPromptQueueEntry {
     const originator: PromptOriginator = { clientId: client.clientId };
     if (client.clientInfo?.name) {
       originator.name = client.clientInfo.name;
@@ -5902,9 +5953,9 @@ export class Session {
     if (client.clientInfo?.version) {
       originator.version = client.clientInfo.version;
     }
-    const entry: UserPromptQueueEntry = {
+    return {
       kind: "user",
-      messageId,
+      messageId: generateMessageId(),
       originator,
       clientId: client.clientId,
       prompt,
@@ -5913,11 +5964,18 @@ export class Session {
       resolve: () => undefined,
       reject: () => undefined,
     };
+  }
+
+  private enqueueAmendmentAsFollowUp(
+    client: AttachedClient,
+    prompt: unknown[],
+  ): string {
+    const entry = this.buildFollowUpEntry(client, prompt);
     this.promptQueue.push(entry);
     this.persistRewrite();
     this.broadcastQueueAdded(entry);
     void this.drainQueue();
-    return messageId;
+    return entry.messageId;
   }
 
   async cancel(clientId: string): Promise<void> {
@@ -5975,6 +6033,7 @@ export class Session {
     // immediately rather than after the chain walk.
     this.closeUnsolicitedTurn("cancelled");
     this.cancelPendingAgentRequests();
+    this.requeueUnackedSteers();
     // ^C with nothing in flight: the only thing left to stop is a chain
     // some earlier turn abandoned. The turn-end paths only ever see turns
     // that are actually running, so without this the keystroke is no

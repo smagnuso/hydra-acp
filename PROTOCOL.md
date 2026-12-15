@@ -2279,6 +2279,16 @@ drop it as a redundant echo. No `prompt_received` ever accompanies a
 steer, so reusing that stamp made this the only record of the steer and
 then discarded it in both readers.
 
+**An unread steer survives a cancel.** An agent blocked in a long tool call
+cannot read an injected steer until the call returns, and `session/cancel`
+then discards it along with the turn. Hydra remembers each `"injected"`
+steer until the agent shows progress (an `agent_message_chunk`,
+`agent_thought_chunk` or new `tool_call`) or the turn ends. If a cancel lands
+first, the steers are re-queued at the head as one new prompt, announced with
+`hydra-acp/prompt_queue/added` carrying `_meta["hydra-acp"].requeuedSteer:
+true`. Clients that bind queue entries to their own pending echoes should skip
+binding for it, since it answers no `session/prompt` they sent.
+
 **Narrow race, now closed.** hydra checks for an in-flight turn, decides
 to forward natively, but the agent's own turn can settle in the gap
 before it processes the steer — the agent then replies

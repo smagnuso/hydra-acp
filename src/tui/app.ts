@@ -2688,9 +2688,13 @@ async function runSession(
       messageId?: unknown;
       prompt?: unknown;
       originator?: { clientId?: unknown };
-      _meta?: { "hydra-acp"?: { amending?: unknown } };
+      _meta?: {
+        "hydra-acp"?: { amending?: unknown; requeuedSteer?: unknown };
+      };
     };
     if (typeof p.messageId !== "string") return;
+    const isRequeuedSteer =
+      p._meta?.["hydra-acp"]?.requeuedSteer === true;
     const isAmendPending =
       typeof p._meta?.["hydra-acp"]?.amending === "string";
     if (isAmendPending) {
@@ -2721,6 +2725,7 @@ async function runSession(
     // serializes session/prompt arrivals per session, so the order of
     // our-originator events matches the order we sent.
     if (
+      !isRequeuedSteer &&
       ownClientId !== undefined &&
       p.originator?.clientId === ownClientId
     ) {

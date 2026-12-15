@@ -6667,6 +6667,84 @@ describe("Session", () => {
   });
 
   describe("Session.steer", () => {
+    it("requeues an injected steer the agent never acted on when the turn is cancelled", async () => {
+      const { session, mock } = makeSession("hydra_session_steer_rq", "u_steer_rq");
+      const { client } = makeClient();
+      const { client: observer, stream: observerStream } = makeClient();
+      session.attach(client, "full");
+      session.attach(observer, "full");
+      mock.agent.steeringSupported = true;
+
+      const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+      requestMock.mockImplementationOnce(() => new Promise(() => undefined));
+      requestMock.mockResolvedValueOnce({ outcome: "injected" });
+
+      void session.prompt(client.clientId, {
+        sessionId: "hydra_session_steer_rq",
+        prompt: [{ type: "text", text: "original" }],
+      });
+      await new Promise((r) => setImmediate(r));
+      await session.steer(client.clientId, {
+        sessionId: "hydra_session_steer_rq",
+        prompt: [{ type: "text", text: "do X instead" }],
+      });
+      observerStream.sent.length = 0;
+
+      await session.cancel(client.clientId);
+
+      const added = observerStream.sent.find(
+        (m): m is JsonRpcNotification =>
+          "method" in m && m.method === "hydra-acp/prompt_queue/added",
+      );
+      expect(added).toBeDefined();
+      expect(
+        (added!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text,
+      ).toBe("do X instead");
+      expect(
+        (added!.params as { _meta?: unknown })._meta,
+      ).toEqual({ "hydra-acp": { requeuedSteer: true } });
+    });
+
+    it("does not requeue a steer once the agent has shown progress", async () => {
+      const { session, mock } = makeSession("hydra_session_steer_rq2", "u_steer_rq2");
+      const { client } = makeClient();
+      const { client: observer, stream: observerStream } = makeClient();
+      session.attach(client, "full");
+      session.attach(observer, "full");
+      mock.agent.steeringSupported = true;
+
+      const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+      requestMock.mockImplementationOnce(() => new Promise(() => undefined));
+      requestMock.mockResolvedValueOnce({ outcome: "injected" });
+
+      void session.prompt(client.clientId, {
+        sessionId: "hydra_session_steer_rq2",
+        prompt: [{ type: "text", text: "original" }],
+      });
+      await new Promise((r) => setImmediate(r));
+      await session.steer(client.clientId, {
+        sessionId: "hydra_session_steer_rq2",
+        prompt: [{ type: "text", text: "do X instead" }],
+      });
+      mock.triggerNotification("session/update", {
+        sessionId: "u_steer_rq2",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "ok" },
+        },
+      });
+      observerStream.sent.length = 0;
+
+      await session.cancel(client.clientId);
+
+      expect(
+        observerStream.sent.find(
+          (m) =>
+            "method" in m && m.method === "hydra-acp/prompt_queue/added",
+        ),
+      ).toBeUndefined();
+    });
+
     it("forwards natively when a turn is in flight and the agent supports steering, records a user_message_chunk (not prompt_received) on injected", async () => {
       const { session, mock } = makeSession("hydra_session_steer1", "u_steer1");
       const { client } = makeClient();
