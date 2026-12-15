@@ -430,3 +430,36 @@ describe("coalesceReplay — non-text chunks", () => {
     ).toHaveLength(2);
   });
 });
+
+describe("coalesceReplay pi shell calls", () => {
+  const mk = (extra: Record<string, unknown>): HistoryEntry => ({
+    method: "session/update",
+    params: {
+      sessionId: SID,
+      update: { sessionUpdate: "tool_call_update", toolCallId: "t1", ...extra },
+    },
+    recordedAt: 0,
+  });
+  const run = () =>
+    coalesceReplay([
+      mk({ status: "pending", title: "rg foo ." }),
+      mk({ status: "in_progress", _meta: { terminal_output: { terminal_id: "T", data: "a\n" } } }),
+      mk({ status: "in_progress", _meta: { terminal_output: { terminal_id: "T", data: "b\n" } } }),
+      mk({ status: "completed", _meta: { terminal_exit: { exit_code: 1 } } }),
+    ]);
+
+  it("carries the title onto the surviving update", () => {
+    const out = run();
+    expect(out).toHaveLength(1);
+    const upd = (out[0]!.params as { update: { title?: string } }).update;
+    expect(upd.title).toBe("rg foo .");
+  });
+
+  it("folds terminal_output deltas and keeps the exit meta", () => {
+    const upd = (run()[0]!.params as {
+      update: { _meta: { terminal_output: { terminal_id: string; data: string }; terminal_exit: unknown } };
+    }).update;
+    expect(upd._meta.terminal_output).toEqual({ terminal_id: "T", data: "a\nb\n" });
+    expect(upd._meta.terminal_exit).toEqual({ exit_code: 1 });
+  });
+});

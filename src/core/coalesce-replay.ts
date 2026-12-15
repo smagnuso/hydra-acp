@@ -21,7 +21,10 @@ import type { HistoryEntry } from "./history-store.js";
 //    EXCEPT the two that identify what the call acted on, `rawInput` and
 //    `locations`, which agents send on an intermediate update and omit from
 //    the terminal one. Those are carried forward explicitly; see
-//    CARRIED_FIELDS.
+//    CARRIED_FIELDS. The title is carried too (pi sends the command as a
+//    later title update), and `_meta.terminal_output` deltas, which agents
+//    like pi stream as increments, are concatenated (capped) into the
+//    emitted update so a reattach still has the command's output.
 //  - plan: each plan event is a full snapshot, so only the last plan
 //    within a turn (between prompt_received and turn_complete) is kept.
 //  - everything else: passed through unchanged.
@@ -34,6 +37,8 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
   const latestToolContent = new Map<string, unknown[]>();
   // Per toolCallId, the last non-empty value seen for each carried field.
   const carried = new Map<string, Map<string, unknown>>();
+  const latestTitle = new Map<string, string>();
+  const terminalOutput = new Map<string, { terminalId: unknown; data: string }>();
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (entry === undefined) {
@@ -48,6 +53,18 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
       continue;
     }
     lastToolUpdateIndex.set(id, i);
+    if (typeof upd.title === "string" && upd.title.length > 0) {
+      latestTitle.set(id, upd.title);
+    }
+    const chunk = readTerminalChunk(upd);
+    if (chunk !== undefined) {
+      const prev = terminalOutput.get(id);
+      const data = ((prev?.data ?? "") + chunk.data).slice(
+        0,
+        TERMINAL_OUTPUT_CAP,
+      );
+      terminalOutput.set(id, { terminalId: chunk.terminalId, data });
+    }
     for (const field of CARRIED_FIELDS) {
       if (!isNonEmpty(upd[field])) {
         continue;
@@ -134,6 +151,14 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
             emitted = withUpdateField(emitted, field, value);
           }
         }
+      }
+      const title = id === undefined ? undefined : latestTitle.get(id);
+      if (title !== undefined && !isNonEmptyString(readUpdate(emitted)?.title)) {
+        emitted = withUpdateField(emitted, "title", title);
+      }
+      const term = id === undefined ? undefined : terminalOutput.get(id);
+      if (term !== undefined) {
+        emitted = withTerminalOutput(emitted, term.terminalId, term.data);
       }
       out.push(emitted);
       continue;
@@ -271,6 +296,52 @@ function isNonEmpty(value: unknown): boolean {
   return Array.isArray(value)
     ? value.length > 0
     : Object.keys(value).length > 0;
+}
+
+// Matches the TUI's per-call accumulation cap.
+const TERMINAL_OUTPUT_CAP = 256 * 1024;
+
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0;
+}
+
+function readTerminalChunk(
+  upd: Record<string, unknown>,
+): { terminalId: unknown; data: string } | undefined {
+  const meta = upd._meta as Record<string, unknown> | undefined;
+  const out = meta?.terminal_output as Record<string, unknown> | undefined;
+  if (!out || typeof out.data !== "string" || out.data.length === 0) {
+    return undefined;
+  }
+  return { terminalId: out.terminal_id, data: out.data };
+}
+
+function withTerminalOutput(
+  entry: HistoryEntry,
+  terminalId: unknown,
+  data: string,
+): HistoryEntry {
+  const params = (entry.params ?? {}) as Record<string, unknown>;
+  const update = (params.update ?? {}) as Record<string, unknown>;
+  const meta = (update._meta ?? {}) as Record<string, unknown>;
+  const prior = (meta.terminal_output ?? {}) as Record<string, unknown>;
+  return {
+    ...entry,
+    params: {
+      ...params,
+      update: {
+        ...update,
+        _meta: {
+          ...meta,
+          terminal_output: {
+            ...prior,
+            ...(terminalId === undefined ? {} : { terminal_id: terminalId }),
+            data,
+          },
+        },
+      },
+    },
+  };
 }
 
 function withUpdateField(
