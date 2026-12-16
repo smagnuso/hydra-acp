@@ -5936,7 +5936,7 @@ export class Session {
     entry.wasSteer = true;
     this.promptQueue.unshift(entry);
     this.persistRewrite();
-    this.broadcastQueueAdded(entry, { position: 0, requeuedSteer: true });
+    this.broadcastQueueAdded(entry, { position: 1, requeuedSteer: true });
   }
 
   // Send the amendment as a plain follow-up prompt — used when the
