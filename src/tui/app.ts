@@ -6533,7 +6533,9 @@ async function runSession(
     return true;
   };
 
-  const teardown = (): void => {
+  // handOff: another session replaces this one on the same pane, so the
+  // pane's title, tab label and tokens stay put until it reports its own.
+  const teardown = (handOff = false): void => {
     if (teardownStarted)
       return;
     // Set first so any inbound notification/request that lands between
@@ -6627,11 +6629,13 @@ async function runSession(
       rmSync(remoteExecTmpDir, { recursive: true, force: true });
       remoteExecTmpDir = null;
     }
-    screen.clearWindowTitle();
+    if (!handOff) {
+      screen.clearWindowTitle();
+    }
     // runTuiApp owns alt-screen entry/exit for the whole TUI lifetime,
     // so don't toggle fullscreen here — that's done after the outer
     // runSession loop returns.
-    screen.stop({ keepFullscreen: true });
+    screen.stop({ keepFullscreen: true, keepReport: handOff });
     saveHistory(historyFile, history).catch(() => undefined);
     void stream.close().catch(() => undefined);
   };
@@ -7154,7 +7158,7 @@ async function runSession(
     // by this runSession iteration would leak on every alt+n/alt+p cycle
     // (each retaining the whole closure through the persistent process
     // reference). See teardown() below.
-    teardown();
+    teardown(true);
     // A plain attach, cold unread sessions included: it revives them ready
     // to work, and Alt+K parks one again.
     const nextOpts: TuiOptions = {
@@ -7215,7 +7219,7 @@ async function runSession(
     const resume = finishSession;
     finishSession = null;
     const draft = dispatcher.state();
-    teardown();
+    teardown(true);
     const nextOpts: TuiOptions = {
       ...opts,
       sessionId: resolvedSessionId,
@@ -7278,7 +7282,7 @@ async function runSession(
     finishSession = null;
     // Same reason as cycleLiveSession: full teardown to avoid leaking
     // SIGCONT/timer/screen listeners across a session hand-off.
-    teardown();
+    teardown(true);
     const nextOpts: TuiOptions = {
       ...opts,
       sessionId: match.sessionId,

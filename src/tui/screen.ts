@@ -1494,14 +1494,16 @@ export class Screen {
   // tearing down and the picker painting from row 1 — the picker's
   // moveTo(1,1) + eraseDisplayBelow simply repaints over the same alt
   // screen buffer the live session was using.
-  stop(opts: { keepFullscreen?: boolean } = {}): void {
+  stop(opts: { keepFullscreen?: boolean; keepReport?: boolean } = {}): void {
     if (!this.started) {
       return;
     }
     // Stop attributing the session's activity to this pane — the picker is
     // going up, or the TUI is exiting. Same reasoning as the started-guard
     // in writeProgressIndicator just below.
-    setReportSuspended(true);
+    if (opts.keepReport !== true) {
+      setReportSuspended(true);
+    }
     if (this.bannerNotificationTimer) {
       clearTimeout(this.bannerNotificationTimer);
       this.bannerNotificationTimer = null;
