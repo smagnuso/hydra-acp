@@ -9213,8 +9213,29 @@ async function runSession(
   const toolsExpandedFor = (key: string): boolean =>
     toolsOverrides.get(key) ?? viewPrefs.toolsExpanded;
 
+  // Set while replay defers per-event renders of the live tools block.
+  let toolsBlockDirty = false;
+
+  // Per-event render. Replay skips it: each call rebuilds and re-wraps the
+  // whole block, so a turn with N tool events costs O(N^2). The turn-end
+  // and settle paths render the final state once.
+  const renderToolsBlockForEvent = (): void => {
+    if (!attachSettled) {
+      toolsBlockDirty = true;
+      return;
+    }
+    renderToolsBlock();
+  };
+
+  const flushToolsBlock = (): void => {
+    if (toolsBlockDirty) {
+      renderToolsBlock();
+    }
+  };
+
   // Render the live (current-turn) tools block under its per-turn key.
   const renderToolsBlock = (): void => {
+    toolsBlockDirty = false;
     if (toolsBlockStartedAt === null) {
       return;
     }
@@ -9291,6 +9312,7 @@ async function runSession(
   // duration; without it a historical turn reads "took 0s" because the
   // block was anchored at replay time.
   const startToolsBlock = (anchor?: number): void => {
+    flushToolsBlock();
     toolsBlockSeq += 1;
     currentToolsKey = `tools:${toolsBlockSeq}`;
     toolsBlockStartedAt = anchor ?? Date.now();
@@ -10990,7 +11012,7 @@ async function runSession(
         recordedAt,
         true,
       );
-      renderToolsBlock();
+      renderToolsBlockForEvent();
       maybeRenderEditDiff(event.toolCallId);
       return;
     }
@@ -11080,7 +11102,7 @@ async function runSession(
       if (event.upstreamInterrupted) {
         upstreamInterruptedSeen = true;
       }
-      renderToolsBlock();
+      renderToolsBlockForEvent();
       maybeRenderEditDiff(event.toolCallId);
       return;
     }
@@ -11670,6 +11692,7 @@ async function runSession(
   // history, and stamping the idle clock off it would date the session's
   // last turn to the moment we attached.
   attachSettled = true;
+  flushToolsBlock();
   markReadIfSeen();
   sendPresence();
   // A pane coming back into view has now been seen. herdr does not forward
