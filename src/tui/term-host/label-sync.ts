@@ -32,6 +32,7 @@
 // would stomp names.
 // ---------------------------------------------------------------------
 
+import type { TerminalHostSnapshot } from "./types.js";
 import { terminalHost } from "./index.js";
 
 /**
@@ -159,13 +160,22 @@ let original: string | null = null;
 
 // Coalesce: while a round trip is in flight, later titles overwrite this
 // rather than queueing. Only the newest title is worth writing.
-let pending: { label: string; transient: boolean } | null = null;
+//
+// `delivery` is a report that has to reach the host whatever happens to the
+// label: the drain sends it together with the rename when the host can, and
+// through `send` on every other path.
+type Delivery = {
+  snapshot: TerminalHostSnapshot;
+  send: (snapshot: TerminalHostSnapshot) => void;
+};
+let pending: { label: string; transient: boolean; delivery?: Delivery } | null = null;
 let inFlight = false;
 
 /** The active host, but only when it can actually do label sync. */
 function labelHost(): {
   readLabel: NonNullable<import("./types.js").TerminalHost["readLabel"]>;
   writeLabel: NonNullable<import("./types.js").TerminalHost["writeLabel"]>;
+  writeLabelWithReport: import("./types.js").TerminalHost["writeLabelWithReport"];
   isAutoLabel: NonNullable<import("./types.js").TerminalHost["isAutoLabel"]>;
 } | null {
   const host = terminalHost();
@@ -181,6 +191,7 @@ function labelHost(): {
   return {
     readLabel: host.readLabel.bind(host),
     writeLabel: host.writeLabel.bind(host),
+    writeLabelWithReport: host.writeLabelWithReport?.bind(host),
     isAutoLabel: host.isAutoLabel.bind(host),
   };
 }
@@ -209,22 +220,29 @@ export function mayRenameTab(
 async function drain(): Promise<void> {
   while (pending !== null) {
     const host = labelHost();
-    if (!host) {
-      pending = null;
-      return;
-    }
     const want = pending;
     pending = null;
+    if (!host) {
+      want.delivery?.send(want.delivery.snapshot);
+      return;
+    }
+    // Every exit below that does not write the label still owes the report.
+    const deliver = (): void => {
+      want.delivery?.send(want.delivery.snapshot);
+    };
     if (want.label === applied) {
+      deliver();
       continue;
     }
     let info: Awaited<ReturnType<typeof host.readLabel>>;
     try {
       info = await host.readLabel();
     } catch {
+      deliver();
       return;
     }
     if (!info) {
+      deliver();
       continue;
     }
     adoptExistingLabel(info.label);
@@ -232,13 +250,22 @@ async function drain(): Promise<void> {
       // Not ours to write. Drop the pending title rather than retrying: the
       // user owns this label now, and the next title change will ask again
       // anyway.
+      deliver();
       continue;
     }
     try {
-      if (!(await host.writeLabel(want.label))) {
+      const together = want.delivery !== undefined && host.writeLabelWithReport !== undefined;
+      const ok = together
+        ? await host.writeLabelWithReport!(want.label, want.delivery!.snapshot)
+        : await host.writeLabel(want.label);
+      if (!together || !ok) {
+        deliver();
+      }
+      if (!ok) {
         return;
       }
     } catch {
+      deliver();
       return;
     }
     if (original === null) {
@@ -266,20 +293,24 @@ async function drain(): Promise<void> {
  */
 export function syncTabLabel(
   title: string | null | undefined,
-  opts: { transient?: boolean } = {},
-): void {
+  opts: { transient?: boolean; delivery?: Delivery } = {},
+): boolean {
   if (!labelHost()) {
-    return;
+    return false;
   }
   // Truncate here rather than at the call sites: this is the only way a
   // tab label is written, so capping it here means no caller can forget.
   const want = title ? tabLabelFor(title) : "";
   if (!want) {
-    return;
+    return false;
   }
-  pending = { label: want, transient: opts.transient === true };
+  pending = {
+    label: want,
+    transient: opts.transient === true,
+    ...(opts.delivery !== undefined ? { delivery: opts.delivery } : {}),
+  };
   if (inFlight) {
-    return;
+    return true;
   }
   inFlight = true;
   void drain().finally(() => {
@@ -288,9 +319,16 @@ export function syncTabLabel(
     // otherwise sit unsent until the next change.
     const again = pending;
     if (again !== null && again.label !== applied) {
-      syncTabLabel(again.label, { transient: again.transient });
+      syncTabLabel(again.label, {
+        transient: again.transient,
+        ...(again.delivery !== undefined ? { delivery: again.delivery } : {}),
+      });
+    } else if (again?.delivery !== undefined) {
+      pending = null;
+      again.delivery.send(again.delivery.snapshot);
     }
   });
+  return true;
 }
 
 /**

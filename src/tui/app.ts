@@ -225,7 +225,7 @@ import {
   revealOrOpen,
   setLauncherMode,
 } from "./term-host/open.js";
-import { releaseTerminalHost, reportTurn } from "./term-host/report.js";
+import { releaseTerminalHost, reportTurn, setReportReplaying } from "./term-host/report.js";
 import { classifyPromptOrigin } from "./term-host/turn-origin.js";
 import type { TurnOrigin } from "./term-host/types.js";
 import fs from "node:fs/promises";
@@ -2255,6 +2255,7 @@ async function runSession(
   // open a session. The real baseline is seeded after attach from the
   // daemon's updatedAt (the history file's mtime).
   let attachSettled = false;
+  setReportReplaying(true);
   // Whether the replay contained a completed turn at all. A session that
   // has never been prompted has no last-turn time to seed, and should keep
   // reading "ready" rather than counting idle from its creation.
@@ -11696,6 +11697,7 @@ async function runSession(
   // history, and stamping the idle clock off it would date the session's
   // last turn to the moment we attached.
   attachSettled = true;
+  setReportReplaying(false);
   flushToolsBlock();
   markReadIfSeen();
   sendPresence();

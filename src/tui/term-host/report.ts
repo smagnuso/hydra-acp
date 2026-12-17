@@ -241,6 +241,11 @@ function snapshot(): TerminalHostSnapshot {
 
 // Emit only what actually changed. Called after every funnel patch.
 function flush(): void {
+  // Mid-attach the live fields are a mix of the old session's and whatever
+  // the replay has reached, so publishing now flaps the pane's tokens.
+  if (replaying) {
+    return;
+  }
   // Same startup guard as the host report below: no state to publish until
   // we know which session we're showing.
   if (!live.sessionId) {
@@ -264,34 +269,37 @@ function flush(): void {
   // the tab bar as "still in that session" — the same misreading deriveState
   // avoids one field up. Marked transient so it can never be what the tab is
   // left holding on exit.
-  if (live.suspended) {
-    syncTabLabel(TRANSIENT_TAB_LABEL, { transient: true });
-  } else {
-    syncTabLabel(resolveTitle());
-  }
-
   // Suspended panes have already been released — see suspendReport. The
   // banner funnel keeps ticking at 1Hz while the picker is up, so without
   // this the next tick would re-claim the pane we just gave back.
   if (live.suspended) {
+    syncTabLabel(TRANSIENT_TAB_LABEL, { transient: true });
     return;
   }
 
-  if (!host.caps.report) {
-    return;
-  }
-  const snap = snapshot();
-  const key = JSON.stringify(snap);
-  if (sent === key) {
-    return;
-  }
+  const snap = host.caps.report ? snapshot() : null;
+  const key = snap === null ? null : JSON.stringify(snap);
+  const fresh = snap !== null && sent !== key;
   // Recorded optimistically so the 1Hz banner funnel doesn't re-send, but
   // dropped again if the adapter fails — otherwise one failed report would
   // convince us forever that the host is up to date.
-  sent = key;
-  void Promise.resolve(host.report(snap)).catch(() => {
-    sent = null;
-  });
+  if (fresh) {
+    sent = key;
+  }
+  const send = (s: TerminalHostSnapshot): void => {
+    void Promise.resolve(host.report(s)).catch(() => {
+      sent = null;
+    });
+  };
+  // A changed report rides along with the label write when the host can do
+  // both at once, so the tab bar never shows the new state on the old name.
+  const handled = syncTabLabel(
+    resolveTitle(),
+    fresh ? { delivery: { snapshot: snap, send } } : {},
+  );
+  if (fresh && !handled) {
+    send(snap);
+  }
 }
 
 // Both taps below take the CALLER'S ALREADY-MERGED state, not a patch.
@@ -378,6 +386,22 @@ export function reportTurn(view: TurnView): void {
   }
   live.turnOrigin = view.origin;
   live.turnLabel = view.label ?? null;
+}
+
+let replaying = false;
+
+/**
+ * Hold every publish while a session's history is replaying, then publish
+ * the settled state once. The caller owns pairing true with false.
+ */
+export function setReportReplaying(value: boolean): void {
+  if (replaying === value) {
+    return;
+  }
+  replaying = value;
+  if (!value) {
+    flush();
+  }
 }
 
 /** Mark the reporter suspended (picker up / screen stopped) or live again. */
@@ -492,6 +516,7 @@ export function __resetReportForTests(): void {
   live.turnOrigin = null;
   live.turnLabel = null;
   live.suspended = false;
+  replaying = false;
   sent = null;
   endHold();
 }

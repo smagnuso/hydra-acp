@@ -344,6 +344,13 @@ export interface TerminalHost {
   writeLabel?(label: string): Promise<boolean>;
 
   /**
+   * Set the tab label and publish `snapshot` in one operation, so a tab bar
+   * that renders both never shows one ahead of the other. Optional: without
+   * it the label and the report go out separately.
+   */
+  writeLabelWithReport?(label: string, snapshot: TerminalHostSnapshot): Promise<boolean>;
+
+  /**
    * Whether `label` is one this host generated rather than one a human
    * chose. Per-adapter because the conventions differ sharply: some number
    * their tabs, tmux names them after the running command ("zsh", "node"),

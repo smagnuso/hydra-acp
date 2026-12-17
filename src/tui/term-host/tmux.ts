@@ -205,15 +205,8 @@ class TmuxHost implements TerminalHost {
     };
   }
 
-  async report(snap: TerminalHostSnapshot): Promise<void> {
-    const values = this.tokenValues(snap);
-    const key = JSON.stringify(values);
-    if (this.sentTokens === key) {
-      return;
-    }
-    // One invocation for the whole set: `;` as its own argument separates
-    // tmux commands. Seven spawns per report would be absurd at the banner
-    // funnel's 1Hz.
+  /** The set-option chain for one token set, `;`-separated. */
+  private tokenArgs(values: Record<string, string | null>): string[] {
     const args: string[] = [];
     for (const name of TOKEN_KEYS) {
       if (args.length > 0) {
@@ -229,12 +222,47 @@ class TmuxHost implements TerminalHost {
         args.push(name, value);
       }
     }
+    return args;
+  }
+
+  async report(snap: TerminalHostSnapshot): Promise<void> {
+    const values = this.tokenValues(snap);
+    const key = JSON.stringify(values);
+    if (this.sentTokens === key) {
+      return;
+    }
+    // One invocation for the whole set: `;` as its own argument separates
+    // tmux commands. Seven spawns per report would be absurd at the banner
+    // funnel's 1Hz.
     this.sentTokens = key;
     try {
-      await this.tmux(...args);
+      await this.tmux(...this.tokenArgs(values));
     } catch (err) {
       this.sentTokens = null;
       throw err;
+    }
+  }
+
+  async writeLabelWithReport(
+    label: string,
+    snap: TerminalHostSnapshot,
+  ): Promise<boolean> {
+    const values = this.tokenValues(snap);
+    // One invocation, so tmux redraws the tab bar once with both applied.
+    this.sentTokens = JSON.stringify(values);
+    try {
+      await this.tmux(
+        "rename-window",
+        "-t",
+        this.pane,
+        label,
+        ";",
+        ...this.tokenArgs(values),
+      );
+      return true;
+    } catch {
+      this.sentTokens = null;
+      return false;
     }
   }
 
