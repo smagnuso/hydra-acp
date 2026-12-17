@@ -2961,6 +2961,10 @@ export async function pickSession(
           title: "Change cwd",
           intro: "New cwd for the picker and any new sessions:",
           overlay: true,
+          repaintBehind: () => {
+            painter.clearCache();
+            renderFromScratch();
+          },
         });
       } finally {
         popLayer();

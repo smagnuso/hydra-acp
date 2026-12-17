@@ -1022,6 +1022,18 @@ export const HydraConfig = z.object({
   // picker. Live sessions are always included; cold are sorted by
   // recency and truncated to this count. `--all` overrides in the CLI.
   sessionListColdLimit: z.number().int().nonnegative().default(20),
+  // External directory sources offered in the cwd prompt (^N). Each runs
+  // `command` (an argv, never a shell string) with the typed words
+  // substituted for "{query}" (or the whole text for "{text}") and reads one
+  // directory per line from stdout.
+  cwdSources: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        command: z.union([z.string().min(1), z.array(z.string()).min(1)]),
+      }),
+    )
+    .optional(),
   extensions: z.record(ExtensionName, ExtensionBody).default({}),
   transformers: z.record(ExtensionName, TransformerBody).default({}),
   defaultTransformers: z.array(z.string()).default([]),

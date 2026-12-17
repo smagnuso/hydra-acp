@@ -24,6 +24,9 @@ import {
 } from "../core/cwd.js";
 import type { DiscoveredSession } from "./discovery.js";
 import { longestCommonPrefix } from "./completion.js";
+import { loadGlobalConfig } from "../core/config.js";
+import { runCwdSource, type CwdSourceConfig } from "../core/cwd-source.js";
+import { CwdSourceList } from "./cwd-source-list.js";
 import {
   drawBox,
   resetTerminalModes,
@@ -47,7 +50,15 @@ export interface PromptOptions {
   // doesn't bleed through the border). The caller is responsible for
   // repainting the underlying frame after the modal resolves.
   overlay?: boolean;
+  // External directory sources (^N). Defaults to config.cwdSources.
+  cwdSources?: CwdSourceConfig[];
+  // Overlay only: repaints the frame behind the box. Called when the box
+  // shrinks back after the source list closes, so the freed rows show the
+  // frame again. Without it they are blanked.
+  repaintBehind?: () => void;
 }
+
+const SOURCE_LIST_ROWS = 6;
 
 export type CwdPromptResult =
   | { kind: "ok"; path: string }
@@ -66,6 +77,15 @@ export async function promptForImportCwd(
       os.homedir(),
   );
   resetTerminalModes();
+
+  let configuredSources: CwdSourceConfig[] = opts.cwdSources ?? [];
+  if (opts.cwdSources === undefined) {
+    try {
+      configuredSources = (await loadGlobalConfig()).cwdSources ?? [];
+    } catch {
+      configuredSources = [];
+    }
+  }
 
   const title = opts.title ?? "Fork locally — choose cwd";
   const intro = opts.intro ?? "Pick a local cwd for this session:";
@@ -105,6 +125,19 @@ export async function promptForImportCwd(
       editor.setText(editor.text.slice(boundary));
     }
   };
+  const queryEditor = new LineEditor("");
+  const list = new CwdSourceList(
+    configuredSources,
+    (source, query) => runCwdSource(source, query),
+    () => {
+      if (layout) {
+        paintSourceRegion();
+        repaintHint();
+      }
+    },
+  );
+  // The box grows while the source list is open and shrinks when it closes.
+  let tall = false;
   let errorLine: string | null = null;
   let matchesLine: string | null = null;
   let busy = false;
@@ -122,14 +155,21 @@ export async function promptForImportCwd(
   // drift. Tab-completion and ^U are still bound at the key level but
   // aren't advertised — the intro line above already establishes the
   // context, so the hint stays minimal.
-  const HINT_TEXT = " Enter accept · Esc back";
   const ACCEPT_LABEL = "Enter accept";
   const BACK_LABEL = "Esc back";
-  const acceptOffset = HINT_TEXT.indexOf(ACCEPT_LABEL);
-  const backOffset = HINT_TEXT.indexOf(BACK_LABEL);
+  const hintText = (): string => {
+    if (list.active) {
+      return " Enter pick · ^N/^P move · Esc cancel";
+    }
+    if (list.available) {
+      return " Enter accept · ^N sources · Esc back";
+    }
+    return " Enter accept · Esc back";
+  };
 
   const render = (): void => {
-    const contentHeight = headerRows.length + 6;
+    const contentHeight =
+      headerRows.length + 6 + (tall ? 1 + SOURCE_LIST_ROWS : 0);
     layout = drawBox(term, {
       contentHeight,
       title,
@@ -157,18 +197,104 @@ export async function promptForImportCwd(
       acceptClickRange = null;
       backClickRange = null;
     } else {
-      term.moveTo(layout.contentX, screenRow);
-      paint(term, "modal-hint", HINT_TEXT);
-      hintRowY = screenRow;
-      acceptClickRange = {
-        start: layout.contentX + acceptOffset,
-        end: layout.contentX + acceptOffset + ACCEPT_LABEL.length - 1,
-      };
-      backClickRange = {
-        start: layout.contentX + backOffset,
-        end: layout.contentX + backOffset + BACK_LABEL.length - 1,
-      };
+      paintHintRow(screenRow);
     }
+    paintSourceRegion();
+  };
+
+  const shrink = (): void => {
+    const old = layout;
+    tall = false;
+    if (opts.overlay === true && old) {
+      if (opts.repaintBehind) {
+        opts.repaintBehind();
+      } else {
+        for (let y = old.y; y < old.y + old.h; y++) {
+          term.moveTo(old.x, y);
+          term.noFormat(" ".repeat(old.w));
+        }
+      }
+    }
+    render();
+  };
+
+  const paintHintRow = (screenRow: number): void => {
+    if (!layout) {
+      return;
+    }
+    const text = hintText();
+    term.moveTo(layout.contentX, screenRow);
+    paint(term, "modal-hint", truncate(text, layout.contentW - 2));
+    hintRowY = screenRow;
+    if (list.active) {
+      acceptClickRange = null;
+      backClickRange = null;
+      return;
+    }
+    const acceptOffset = text.indexOf(ACCEPT_LABEL);
+    const backOffset = text.indexOf(BACK_LABEL);
+    acceptClickRange = {
+      start: layout.contentX + acceptOffset,
+      end: layout.contentX + acceptOffset + ACCEPT_LABEL.length - 1,
+    };
+    backClickRange = {
+      start: layout.contentX + backOffset,
+      end: layout.contentX + backOffset + BACK_LABEL.length - 1,
+    };
+  };
+
+  const repaintHint = (): void => {
+    if (!layout || errorLine !== null) {
+      return;
+    }
+    const screenRow = layout.contentY + inputRow() + 2;
+    clearBoxRow(screenRow);
+    paintHintRow(screenRow);
+  };
+
+  const paintSourceRegion = (): void => {
+    if (!layout || !tall) {
+      return;
+    }
+    const first = layout.contentY + inputRow() + 3;
+    for (let i = 0; i <= SOURCE_LIST_ROWS; i++) {
+      clearBoxRow(first + i);
+    }
+    if (!list.active) {
+      return;
+    }
+    const label =
+      list.sourceCount > 1 ? ` ${list.sourceName} (Tab next): ` : ` ${list.sourceName}: `;
+    term.moveTo(layout.contentX, first);
+    paint(term, "modal-label", label);
+    const room = Math.max(1, layout.contentW - label.length - 2);
+    const q = queryEditor.text;
+    const cur = queryEditor.cursor;
+    const shown = q.length >= room ? q.slice(q.length - room + 1) : q;
+    const rel = cur - (q.length - shown.length);
+    const before = shown.slice(0, Math.max(0, rel));
+    const at = shown.slice(Math.max(0, rel), Math.max(0, rel) + 1);
+    paint(term, "content", before);
+    paint(term, "input-cursor", at === "" ? " " : at);
+    paint(term, "content", shown.slice(Math.max(0, rel) + 1));
+    if (list.loading) {
+      paint(term, "modal-hint", " ...");
+    }
+    const { items, start } = list.visible(SOURCE_LIST_ROWS);
+    if (items.length === 0 && !list.loading) {
+      term.moveTo(layout.contentX, first + 1);
+      paint(term, "modal-hint", " no matches");
+      return;
+    }
+    items.forEach((item, i) => {
+      term.moveTo(layout!.contentX, first + 1 + i);
+      const text = truncate(shortenHomePath(item), layout!.contentW - 4);
+      if (start + i === list.selectedIndex) {
+        paint(term, "list-selected", ` ${text.padEnd(layout!.contentW - 3)}`);
+      } else {
+        paint(term, "content", ` ${text}`);
+      }
+    });
   };
 
   // Header rows, one blank, the intro line, one blank — then the input.
@@ -293,16 +419,7 @@ export async function promptForImportCwd(
       acceptClickRange = null;
       backClickRange = null;
     } else {
-      paint(term, "modal-hint", HINT_TEXT);
-      hintRowY = screenRow;
-      acceptClickRange = {
-        start: layout.contentX + acceptOffset,
-        end: layout.contentX + acceptOffset + ACCEPT_LABEL.length - 1,
-      };
-      backClickRange = {
-        start: layout.contentX + backOffset,
-        end: layout.contentX + backOffset + BACK_LABEL.length - 1,
-      };
+      paintHintRow(screenRow);
     }
   };
 
@@ -332,6 +449,46 @@ export async function promptForImportCwd(
     overlay: opts.overlay === true,
     onKey: (name, _matches, data, finish) => {
       if (busy) {
+        return;
+      }
+      if (list.available && name === "CTRL_C") {
+        list.close();
+        finish({ kind: "cancel" });
+        return;
+      }
+      if (list.active) {
+        if (name === "CTRL_N" || name === "DOWN") {
+          list.move(1);
+        } else if (name === "CTRL_P" || name === "UP") {
+          list.move(-1);
+        } else if (name === "TAB") {
+          list.cycleSource();
+        } else if (name === "ESCAPE") {
+          list.close();
+          queryEditor.setText("");
+          errorLine = null;
+          shrink();
+        } else if (name === "ENTER" || name === "KP_ENTER") {
+          const picked = list.selected;
+          if (picked !== undefined) {
+            list.close();
+            queryEditor.setText("");
+            editor.setText(shortenHomePath(picked), { recordUndo: true });
+            commitShadow();
+            errorLine = null;
+            matchesLine = null;
+            shrink();
+          }
+        } else if (queryEditor.handleKey(name, data?.isCharacter === true)) {
+          list.setQuery(queryEditor.text);
+          paintSourceRegion();
+        }
+        return;
+      }
+      if (name === "CTRL_N" && list.available) {
+        list.open();
+        tall = true;
+        render();
         return;
       }
       if (name === "ENTER" || name === "KP_ENTER") {
@@ -403,7 +560,7 @@ export async function promptForImportCwd(
       if (busy) {
         return;
       }
-      if (name !== "MOUSE_LEFT_BUTTON_PRESSED") {
+      if (name !== "MOUSE_LEFT_BUTTON_PRESSED" || list.active) {
         return;
       }
       const x = data?.x;

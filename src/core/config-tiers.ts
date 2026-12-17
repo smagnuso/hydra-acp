@@ -129,6 +129,12 @@ export const CONFIG_TIERS: { [K in keyof HydraConfig]-?: ConfigKeyTier } = {
   // --- client: the daemon never reads these ---------------------------
   tui: { reload: "client", overlay: "effective" },
   sessionListColdLimit: { reload: "client", overlay: "effective" },
+  cwdSources: {
+    reload: "client",
+    overlay: "inert",
+    overlayNote:
+      "it runs a command, so only the user's own config.json may set it, never a repo's .hydra-acp.json",
+  },
 };
 
 export const DAEMON_CONFIG_TIERS: {

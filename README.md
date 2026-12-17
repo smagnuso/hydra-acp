@@ -655,6 +655,15 @@ The service token lives in its own file (`~/.hydra-acp/auth-token`, mode 0600) a
 
 `sessionListColdLimit` (top-level, default 20) caps how many cold (disk-only) sessions `hydra-acp session` lists. Live sessions are always shown; cold ones are sorted by recency and truncated to this count. `--all` lifts the cap and `--json` ignores it. Set to `0` to never list cold sessions.
 
+`cwdSources` (top-level, optional) plugs external directory finders into the cwd prompt, the one shown by `^O` in the picker and `^N` in the composer. Each entry is a `name` and a `command`, either an argv array or a string split on whitespace (no quoting, so use the array form for an argument containing a space). A leading `~` or `$HOME` in the command is expanded. Press `^N` in the prompt to open a source: type to filter, `^N`/`^P` (or the arrow keys) move, Enter puts the highlighted directory into the path field (a second Enter accepts it), Tab switches source when there are several, Esc closes the list. In `command`, an element that is exactly `{query}` expands to the typed words as separate arguments (nothing when empty), and `{text}` expands to the whole text as one argument. The command is run directly, never through a shell, and must print one absolute directory per line (`~` is allowed). It is killed after 5 seconds, output is capped, and a command that fails or is missing just yields no candidates. Only the user's own `config.json` is read for this key; a `.hydra-acp.json` in a repo cannot set it. Examples:
+
+```json
+"cwdSources": [
+  { "name": "lsdev", "command": ["lsdev.pl", "-l", "-tp", "-mi", "{query}"] },
+  { "name": "fzf", "command": ["sh", "-c", "fd -t d . ~ | fzf -f \"$1\"", "_", "{text}"] }
+]
+```
+
 `elicitationForms` (top-level, default `true`) controls whether agents are offered form elicitation (ACP `elicitation/create`), which is what lets claude-acp expose its `AskUserQuestion` tool. Set it to `false` to never offer it. It is read when an agent process is spawned, so it reaches new and respawned agents, not ones already running. A session can opt out for itself with `_meta["hydra-acp"].elicitationForms: false` on `session/new`; `hydra cat` does this for the sessions it creates (not with `--detach`), because nobody can answer a form in a pipe.
 
 `daemon.sessionGcMaxAgeDays` (default 2) is why a session can vanish from the list entirely: a background sweep deletes *non-interactive* cold records — one-shot `hydra-acp cat` runs and editor panels that never took a turn — once they're older than this. Sessions that held a real conversation are never swept. `daemon.sessionGcIntervalMinutes` (default 60) sets how often the sweep runs, and `hydra-acp session collect` triggers it by hand.
