@@ -51,8 +51,8 @@ describe("sourceTemplate", () => {
   it("expands ~ and $HOME in template elements", () => {
     const home = os.homedir();
     expect(sourceTemplate(["~/bin/finder", "$HOME/x", "a~b"])).toEqual([
-      path.join(home, "bin/finder"),
-      path.join(home, "x"),
+      home + "/bin/finder",
+      home + "/x",
       "a~b",
     ]);
   });
@@ -139,9 +139,10 @@ describe("runCwdSource", () => {
     const f = fakeSpawn((c) => c.emit("close", 0));
     await runCwdSource({ name: "s", command: "~/bin/finder -l {query}" }, "~/x", {
       spawn: f.spawn,
+      platform: "linux",
     });
     expect(f.calls[0]).toEqual({
-      command: path.join(os.homedir(), "bin/finder"),
+      command: os.homedir() + "/bin/finder",
       args: ["-l", "~/x"],
     });
   });
@@ -174,7 +175,11 @@ describe("runCwdSource", () => {
     vi.useFakeTimers();
     try {
       const f = fakeSpawn((c) => c.stdout.emit("data", "/work/a\n"));
-      const p = runCwdSource(source, "x", { spawn: f.spawn, timeoutMs: 50 });
+      const p = runCwdSource(source, "x", {
+        spawn: f.spawn,
+        timeoutMs: 50,
+        platform: "linux",
+      });
       await vi.advanceTimersByTimeAsync(60);
       expect(await p).toHaveLength(1);
       expect(f.child.killed).toBe(true);
@@ -188,7 +193,10 @@ describe("runCwdSource", () => {
       c.stdout.emit("data", "/work/a\n");
       c.stdout.emit("data", "x".repeat((1 << 20) + 1));
     });
-    const out = await runCwdSource(source, "x", { spawn: f.spawn });
+    const out = await runCwdSource(source, "x", {
+      spawn: f.spawn,
+      platform: "linux",
+    });
     expect(f.child.killed).toBe(true);
     expect(out).toEqual(["/work/a/"]);
   });
