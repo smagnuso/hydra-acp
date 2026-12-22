@@ -134,6 +134,7 @@ import { JsonRpcConnection } from "../acp/connection.js";
 import type { MessageStream } from "../acp/framing.js";
 import { HYDRA_CAT_CLIENT_NAME, HYDRA_VERSION } from "./hydra-version.js";
 import { loadQueue, rewriteQueue } from "./queue-store.js";
+import type { WarmSession } from "./warm-sessions.js";
 import { normalizeTags } from "./tags.js";
 
 // Persisted queued prompts older than this are dropped at restart
@@ -310,6 +311,8 @@ interface ResolvedWorkspace {
 }
 
 export interface ResurrectParams {
+  // Carries the idle clock across a daemon restart. Not persisted in meta.json.
+  lastActivityAt?: number;
   hydraSessionId: string;
   upstreamSessionId: string;
   agentId: string;
@@ -1685,6 +1688,7 @@ export class SessionManager {
       ...(loadedModelVerb ? { modelVerb: loadedModelVerb } : {}),
       title: params.title,
       agentArgs: params.agentArgs,
+      lastActivityAt: params.lastActivityAt,
       idleTimeoutMs: this.idleTimeoutMs,
       ...(this.backgroundTaskTracking !== undefined
         ? { backgroundTaskTracking: this.backgroundTaskTracking }
@@ -8395,6 +8399,18 @@ export class SessionManager {
       }
     }
     return out;
+  }
+
+  // The live sessions worth bringing back after a restart. Must be read
+  // before closeAll, whose turn_complete broadcasts count as activity.
+  warmSnapshot(): WarmSession[] {
+    const now = Date.now();
+    return [...this.sessions.values()]
+      .filter((s) => s.firstPromptSeeded && s.interactive !== false)
+      .map((s) => ({
+        sessionId: s.sessionId,
+        lastActivityAt: s.hasWorkInFlight ? now : s.lastActivityAt,
+      }));
   }
 
   async closeAll(): Promise<void> {

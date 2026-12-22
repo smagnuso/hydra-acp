@@ -344,6 +344,9 @@ export interface SessionInit {
   // a prior life's prompt seed, /hydra title, or background synopsis) —
   // without this, the next prompt would clobber the persisted title.
   firstPromptSeeded?: boolean;
+  // Starts the idle window from an earlier point than now, for a session
+  // restored after a daemon restart.
+  lastActivityAt?: number;
   // Set by SessionManager when constructing a session on top of an agent
   // process that is not this session's original upstream (cold resurrect
   // via session/load, or import-reseed via session/new). Gates
@@ -1799,7 +1802,7 @@ export class Session {
     // Resurrection itself is the activity that gets a fresh idle
     // window — even if the disk history is hours old, the user
     // attaching now is current activity.
-    this.lastRecordedAt = this.updatedAt;
+    this.lastRecordedAt = init.lastActivityAt ?? this.updatedAt;
 
     this.resetModelVerb(init.modelVerb);
     this.wireAgent(this.agent);
@@ -10149,7 +10152,7 @@ export class Session {
   // uses for the picker. Initialized at construction (and seeded from
   // the newest entry on resurrect) so the inactivity window starts
   // ticking from a sensible floor when there's no history yet.
-  private get lastActivityAt(): number {
+  get lastActivityAt(): number {
     return this.lastRecordedAt;
   }
 

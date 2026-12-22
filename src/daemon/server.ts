@@ -68,7 +68,12 @@ import { PeerHealthTracker } from "./peer-health.js";
 import { PeerStore } from "../core/peer-store.js";
 import { installGlobalTlsTrust, loadPinsFromPeerStore } from "../core/tls-trust.js";
 import { registerProcessTokenRoutes } from "./routes/process-tokens.js";
-import { type AcpWsDeps, registerAcpWsEndpoint } from "./acp-ws.js";
+import {
+  type AcpWsDeps,
+  registerAcpWsEndpoint,
+  resurrectFromDisk,
+} from "./acp-ws.js";
+import { startWarmRestore } from "./restore-warm.js";
 import { McpTokenRegistry } from "./mcp/token-registry.js";
 import { registerStdinMcpRoutes } from "./mcp/stdin-server.js";
 import { registerRecallMcpRoutes } from "./mcp/recall-server.js";
@@ -563,6 +568,20 @@ export async function startDaemon(
     );
   });
 
+  const warmRestore = startWarmRestore({
+    enabled: config.daemon.restoreWarmSessions !== false,
+    idleTimeoutMs: config.daemon.sessionIdleTimeoutSeconds * 1_000,
+    manager,
+    resurrect: (params) => resurrectFromDisk(acpDeps, params),
+    ready: () =>
+      [extensions, transformers].every((processes) =>
+        processes
+          .list()
+          .every((p) => !p.enabled || processConnections.isConnected(p.name)),
+      ),
+    logger: agentLogger,
+  });
+
   await scheduler.start().catch((err: unknown) => {
     app.log.warn(`scheduler failed to start: ${(err as Error).message}`);
   });
@@ -660,6 +679,7 @@ export async function startDaemon(
         app.log.warn(`shutdown step ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     };
+    await safeStep("warmRestore.stop", () => warmRestore.stop());
     await safeStep("scheduler.stop", () => scheduler.stop());
     await safeStep("sessionTokenStore.flush", () => sessionTokenStore.flush());
     await safeStep("extensions.stop", () => extensions.stop());

@@ -119,6 +119,22 @@ describe("SessionManager.resurrect", () => {
     void mockIndex;
   });
 
+  it("carries the idle clock of a restored session into the next snapshot", async () => {
+    const lastActivityAt = Date.now() - 60_000;
+    await manager.resurrect({
+      hydraSessionId: "sess_warm",
+      upstreamSessionId: "u_loaded",
+      agentId: "claude-code",
+      cwd: process.cwd(),
+      title: "had a turn",
+      lastActivityAt,
+    });
+
+    expect(manager.warmSnapshot()).toEqual([
+      { sessionId: "sess_warm", lastActivityAt },
+    ]);
+  });
+
   it("forwards params.mcpServers into the agent's session/load call", async () => {
     // Resurrect used to hardcode `mcpServers: []`, which left cold sessions
     // without the extension MCP servers they had at original create time

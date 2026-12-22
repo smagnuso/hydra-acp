@@ -181,6 +181,8 @@ export const paths = {
   // Cert and key written by `hydra-acp daemon listen`. Dir 0700, files 0600.
   tlsDir: () => path.join(hydraHome(), "tls"),
   pidFile: () => path.join(hydraHome(), "daemon.pid"),
+  // Sessions that were live at the last clean shutdown.
+  warmSessionsFile: () => path.join(hydraHome(), "warm-sessions.json"),
   logFile: () => path.join(hydraHome(), "daemon.log"),
   // Startup failures only. spawnDaemonDetached wires the daemon's stderr
   // to nothing, so a daemon that dies before it can open daemon.log (port

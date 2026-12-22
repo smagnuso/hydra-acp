@@ -39,7 +39,13 @@ describe("config tier table", () => {
       expect(Object.keys(DAEMON_CONFIG_TIERS)).toContain(key);
     }
     for (const key of Object.keys(DAEMON_CONFIG_TIERS)) {
-      expect([...present, "tls", "publicHost", "backgroundTaskTracking"]).toContain(key);
+      expect([
+        ...present,
+        "tls",
+        "publicHost",
+        "backgroundTaskTracking",
+        "restoreWarmSessions",
+      ]).toContain(key);
     }
   });
 

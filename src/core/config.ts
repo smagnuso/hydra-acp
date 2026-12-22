@@ -25,6 +25,9 @@ const DaemonConfig = z.object({
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
   tls: TlsConfig.optional(),
   sessionIdleTimeoutSeconds: z.number().int().nonnegative().default(3600),
+  // Resurrect, at boot, the sessions that were live at the last clean
+  // shutdown and have not since passed the idle timeout. Unset means on.
+  restoreWarmSessions: z.boolean().optional(),
   // Armed background-task tracking (the "job still running" badge). Unset
   // is auto: claude's signals are tracked, opencode's are not, because an
   // opencode shell job never reports its end and its badge sticks. true
