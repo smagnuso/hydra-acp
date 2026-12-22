@@ -340,6 +340,17 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     expect(made?.sessions).toBeUndefined();
   });
 
+  it("records when a run last succeeded", async () => {
+    const at = new Date(Date.now() + 500).toISOString();
+    const s = await create({ prompt: "once", target: { new: {} }, triggers: [{ kind: "at", time: at }] });
+    expect(s.ranAt).toBeUndefined();
+    const [run] = await finished(s.id);
+    expect((await api("GET", `/v1/schedules/${s.id}`)).body.ranAt).toBe(run.completedAt);
+    const later = { kind: "at", time: new Date(Date.now() + 3_600_000).toISOString() };
+    const moved = await api("PATCH", `/v1/schedules/${s.id}`, { triggers: [later] });
+    expect(moved.body.ranAt).toBeUndefined();
+  });
+
   it("schedules from the slash command", async () => {
     const s = await create({ prompt: "/hydra schedule --in 1h check it", target: { new: {} } });
     await api("POST", `/v1/schedules/${s.id}/run`, {});

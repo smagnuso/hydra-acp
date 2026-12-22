@@ -220,6 +220,10 @@ export class Scheduler {
     }
     if (armed !== undefined) {
       schedule.triggers = armed;
+      // Rescheduled: the earlier success says nothing about the new time.
+      if (armed.some((t) => t.kind === "at")) {
+        schedule.ranAt = undefined;
+      }
     }
     if (resumed) {
       schedule.runCount = 0;
@@ -295,7 +299,8 @@ export class Scheduler {
     const now = this.now();
     if (
       isFinished(schedule) &&
-      now - Date.parse(schedule.runs.at(-1)!.completedAt!) > FINISHED_RETENTION_MS
+      !schedule.runs.some(isActiveRun) &&
+      now - Date.parse(schedule.ranAt!) > FINISHED_RETENTION_MS
     ) {
       this.schedules.delete(schedule.id);
       void this.opts.store.remove(schedule.id);
@@ -482,6 +487,9 @@ export class Scheduler {
     }
     run.status = status;
     run.completedAt = this.iso();
+    if (status === "completed") {
+      schedule.ranAt = run.completedAt;
+    }
     if (error !== undefined) {
       run.error = error;
       this.opts.log?.(`schedule ${schedule.id} run ${run.id} failed: ${error}`);

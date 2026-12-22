@@ -138,6 +138,8 @@ export interface Schedule {
   createdAt: string;
   updatedAt: string;
   runs: ScheduleRun[];
+  // When a run last succeeded.
+  ranAt?: string;
   // Oldest first. Outlives the run history.
   sessions?: ScheduleSessionRecord[];
 }
@@ -151,13 +153,12 @@ export function isActiveRun(run: ScheduleRun): boolean {
   return run.status === "pending" || run.status === "running";
 }
 
-// A one-time schedule that has fired and succeeded. Failed and cancelled ones
-// are not finished, so they stay in view.
-export function isFinished(schedule: Pick<Schedule, "triggers" | "runs">): boolean {
+// A one-time schedule that has succeeded and has no run still to come.
+export function isFinished(schedule: Pick<Schedule, "triggers" | "ranAt">): boolean {
   return (
+    schedule.ranAt !== undefined &&
     schedule.triggers.length > 0 &&
-    schedule.triggers.every((t) => t.kind === "at" && t.nextRunAt === undefined) &&
-    schedule.runs.at(-1)?.status === "completed"
+    schedule.triggers.every((t) => t.kind === "at" && t.nextRunAt === undefined)
   );
 }
 
