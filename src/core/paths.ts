@@ -230,6 +230,9 @@ export const paths = {
       version,
       `node${process.versions.modules}`,
     ),
+  schedulesDir: () => path.join(hydraHome(), "schedules"),
+  scheduleFile: (id: string) =>
+    path.join(hydraHome(), "schedules", `${id}.json`),
   sessionsDir: () => path.join(hydraHome(), "sessions"),
   // One directory per session id under sessions/. Co-locates the
   // session record, its transcript, and any future per-session state

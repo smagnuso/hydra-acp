@@ -5,6 +5,7 @@ import { ownEntries, sideNotice } from "./side-context.js";
 import { customAlphabet } from "nanoid";
 import { parseForeignSessionId } from "./foreign-session-id.js";
 import { restoreCurrentMode, restoreCurrentModel } from "./restore-agent-settings.js";
+import type { ScheduledPromptHandle } from "./schedule/scheduler.js";
 import { deliverTurnNotify, type TurnNotifyRegistration } from "./turn-notify.js";
 import { isUnread, nextReadAt, type SessionReadState } from "./read-state.js";
 
@@ -443,6 +444,11 @@ export interface SessionInit {
   // Optional callback used by /sessions to enumerate all daemon sessions.
   // Provided by SessionManager; omitted in tests that construct Session
   // directly, in which case /sessions emits a not-available notice.
+  // Runs `/hydra schedule` and returns the text to show.
+  scheduleCommand?: (
+    session: { sessionId: string; agentId: string; cwd: string },
+    args: string,
+  ) => Promise<string>;
   listSessions?: () => Promise<{ sessionId: string; title?: string; cwd: string; agentId?: string; currentModel?: string }[]>;
   // Registry of commands that running extensions/transformers have
   // registered via hydra-acp/commands/register. Read by
@@ -819,6 +825,9 @@ interface UserPromptQueueEntry {
   emitterName?: string;
   chainStartIdx?: number;
   agentContext?: string;
+  // Sent by the scheduler. Never written to the queue store, so a restart
+  // cannot run it twice.
+  scheduled?: { ancillary: boolean };
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
 }
@@ -1405,6 +1414,7 @@ export class Session {
     | undefined;
   private departureNoteSent = false;
   private listSessions: SessionInit["listSessions"];
+  private scheduleCommand: SessionInit["scheduleCommand"];
   private logger: SessionInit["logger"];
   private transformChain: TransformerRef[];
   private extensionCommands: ExtensionCommandRegistry | undefined;
@@ -1724,6 +1734,7 @@ export class Session {
     this.elicitationForms = init.elicitationForms;
     this.availableAgentsFn = init.availableAgents;
     this.listSessions = init.listSessions;
+    this.scheduleCommand = init.scheduleCommand;
     this.logger = init.logger;
     this.transformChain = init.transformChain ?? [];
     this.extensionCommands = init.extensionCommands;
@@ -3974,18 +3985,85 @@ export class Session {
       extractHydraMeta(
         ((params ?? {}) as { _meta?: Record<string, unknown> })._meta,
       ).ancillary === true;
-    if (!ancillary && this._interactive !== true) {
-      this._interactive = true;
-      this.cancelOrphanTimer();
-      for (const handler of this.interactiveHandlers) {
-        try {
-          handler(true);
-        } catch {
-          // Persistence is best-effort; never break the prompt path.
-        }
-      }
+    if (!ancillary) {
+      this.promoteInteractive();
     }
     return this.enqueueUserPrompt(client, params, messageId, sentBy, opts);
+  }
+
+  promoteInteractive(): void {
+    if (this._interactive === true) {
+      return;
+    }
+    this._interactive = true;
+    this.cancelOrphanTimer();
+    for (const handler of this.interactiveHandlers) {
+      try {
+        handler(true);
+      } catch {
+        // Persistence is best-effort; never break the prompt path.
+      }
+    }
+  }
+
+  // A prompt the daemon sends on its own behalf, with no client attached.
+  runScheduledPrompt(
+    text: string,
+    opts: { ancillary: boolean },
+  ): ScheduledPromptHandle {
+    if (this.closing) {
+      throw withCode(
+        new Error("session is closing; new prompts cannot be accepted"),
+        JsonRpcErrorCodes.SessionClosing,
+      );
+    }
+    const messageId = generateMessageId();
+    const prompt = [{ type: "text", text }];
+    this.maybeSeedTitleFromPrompt({ prompt });
+    this._firstPromptSeeded = true;
+    if (!opts.ancillary) {
+      this.promoteInteractive();
+    }
+    const clientId = `hydra-schedule_${messageId}`;
+    const done = new Promise<{ stopReason?: string }>((resolve, reject) => {
+      const entry: UserPromptQueueEntry = {
+        kind: "user",
+        messageId,
+        originator: { clientId, name: "hydra-scheduler" },
+        clientId,
+        prompt,
+        enqueuedAt: Date.now(),
+        cancelled: false,
+        scheduled: { ancillary: opts.ancillary },
+        resolve: (value) => resolve((value ?? {}) as { stopReason?: string }),
+        reject,
+      };
+      this.promptQueue.push(entry);
+      this.broadcastQueueAdded(entry);
+    });
+    void this.drainQueue();
+    const isRunning = (): boolean => this.currentEntry?.messageId === messageId;
+    return {
+      done,
+      isRunning,
+      isBlocked: () =>
+        isRunning() &&
+        this.permissionCallbacks.size + this.elicitationCallbacks.size > 0,
+      cancel: async () => {
+        if (isRunning()) {
+          await this.cancelCurrentTurn("hydra-scheduler");
+          return;
+        }
+        this.cancelQueuedPrompt(messageId);
+      },
+      reveal: () => this.promoteInteractive(),
+    };
+  }
+
+  private get scheduledTurn(): { ancillary: boolean } | undefined {
+    return this.currentEntry?.kind === "user"
+      ? this.currentEntry.scheduled
+      : undefined;
   }
 
   // DEVIATION FROM RFD #533: this broadcast is deliberately deferred
@@ -5986,6 +6064,10 @@ export class Session {
         JsonRpcErrorCodes.SessionNotFound,
       );
     }
+    await this.cancelCurrentTurn(clientId);
+  }
+
+  private async cancelCurrentTurn(clientId: string): Promise<void> {
     // A cancel against a live requested turn otherwise leaves zero trace in
     // the daemon log: the unsolicited-turn close no-ops silently, the
     // tool-call sweep is skipped, and the agent forward is fire-and-forget.
@@ -7490,6 +7572,9 @@ export class Session {
       this._readAt = Math.min(this._lastTurnEndedAt ?? this.createdAt, now - 1);
     }
     this._lastTurnEndedAt = now;
+    if (this.scheduledTurn?.ancillary) {
+      this._readAt = now;
+    }
     this.fireReadState();
     this.captureUpstreamBaseline();
   }
@@ -8211,6 +8296,8 @@ export class Session {
           return this.runTagCommand(first === "untag", remainder);
         case "priority":
           return this.runPriorityCommand(remainder);
+        case "schedule":
+          return this.runScheduleSlashCommand(remainder);
         case "compact":
           return inline ? this.runCompactCommandInline(remainder) : this.runCompactCommand(remainder);
         case "uncompact":
@@ -8287,7 +8374,7 @@ export class Session {
   ): Promise<unknown> {
     const entry = this.extensionCommands?.get(name);
     if (!entry) {
-      return this.emitExtensionReply(
+      return this.failExtensionCommand(
         `extension "${name}" is no longer connected`,
       );
     }
@@ -8300,7 +8387,7 @@ export class Session {
     // gets the "unknown verb" error below.
     if (!entry.commands.some((c) => c.verb === verb)) {
       const verbs = entry.commands.map((c) => c.verb).join(", ");
-      return this.emitExtensionReply(
+      return this.failExtensionCommand(
         `/hydra ${name}${verb ? ` ${verb}` : ""}: unknown verb (known: ${verbs || "(none)"})`,
       );
     }
@@ -8360,7 +8447,7 @@ export class Session {
       }
       reply = result;
     } catch (err) {
-      return this.emitExtensionReply(
+      return this.failExtensionCommand(
         `${name} ${verb}: ${(err as Error).message}`,
       );
     } finally {
@@ -8421,6 +8508,14 @@ export class Session {
     return true;
   }
 
+  // A person reads the reply; a scheduled run has to record a failure.
+  private failExtensionCommand(text: string): unknown {
+    if (this.scheduledTurn) {
+      throw new Error(text);
+    }
+    return this.emitExtensionReply(text);
+  }
+
   private emitExtensionReply(text: string): unknown {
     this.recordAndBroadcast("session/update", {
       sessionId: this.upstreamSessionId,
@@ -8431,6 +8526,22 @@ export class Session {
       },
     });
     return { stopReason: "end_turn" };
+  }
+
+  private async runScheduleSlashCommand(args: string): Promise<unknown> {
+    try {
+      if (!this.scheduleCommand) {
+        throw new Error("scheduling is not available");
+      }
+      return this.emitExtensionReply(
+        await this.scheduleCommand(
+          { sessionId: this.sessionId, agentId: this.agentId, cwd: this.cwd },
+          args,
+        ),
+      );
+    } catch (err) {
+      return this.failExtensionCommand((err as Error).message);
+    }
   }
 
   private async handleSessionsCommand(): Promise<unknown> {
@@ -10845,7 +10956,12 @@ export class Session {
     opts: { fromAgent?: boolean } = {},
   ): Promise<unknown> {
     const initialClients = [...this.clients.values()];
-    if (initialClients.length === 0) {
+    // A scheduled turn runs unattended, so the request waits for someone.
+    const hold = opts.fromAgent === true ? this.scheduledTurn : undefined;
+    if (hold?.ancillary) {
+      this.promoteInteractive();
+    }
+    if (initialClients.length === 0 && !hold) {
       throw withCode(
         new Error("no clients attached to handle permission request"),
         JsonRpcErrorCodes.PermissionDenied,
@@ -10934,6 +11050,9 @@ export class Session {
             if (!isAbstention(err)) {
               lastRealErr = err;
             }
+            if (hold && lastRealErr === undefined) {
+              return;
+            }
             if (outstanding === 0 && !settled && !dropped) {
               const finalErr =
                 lastRealErr ??
@@ -10989,7 +11108,15 @@ export class Session {
     // Nobody can show a form. With a person behind some client the question
     // goes to chat as text; with nobody there it waits for one to attach.
     let holding = false;
-    if (initialClients.length === 0) {
+    const scheduled = this.scheduledTurn;
+    if (scheduled?.ancillary) {
+      this.promoteInteractive();
+    }
+    if (initialClients.length === 0 && scheduled) {
+      this.recordElicitationText(
+        `${formatElicitationQuestion(params)}\n_Waiting for a client to answer. Open this session in one that can show forms, or reply here._`,
+      );
+    } else if (initialClients.length === 0) {
       const nobodyHere =
         this._interactive !== false && !allClients.some((c) => isClientPresent(c));
       if (!nobodyHere) {
@@ -11088,7 +11215,7 @@ export class Session {
             if (typeof action !== "string") {
               // A client whose catch-all answers every unknown method with a
               // result-shaped error is abstaining, not voting.
-              if (outstanding === 0) {
+              if (outstanding === 0 && !scheduled) {
                 settle(() => {
                   this.recordElicitationText(formatElicitationOutcome(params, { action: "cancel" }, undefined));
                   resolve({ action: "cancel" });
@@ -11104,7 +11231,7 @@ export class Session {
               dropped = true;
               return;
             }
-            if (outstanding === 0 && !dropped) {
+            if (outstanding === 0 && !dropped && !scheduled) {
               settle(() => {
                 this.recordElicitationText(formatElicitationOutcome(params, { action: "cancel" }, undefined));
                 resolve({ action: "cancel" });
@@ -11414,7 +11541,7 @@ export class Session {
   private persistRewrite(): void {
     const entries: PersistedQueueEntry[] = [];
     for (const entry of this.promptQueue) {
-      if (entry.kind !== "user" || entry.cancelled) continue;
+      if (entry.kind !== "user" || entry.cancelled || entry.scheduled) continue;
       entries.push(this.persistedFromEntry(entry));
     }
     const sessionId = this.sessionId;

@@ -23,6 +23,7 @@ import {
 import { PhaseTimer } from "./phase-timer.js";
 import { withSelfSessionEnv } from "./scrub-env.js";
 import {
+  type SessionInit,
   HYDRA_SESSION_PREFIX,
   Session,
   extractPromptText,
@@ -1234,6 +1235,21 @@ export class SessionManager {
     this.logger?.info(msg);
   }
 
+  // Set by the daemon once the scheduler exists.
+  scheduleCommand?: NonNullable<SessionInit["scheduleCommand"]>;
+  // Sessions the GC must keep, such as the target of a schedule.
+  isPinned?: (sessionId: string) => boolean;
+
+  private readonly runScheduleCommand: NonNullable<SessionInit["scheduleCommand"]> = (
+    session,
+    args,
+  ) => {
+    if (!this.scheduleCommand) {
+      return Promise.reject(new Error("scheduling is not available"));
+    }
+    return this.scheduleCommand(session, args);
+  };
+
   async create(params: CreateSessionParams): Promise<Session> {
     params = { ...params, cwd: nativeCwd(expandHome(params.cwd)) };
     // Canonicalize the caller-supplied agentId to the registry's id
@@ -1343,6 +1359,7 @@ export class SessionManager {
         ? { mintMcpServersForSwap: params.mintMcpServersForSwap }
         : {}),
       listSessions: () => this.list(),
+      scheduleCommand: this.runScheduleCommand,
       availableAgents: () => this.agentCatalog,
       historyStore: this.histories,
       historyMaxEntries: this.sessionHistoryMaxEntries,
@@ -1690,6 +1707,7 @@ export class SessionManager {
         ? { mintMcpServersForSwap: params.mintMcpServersForSwap }
         : {}),
       listSessions: () => this.list(),
+      scheduleCommand: this.runScheduleCommand,
       availableAgents: () => this.agentCatalog,
       historyStore: this.histories,
       historyMaxEntries: this.sessionHistoryMaxEntries,
@@ -1869,6 +1887,7 @@ export class SessionManager {
         ? { mintMcpServersForSwap: params.mintMcpServersForSwap }
         : {}),
       listSessions: () => this.list(),
+      scheduleCommand: this.runScheduleCommand,
       availableAgents: () => this.agentCatalog,
       historyStore: this.histories,
       historyMaxEntries: this.sessionHistoryMaxEntries,

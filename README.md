@@ -317,6 +317,23 @@ verbatim, and what context window to assume for an unfamiliar model all live
 under `compaction` in `~/.hydra-acp/config.json`. `hydra-acp config get
 compaction` prints them.
 
+## Schedules
+
+Have a prompt sent later, or on a repeat. The daemon owns the schedule, so it
+survives restarts and needs no client open.
+
+```
+hydra schedule add --daily 09:00 "summarize open PRs"      # new session each time
+hydra schedule add --in 2h --session <id> "check the build"
+hydra schedule list
+hydra schedule runs <id>
+```
+
+Inside a session, `/hydra schedule --at 17:00 check the build` comes back to
+that session. Agents get `schedule_*` MCP tools, and the bundled
+`hydra-acp-schedule` skill covers those without MCP. A run that needs a
+permission answer waits until you attach.
+
 ## CLI
 
 Four of these carry most of the daily traffic:

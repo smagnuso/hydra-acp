@@ -86,6 +86,7 @@ import {
   runRegistryPin,
 } from "./cli/commands/agents.js";
 import { runAgentAuth } from "./cli/commands/agent-auth.js";
+import { runSchedules } from "./cli/commands/schedules.js";
 import { splitNameFromLogTailArgs } from "./cli/commands/log-tail.js";
 import {
   runAuthList,
@@ -1031,6 +1032,10 @@ async function main(): Promise<void> {
       process.exit(2);
       return;
     }
+    case "schedule":
+    case "schedules":
+      await runSchedules(positional, flags);
+      return;
     case "config": {
       const sub = positional[1];
       if (sub === undefined || sub === "list") {
@@ -1538,6 +1543,7 @@ function printHelp(subcommand?: string): void {
     [AGENT, "  hydra-acp agent sync <id>                   Spawn <id> just long enough to ACP session/list it, then persist any sessions it remembers (across every cwd) as cold rows in `session list`"],
     [AGENT, "  hydra-acp agent log <id> [-f] [-n N]         Tail or follow an agent's spawn/stderr log"],
     [AGENT, "  hydra-acp agent auth <id>                      Run the auth flow for <id>"],
+    [SKILL, "  hydra-acp schedule [list|add|show|runs|run|enable|disable|cancel|rm]  Send prompts later or on a repeat"],
     [SKILL, "  hydra-acp skill [list]                      Show the bundled agent skills and whether they're installed"],
     [SKILL, "  hydra-acp skill install [<name>...] [--dir <path>] [--force]  Symlink bundled skills into ~/.agents/skills, plus ~/.claude/skills if ~/.claude exists (or just into <path>)"],
     [SKILL, "  hydra-acp skill uninstall [<name>...] [--dir <path>] [--force]  Remove those links"],

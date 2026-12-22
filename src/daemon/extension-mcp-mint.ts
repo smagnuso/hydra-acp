@@ -18,6 +18,7 @@
 import { randomBytes } from "node:crypto";
 import type { Session } from "../core/session.js";
 import type { ExtensionMcpRegistry } from "../core/extension-mcp.js";
+import { SCHEDULE_MCP_NAME } from "./mcp/schedule-server.js";
 import type { McpTokenRegistry } from "./mcp/token-registry.js";
 
 // Build a callback suitable for SessionInit.mintMcpServersForSwap. The
@@ -116,6 +117,8 @@ export interface ExtensionMcpMintDeps {
   extensionMcp?: ExtensionMcpRegistry;
   mcpTokenRegistry?: McpTokenRegistry;
   getDaemonOrigin?: () => string;
+  // Also hand the agent the daemon's schedule tools, under the same token.
+  scheduleMcp?: boolean;
 }
 
 export interface ExtensionMcpMintResult {
@@ -128,13 +131,15 @@ export function mintExtensionMcpDescriptors(
   deps: ExtensionMcpMintDeps,
 ): ExtensionMcpMintResult | undefined {
   if (
-    deps.extensionMcp === undefined ||
     deps.mcpTokenRegistry === undefined ||
     deps.getDaemonOrigin === undefined
   ) {
     return undefined;
   }
-  const extNames = deps.extensionMcp.list();
+  const extNames = [
+    ...(deps.scheduleMcp ? [SCHEDULE_MCP_NAME] : []),
+    ...(deps.extensionMcp?.list() ?? []),
+  ];
   if (extNames.length === 0) {
     return undefined;
   }

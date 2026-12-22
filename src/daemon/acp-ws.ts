@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
 import { nanoid } from "nanoid";
 import { JsonRpcConnection } from "../acp/connection.js";
+import type { ProcessConnections } from "./process-connections.js";
 import { collapseUsage } from "../core/usage-collapse.js";
 import { wsToMessageStream } from "../acp/ws-stream.js";
 import {
@@ -119,6 +120,10 @@ export interface AcpWsDeps {
   // the connection token. Enables kind-based method gating and version
   // reporting back to extension/transformer managers.
   processRegistry?: ProcessTokenRegistry;
+  // Offer every session the daemon's schedule tools.
+  scheduleMcp?: boolean;
+  // Tracks extension and transformer connections for daemon notifications.
+  processConnections?: ProcessConnections;
   // Callbacks for version reporting after a process calls initialize with
   // clientInfo.version. Called at most once per connection.
   onExtensionVersion?: (name: string, version: string) => void;
@@ -270,7 +275,7 @@ function requireLiveSession(
 // in, abandon the mint on failure, bind it to the session on success,
 // then wire default transformers. Callers pass any per-site resurrect
 // extras (e.g. onInstallProgress) merged into resurrectParams.
-async function resurrectFromDisk(
+export async function resurrectFromDisk(
   deps: AcpWsDeps,
   resurrectParams: ResurrectParams,
 ): Promise<Session> {
@@ -390,6 +395,9 @@ export function registerAcpWsEndpoint(
       : rawStream;
     const connection = new JsonRpcConnection(stream);
     targetBox.connection = connection;
+    if (processIdentity && processIdentity.kind !== "script") {
+      deps.processConnections?.add(processIdentity.name, connection);
+    }
     const state: ClientState = {
       clientId,
       processIdentity,
@@ -3617,7 +3625,7 @@ function buildInitializeResult(): InitializeResult {
 // session. Resurrect doesn't carry a transformer chain (ResurrectParams
 // has none), so without this the session runs chain-free after a daemon
 // restart until the next session/new.
-function wireDefaultTransformers(
+export function wireDefaultTransformers(
   session: Session,
   deps: { manager?: SessionManager; transformers?: TransformerManager },
 ): void {
@@ -3655,7 +3663,7 @@ function wireDefaultTransformers(
 // message is bounded by an LLM turn (seconds), so a transformer's
 // millisecond-scale state check + transformer/attach round-trip is
 // well ahead of the first observable event.
-function broadcastSessionStarting(
+export function broadcastSessionStarting(
   sessionId: string,
   deps: { transformers?: TransformerManager },
 ): void {

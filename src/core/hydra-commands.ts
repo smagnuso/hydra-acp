@@ -108,6 +108,13 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
     description:
       "List or set an agent-advertised configOption (model, mode, effort, etc.). With no args, lists all options; with <id>, shows its choices; with <id> <value>, applies it.",
   },
+  {
+    verb: "schedule",
+    name: "hydra schedule",
+    argsHint: "[--new] <when> <prompt> | list | run <id> | rm <id>",
+    description:
+      "Send a prompt to this session later or on a repeat (--in 2h, --at 17:00, --daily 09:00, --weekdays 09:00, --cron \"…\"); --new starts a fresh session each time.",
+  },
 ];
 
 const VERB_INDEX = new Map(HYDRA_COMMANDS.map((c) => [c.verb, c]));

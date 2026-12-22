@@ -10,6 +10,7 @@ export interface ParsedArgs {
 // omitted so the parser slurps the next token as their value.
 const KNOWN_BOOLEAN_FLAGS = new Set([
   "all",
+  "ancillary",
   "dangerously-skip-permissions",
   "detach",
   "diff",
@@ -59,11 +60,21 @@ const KNOWN_BOOLEAN_FLAGS = new Set([
 // the top-level parseArgs still sees them in its flags map and we don't
 // want validateKnownFlags to reject them.
 const KNOWN_VALUE_FLAGS = new Set([
+  "after-runs",
   "agent",
   "args",
+  "at",
   "columns",
   "command",
+  "cron",
   "cwd",
+  "daily",
+  "in",
+  "until",
+  "timeout",
+  "title",
+  "tz",
+  "weekdays",
   // `session list --dir <path>`: scope the listing to a directory
   // subtree. Distinct from --cwd, which SETS a session's directory.
   "dir",

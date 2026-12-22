@@ -122,6 +122,9 @@ export async function sweepNonInteractiveSessions(
         continue;
       }
     }
+    if (opts.manager.isPinned?.(row.sessionId)) {
+      continue;
+    }
     const lastUsedMs = Date.parse(row.updatedAt);
     if (!Number.isFinite(lastUsedMs)) {
       continue;

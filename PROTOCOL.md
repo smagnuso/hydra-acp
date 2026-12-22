@@ -1038,6 +1038,65 @@ The cursor is a `seq`, the same one carried on replayed frames (see `afterSeq` o
 - `400` — `beforeSeq` missing or not a number, or `turns` not a positive integer.
 - `404` — session unknown.
 
+### Schedules
+
+A schedule is a stored prompt the daemon sends later, once or repeatedly, to a new or an existing session. Each firing is a run. Definitions and the last 50 runs live in `~/.hydra-acp/schedules/<id>.json` and survive restarts.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /v1/schedules` | `{ schedules: [...] }` |
+| `POST /v1/schedules` | Create. `201` with the schedule. |
+| `GET /v1/schedules/:id` | One schedule. |
+| `PATCH /v1/schedules/:id` | Change `title`, `prompt`, `target`, `triggers`, `enabled`, `ancillary`, `timeoutMinutes`, `disableAfterRuns`, `disableAfterDate` or `_meta`. Supplied arrays and objects replace the old value. |
+| `DELETE /v1/schedules/:id` | `204`. Cancels a run in progress. |
+| `POST /v1/schedules/:id/run` | Run now. Body `{ idempotencyKey? }`. `202 { runId, sessionId }`; `409` while a run is in progress or the owner is not running. |
+| `GET /v1/schedules/:id/runs` | `{ runs: [...] }`, oldest first. |
+| `POST /v1/schedules/:id/runs/:runId/cancel` | `202`. |
+
+Create body:
+
+```jsonc
+{
+  "prompt": "summarize open PRs",
+  "title": "PR summary",                  // optional
+  "target": { "new": { "agentId": "…", "cwd": "…", "model": "…", "config": {} } },
+  // or     { "sessionId": "hydra_session_…" }
+  "triggers": [
+    { "kind": "cron", "expression": "0 9 * * 1-5", "timeZone": "Europe/Berlin", "misfire": "runOnce" },
+    { "kind": "at", "time": "2026-03-02T17:00:00+01:00" }
+  ],
+  "enabled": true,
+  "ancillary": false,
+  "timeoutMinutes": 120,
+  "disableAfterRuns": 10,
+  "disableAfterDate": "…",
+  "createdBySession": "hydra_session_…",  // informational
+  "_meta": {}
+}
+```
+
+- **Owner** comes from the token: an extension or transformer process token makes that process the owner, any other token makes it `user`, and the MCP tools make it the calling session. Only the owner or the user may patch, delete or cancel. Any caller may read and run now.
+- **Cron** has five fields. Day-of-month and day-of-week are OR'd when both are restricted; a local minute skipped by daylight saving does not fire, a repeated one fires for each instant. A schedule with no triggers runs only by hand.
+- **Missed times** follow `misfire`: `runOnce` (default) makes one catch-up run, `skip` drops them.
+- **Overlap:** a firing is skipped while the previous run is in progress.
+- **Cleanup:** a schedule with only `at` triggers that have all fired, and whose last run completed, is removed 3 days later. Failed and cancelled ones stay.
+- **Unattended runs** hold permission requests and forms until a client attaches and answers, including when every attached client abstains.
+- **Timeout:** a run is cancelled and failed after `timeoutMinutes` (default 120) of turn time, not counting time blocked on the user.
+- **`ancillary`** sends the prompt without making the session interactive or unread. A new session is created with `interactive: false`. A run that fails or blocks makes it interactive.
+- **Restart:** a run that was in progress is marked failed and not repeated. Scheduled prompts are never written to the persisted prompt queue.
+- **Owner not running:** an extension's firing waits for it to connect (and, when the prompt is its own `/hydra` command, to register it), then follows `misfire`. A disabled or removed owner suspends the schedule; re-enabling resumes from now.
+- **Target deleted:** the run fails and the schedule is suspended. A targeted session is exempt from session GC.
+
+The owning process gets a best-effort notification on its `/acp` connection:
+
+```jsonc
+// hydra-acp/schedule/run_changed
+{ "scheduleId": "…", "runId": "…", "sessionId": "…", "status": "running" }
+// later "completed", "failed" or "cancelled" (with "error"), or "suspended"
+```
+
+`running` is sent before the prompt.
+
 ### Attention
 
 The daemon maintains a per-session set of **attention flags** — entries that mean "the user owes this session a response." A flag carries an opaque, raiser-defined payload that holds the state needed to render the attention UI. The daemon ORs the presence of any flag (alongside an in-flight `session/request_permission`) into [`awaitingInput`](#on-sessionlist-entries-_metahydra-acp) so the picker (and any other client) lights up regardless of which mechanism flagged the session.
@@ -1618,6 +1677,10 @@ Extension-contributed MCP server, registered via the [`hydra-acp/mcp_tools/regis
 Neither route is intended for human callers. They exist so spawned agents can talk MCP back into the daemon: the daemon injects the appropriate `mcpServers` descriptor into the agent's `session/new` params, and the agent calls these routes as it would any other MCP server.
 
 ---
+
+#### `POST/GET/DELETE /mcp/hydra-acp-schedule`
+
+Offered to every new session under its per-session MCP token. Tools: `schedule_create` (`prompt`, one of `in` / `at` / `daily` / `weekdays` / `cron`, optional `time_zone`, `new_session`, `title`), `schedule_list`, `schedule_delete`. An agent can schedule into its own session or a new one, never another existing session.
 
 ## ACP wire protocol
 

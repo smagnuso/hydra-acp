@@ -32,6 +32,13 @@ import {
   setAgentPruneLogger,
 } from "../core/agent-prune.js";
 import { startAgentSyncScheduler } from "../core/agent-sync-scheduler.js";
+import { Scheduler } from "../core/schedule/scheduler.js";
+import { runScheduleCommand } from "../core/schedule/slash.js";
+import { ScheduleStore } from "../core/schedule/store.js";
+import { ProcessConnections } from "./process-connections.js";
+import { registerScheduleMcpRoutes } from "./mcp/schedule-server.js";
+import { registerScheduleRoutes } from "./routes/schedules.js";
+import { createScheduleHost } from "./schedule-host.js";
 import { startSessionGc } from "../core/session-gc.js";
 import { HYDRA_VERSION } from "../core/hydra-version.js";
 import { computeConfigDigest } from "../core/config-digest.js";
@@ -61,7 +68,7 @@ import { PeerHealthTracker } from "./peer-health.js";
 import { PeerStore } from "../core/peer-store.js";
 import { installGlobalTlsTrust, loadPinsFromPeerStore } from "../core/tls-trust.js";
 import { registerProcessTokenRoutes } from "./routes/process-tokens.js";
-import { registerAcpWsEndpoint } from "./acp-ws.js";
+import { type AcpWsDeps, registerAcpWsEndpoint } from "./acp-ws.js";
 import { McpTokenRegistry } from "./mcp/token-registry.js";
 import { registerStdinMcpRoutes } from "./mcp/stdin-server.js";
 import { registerRecallMcpRoutes } from "./mcp/recall-server.js";
@@ -352,6 +359,7 @@ export async function startDaemon(
       extensionMcp,
       mcpTokenRegistry,
       getDaemonOrigin,
+      scheduleMcp: true,
     },
     peerStore,
     foreignSessionCache,
@@ -411,7 +419,8 @@ export async function startDaemon(
     mcpTokenRegistry,
     extensionMcp,
   );
-  registerAcpWsEndpoint(app, {
+  const processConnections = new ProcessConnections();
+  const acpDeps: AcpWsDeps = {
     validator,
     manager,
     defaultAgent: config.defaultAgent,
@@ -426,6 +435,39 @@ export async function startDaemon(
     getDaemonOrigin,
     registry,
     foreignSessions,
+    processConnections,
+    scheduleMcp: true,
+  };
+  registerAcpWsEndpoint(app, acpDeps);
+
+  registerScheduleMcpRoutes(app, mcpTokenRegistry, () => scheduler);
+  const scheduler = new Scheduler({
+    store: new ScheduleStore(),
+    host: createScheduleHost({
+      acp: acpDeps,
+      extensions,
+      transformers,
+      extensionCommands,
+      connections: processConnections,
+      defaults: () => ({
+        agentId: liveConfig.defaultAgent,
+        cwd: liveConfig.defaultCwd,
+      }),
+    }),
+    log: (message) => app.log.warn(message),
+  });
+  manager.isPinned = (sessionId) => scheduler.targetsSession(sessionId);
+  manager.scheduleCommand = (session, args) =>
+    runScheduleCommand(scheduler, session, args);
+  registerScheduleRoutes(app, {
+    scheduler,
+    resolveSession: async (id) => {
+      const canonical = await manager.resolveCanonicalId(id);
+      if (canonical && (manager.get(canonical) || (await manager.hasRecord(canonical)))) {
+        return canonical;
+      }
+      return undefined;
+    },
   });
 
   // Plain-HTTP listener placement:
@@ -521,6 +563,10 @@ export async function startDaemon(
     );
   });
 
+  await scheduler.start().catch((err: unknown) => {
+    app.log.warn(`scheduler failed to start: ${(err as Error).message}`);
+  });
+
   // Fire-and-forget: resume any in-flight compactions from the prior
   // daemon run. Sequential iteration avoids a startup thundering herd.
   void manager.resumePendingCompactions().catch((err: unknown) => {
@@ -614,6 +660,7 @@ export async function startDaemon(
         app.log.warn(`shutdown step ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     };
+    await safeStep("scheduler.stop", () => scheduler.stop());
     await safeStep("sessionTokenStore.flush", () => sessionTokenStore.flush());
     await safeStep("extensions.stop", () => extensions.stop());
     await safeStep("transformers.stop", () => transformers.stop());
