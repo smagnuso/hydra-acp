@@ -38,13 +38,29 @@ describe("hydra schedule list", () => {
           { ...base, id: "sched_a", title: "fresh", target: { new: {} }, sessions },
           { ...base, id: "sched_b", title: "same", target: { new: {}, reuse: true }, sessions },
           { ...base, id: "sched_c", title: "unstarted", target: { new: {}, reuse: true } },
+          {
+            ...base,
+            id: "sched_d",
+            title: "owned",
+            owner: { kind: "session", sessionId: "hydra_session_kept" },
+            target: { new: {}, reuse: true },
+            sessions,
+          },
+          {
+            ...base,
+            id: "sched_e",
+            title: "asked",
+            createdBySession: "hydra_session_kept",
+            target: { new: {}, reuse: true },
+            sessions,
+          },
         ],
       },
     } as never);
     const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     await runSchedules(["schedule", "list"], {});
     const column = String(out.mock.lastCall![0]).split("\n").map((line) => line.split(/ {2,}/)[2]);
-    expect(column.slice(0, 4)).toEqual(["SESSION", "new", "kept", "-"]);
+    expect(column.slice(0, 6)).toEqual(["SESSION", "new", "kept", "-", "reuse", "reuse"]);
     out.mockRestore();
   });
 });

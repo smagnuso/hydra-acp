@@ -194,13 +194,24 @@ function formatList(schedules: ScheduleView[]): string {
   ]);
 }
 
-// Where the next run goes: "-" is a session of its own that does not exist yet.
+// Where the next run goes: "-" is a session of its own that does not exist yet,
+// "reuse" is the one OWNER already names.
 function sessionLabel(s: ScheduleView): string {
   if (!s.target.reuse) {
     return "new";
   }
   const kept = reusableSession(s);
-  return kept ? stripHydraSessionPrefix(kept) : "-";
+  if (!kept) {
+    return "-";
+  }
+  return kept === ownerSession(s) ? "reuse" : stripHydraSessionPrefix(kept);
+}
+
+function ownerSession(s: ScheduleView): string | undefined {
+  if (s.owner.kind === "session") {
+    return s.owner.sessionId;
+  }
+  return s.owner.kind === "user" ? s.createdBySession : undefined;
 }
 
 function ownerLabel(s: ScheduleView): string {
