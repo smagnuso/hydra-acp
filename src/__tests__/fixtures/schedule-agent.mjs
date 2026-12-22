@@ -88,6 +88,8 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     });
     const answer = await answered;
     say(`ANSWER:${JSON.stringify(answer.result ?? answer.error)}`);
+  } else if (text.includes("reuse tool")) {
+    say(await callSchedule("schedule_create", { prompt: "kept", in: "1h", reuse_session: true }));
   } else if (text.includes("mcp")) {
     say(await callSchedule("schedule_create", { prompt: "later", in: "1h" }));
   } else {

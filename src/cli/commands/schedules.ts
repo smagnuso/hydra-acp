@@ -9,17 +9,19 @@ import {
 } from "../../core/schedule/parse.js";
 import {
   isFinished,
+  reusableSession,
   shortScheduleId,
   type ScheduleRun,
   type ScheduleView,
 } from "../../core/schedule/types.js";
-import { resolveOption } from "../parse-args.js";
+import { stripHydraSessionPrefix } from "../../core/session.js";
+import { flagString, resolveOption } from "../parse-args.js";
 import { daemonFetch } from "./_shared.js";
 
 type Flags = Record<string, string | boolean>;
 
 const USAGE =
-  'Usage: hydra schedule add <when> [--session <id> | --agent <id> --cwd <dir> --model <id>] [--title <t>] [--ancillary] [--timeout <minutes>] [--after-runs <n>] [--until <iso>] "<prompt>"\n' +
+  'Usage: hydra schedule add <when> [--session <id> | --agent <id> --cwd <dir> --model <id> --reuse] [--title <t>] [--ancillary] [--timeout <minutes>] [--after-runs <n>] [--until <iso>] "<prompt>"\n' +
   "       <when>: --in 2h | --at 17:00 | --daily 09:00 | --weekdays 09:00 | --cron \"…\" [--tz <zone>]; none means manual only\n" +
   "       hydra schedule [list|show|runs|run|enable|disable|rm] [<id>] [--json]\n" +
   "       list hides completed one-time schedules unless --all; they are removed after 3 days\n" +
@@ -78,7 +80,7 @@ export async function runSchedules(positional: string[], flags: Flags): Promise<
       expectStatus: 202,
     });
     const started = res.body as { runId: string; sessionId?: string };
-    print(started, `${started.runId} ${started.sessionId ?? ""}\n`);
+    print(started, `${started.runId} ${stripHydraSessionPrefix(started.sessionId ?? "")}\n`);
     return;
   }
   if (sub === "enable" || sub === "disable") {
@@ -135,24 +137,32 @@ async function runAdd(
     const value = resolveOption(flags, name);
     return value === undefined ? undefined : Number(value);
   };
-  const sessionId = resolveOption(flags, "session");
+  // Not resolveOption: an agent's HYDRA_ACP_SESSION would read as --session.
+  const sessionId = flagString(flags, "session");
   const agentId = resolveOption(flags, "agent");
   const model = resolveOption(flags, "model");
+  const reuse = flags.reuse === true;
+  if (reuse && sessionId) {
+    fail("--reuse is for schedules that start their own session; it cannot go with --session");
+  }
   const res = await daemonFetch("/v1/schedules", {
     method: "POST",
     expectStatus: 201,
     body: {
       prompt,
       triggers,
-      target: sessionId
-        ? { sessionId }
+      ...(sessionId
+        ? { continueSession: sessionId }
         : {
-            new: {
-              cwd: resolveOption(flags, "cwd") ?? process.cwd(),
-              ...(agentId !== undefined ? { agentId } : {}),
-              ...(model !== undefined ? { model } : {}),
+            target: {
+              new: {
+                cwd: resolveOption(flags, "cwd") ?? process.cwd(),
+                ...(agentId !== undefined ? { agentId } : {}),
+                ...(model !== undefined ? { model } : {}),
+              },
+              ...(reuse ? { reuse } : {}),
             },
-          },
+          }),
       title: resolveOption(flags, "title"),
       ancillary: flags.ancillary === true,
       timeoutMinutes: number("timeout"),
@@ -171,10 +181,11 @@ function formatList(schedules: ScheduleView[]): string {
     return "Nothing scheduled\n";
   }
   return table([
-    ["ID", "OWNER", "WHEN", "NEXT", "STATE", "TITLE"],
+    ["ID", "OWNER", "SESSION", "WHEN", "NEXT", "STATE", "TITLE"],
     ...schedules.map((s) => [
       shortScheduleId(s.id),
       ownerLabel(s),
+      sessionLabel(s),
       describeTriggers(s),
       formatWhen(s.nextRunAt),
       describeState(s),
@@ -183,12 +194,21 @@ function formatList(schedules: ScheduleView[]): string {
   ]);
 }
 
+// Where the next run goes: "-" is a session of its own that does not exist yet.
+function sessionLabel(s: ScheduleView): string {
+  if (!s.target.reuse) {
+    return "new";
+  }
+  const kept = reusableSession(s);
+  return kept ? stripHydraSessionPrefix(kept) : "-";
+}
+
 function ownerLabel(s: ScheduleView): string {
   if (s.owner.kind === "session") {
-    return s.owner.sessionId;
+    return stripHydraSessionPrefix(s.owner.sessionId);
   }
   if (s.owner.kind === "user") {
-    return s.createdBySession ? `user (${s.createdBySession})` : "user";
+    return s.createdBySession ? `user (${stripHydraSessionPrefix(s.createdBySession)})` : "user";
   }
   return s.owner.name;
 }
@@ -204,7 +224,7 @@ function formatRuns(runs: ScheduleRun[]): string {
       r.catchUp ? "catch-up" : r.origin,
       r.status,
       formatWhen(r.startedAt ?? r.createdAt),
-      r.sessionId ?? "-",
+      r.sessionId ? stripHydraSessionPrefix(r.sessionId) : "-",
       r.error ?? "",
     ]),
   ]);

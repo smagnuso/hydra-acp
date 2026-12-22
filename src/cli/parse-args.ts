@@ -11,6 +11,7 @@ export interface ParsedArgs {
 const KNOWN_BOOLEAN_FLAGS = new Set([
   "all",
   "ancillary",
+  "reuse",
   "dangerously-skip-permissions",
   "detach",
   "diff",

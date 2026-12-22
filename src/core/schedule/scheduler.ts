@@ -5,6 +5,8 @@ import {
   DEFAULT_TIMEOUT_MINUTES,
   FINISHED_RETENTION_MS,
   RUN_HISTORY_LIMIT,
+  SESSION_HISTORY_LIMIT,
+  reusableSession,
   SCHEDULE_ID_PREFIX,
   Schedule,
   ScheduleError,
@@ -14,6 +16,7 @@ import {
   SchedulePatchData,
   ScheduleOwner,
   ScheduleRun,
+  ScheduleTarget,
   ScheduleView,
   Trigger,
   TriggerInput,
@@ -37,6 +40,8 @@ export interface ScheduledPromptHandle {
 
 export interface ScheduledSession {
   sessionId: string;
+  // Set when this run started it.
+  created?: ScheduleTarget["new"];
   run(prompt: string, opts: { ancillary: boolean }): ScheduledPromptHandle;
 }
 
@@ -53,6 +58,8 @@ export interface RunChange {
 }
 
 export interface SchedulerHost {
+  // What an existing session runs with; undefined when there is no such session.
+  describeSession(sessionId: string): Promise<ScheduleTarget["new"] | undefined>;
   openSession(schedule: Schedule, runId: string): Promise<ScheduledSession>;
   ownerState(schedule: Schedule): OwnerState;
   notifyOwner(owner: ScheduleOwner, change: RunChange): void;
@@ -140,7 +147,7 @@ export class Scheduler {
 
   targetsSession(sessionId: string): boolean {
     for (const s of this.schedules.values()) {
-      if ("sessionId" in s.target && s.target.sessionId === sessionId) {
+      if (reusableSession(s) === sessionId) {
         return true;
       }
     }
@@ -154,8 +161,24 @@ export class Scheduler {
     const data = parse(ScheduleInput.safeParse(input));
     checkDate(data.disableAfterDate);
     const at = this.iso();
+    const { continueSession, target: given, ...fields } = data;
+    let target = given;
+    let sessions: Schedule["sessions"];
+    if ((given === undefined) === (continueSession === undefined)) {
+      throw new ScheduleError("give exactly one of target or continueSession", 400);
+    }
+    if (continueSession !== undefined) {
+      const had = await this.opts.host.describeSession(continueSession);
+      if (!had) {
+        throw new ScheduleError(`no session ${continueSession}`, 400);
+      }
+      target = { new: { agentId: had.agentId, cwd: had.cwd }, reuse: true };
+      sessions = [{ sessionId: continueSession, createdAt: at, spec: had, adopted: true }];
+    }
     const schedule: Schedule = {
-      ...data,
+      ...fields,
+      target: target!,
+      ...(sessions ? { sessions } : {}),
       id: `${SCHEDULE_ID_PREFIX}${nanoid(12)}`,
       owner,
       title: data.title ?? data.prompt.split("\n")[0]!.slice(0, 60),
@@ -358,6 +381,12 @@ export class Scheduler {
     let handle: ScheduledPromptHandle;
     try {
       const session = await this.opts.host.openSession(schedule, run.id);
+      if (session.created) {
+        schedule.sessions = [
+          ...(schedule.sessions ?? []),
+          { sessionId: session.sessionId, createdAt: this.iso(), spec: session.created },
+        ].slice(-SESSION_HISTORY_LIMIT);
+      }
       if (this.stopped) {
         return;
       }

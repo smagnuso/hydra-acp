@@ -6,8 +6,12 @@ import {
   SchedulerHost,
   TargetGoneError,
 } from "../core/schedule/scheduler.js";
-import type { Schedule, ScheduleOwner } from "../core/schedule/types.js";
-import type { Session } from "../core/session.js";
+import {
+  reusableSession,
+  type Schedule,
+  type ScheduleOwner,
+} from "../core/schedule/types.js";
+import { stripHydraSessionPrefix, type Session } from "../core/session.js";
 import {
   AcpWsDeps,
   broadcastSessionStarting,
@@ -37,7 +41,7 @@ export function createScheduleHost(deps: ScheduleHostDeps): SchedulerHost {
   const { acp } = deps;
 
   const create = async (schedule: Schedule, runId: string): Promise<Session> => {
-    const spec = "new" in schedule.target ? schedule.target.new : {};
+    const spec = schedule.target.new;
     const defaults = deps.defaults();
     const cwd = expandHome(spec.cwd ?? defaults.cwd);
     const directory = await resolveDirectorySessionDefaults(cwd);
@@ -78,19 +82,57 @@ export function createScheduleHost(deps: ScheduleHostDeps): SchedulerHost {
     }
     const fromDisk = await acp.manager.loadFromDisk(sessionId);
     if (!fromDisk) {
-      throw new TargetGoneError(`target session ${sessionId} no longer exists`);
+      throw new TargetGoneError(`target session ${stripHydraSessionPrefix(sessionId)} no longer exists`);
     }
     return resurrectFromDisk(acp, fromDisk);
   };
 
+  // The session to continue. Undefined means start one.
+  const previous = async (schedule: Schedule): Promise<Session | undefined> => {
+    const sessionId = reusableSession(schedule);
+    if (sessionId === undefined) {
+      return undefined;
+    }
+    try {
+      return await resume(sessionId);
+    } catch (err) {
+      if (err instanceof TargetGoneError && !schedule.sessions!.at(-1)!.adopted) {
+        return undefined;
+      }
+      throw err;
+    }
+  };
+
   return {
+    async describeSession(sessionId) {
+      const found = acp.manager.get(sessionId) ?? (await acp.manager.loadFromDisk(sessionId));
+      if (!found) {
+        return undefined;
+      }
+      return {
+        agentId: found.agentId,
+        cwd: found.cwd,
+        ...(found.currentModel !== undefined ? { model: found.currentModel } : {}),
+      };
+    },
+
     async openSession(schedule, runId): Promise<ScheduledSession> {
-      const session =
-        "sessionId" in schedule.target
-          ? await resume(schedule.target.sessionId)
-          : await create(schedule, runId);
+      // Read first, since the target may be edited while the session starts.
+      const spec = structuredClone(schedule.target.new);
+      const kept = await previous(schedule);
+      const session = kept ?? (await create(schedule, runId));
+      // Values as written where the target gave them, so they compare equal later.
+      const created = kept
+        ? undefined
+        : {
+            agentId: session.agentId,
+            cwd: session.cwd,
+            ...(session.currentModel !== undefined ? { model: session.currentModel } : {}),
+            ...spec,
+          };
       return {
         sessionId: session.sessionId,
+        ...(created ? { created } : {}),
         run: (prompt, opts) => session.runScheduledPrompt(prompt, opts),
       };
     },

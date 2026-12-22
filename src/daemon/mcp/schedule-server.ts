@@ -13,8 +13,8 @@ import {
   localTimeZone,
 } from "../../core/schedule/parse.js";
 import type { Scheduler } from "../../core/schedule/scheduler.js";
-import { shortScheduleId, type ScheduleView } from "../../core/schedule/types.js";
-import type { Session } from "../../core/session.js";
+import { reusableSession, shortScheduleId, type ScheduleView } from "../../core/schedule/types.js";
+import { stripHydraSessionPrefix, type Session } from "../../core/session.js";
 import { extractBearer } from "./bearer.js";
 import {
   disposeBuiltPair,
@@ -26,6 +26,14 @@ import type { McpTokenRegistry } from "./token-registry.js";
 export const SCHEDULE_MCP_NAME = "hydra-acp-schedule";
 const SESSION_READY_TIMEOUT_MS = 10_000;
 
+function targetLabel(s: ScheduleView): string {
+  if (!s.target.reuse) {
+    return "a new session each time";
+  }
+  const kept = reusableSession(s);
+  return kept ? stripHydraSessionPrefix(kept) : "its own session, reused";
+}
+
 function summary(s: ScheduleView) {
   return {
     id: shortScheduleId(s.id),
@@ -33,8 +41,7 @@ function summary(s: ScheduleView) {
     when: describeTriggers(s),
     next_run: s.nextRunAt ?? null,
     state: describeState(s),
-    target:
-      "sessionId" in s.target ? s.target.sessionId : "a new session each time",
+    target: targetLabel(s),
   };
 }
 
@@ -52,13 +59,13 @@ export function buildScheduleMcpServer(
   const owned = (s: ScheduleView, sessionId: string): boolean =>
     (s.owner.kind === "session" && s.owner.sessionId === sessionId) ||
     s.createdBySession === sessionId ||
-    ("sessionId" in s.target && s.target.sessionId === sessionId);
+    reusableSession(s) === sessionId;
 
   server.registerTool(
     "schedule_create",
     {
       description:
-        "Schedule a prompt. Give exactly one of in, at, daily, weekdays or cron. By default it is sent back to this session; set new_session to start a fresh one each time.",
+        "Schedule a prompt. Give exactly one of in, at, daily, weekdays or cron. By default it is sent back to this session; set new_session to start a fresh one each time, or reuse_session to give the schedule a session of its own that every run continues.",
       inputSchema: {
         prompt: z.string().min(1).describe("The text to send when it fires."),
         in: z.string().optional().describe("Once, after a delay such as 30m, 2h or 1d."),
@@ -68,6 +75,7 @@ export function buildScheduleMcpServer(
         cron: z.string().optional().describe("Five-field cron expression."),
         time_zone: z.string().optional().describe("IANA zone; defaults to the daemon's."),
         new_session: z.boolean().optional(),
+        reuse_session: z.boolean().optional(),
         title: z.string().optional(),
       },
     },
@@ -87,9 +95,14 @@ export function buildScheduleMcpServer(
         {
           prompt: args.prompt,
           ...(args.title !== undefined ? { title: args.title } : {}),
-          target: args.new_session
-            ? { new: { agentId: session.agentId, cwd: session.cwd } }
-            : { sessionId: session.sessionId },
+          ...(args.new_session || args.reuse_session
+            ? {
+                target: {
+                  new: { agentId: session.agentId, cwd: session.cwd },
+                  ...(args.reuse_session ? { reuse: true } : {}),
+                },
+              }
+            : { continueSession: session.sessionId }),
           triggers: buildTriggers(timing, args.time_zone ?? localTimeZone()),
           createdBySession: session.sessionId,
         },

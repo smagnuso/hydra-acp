@@ -6,8 +6,9 @@ import {
   localTimeZone,
   parseSlashSchedule,
 } from "./parse.js";
+import { stripHydraSessionPrefix } from "../session.js";
 import type { Scheduler } from "./scheduler.js";
-import { isFinished, shortScheduleId } from "./types.js";
+import { isFinished, reusableSession, shortScheduleId } from "./types.js";
 
 export interface SlashScheduleSession {
   sessionId: string;
@@ -26,10 +27,11 @@ export async function runScheduleCommand(
     const rows = scheduler
       .list()
       .filter((s) => !isFinished(s))
-      .map(
-        (s) =>
-          `- \`${shortScheduleId(s.id)}\` ${s.title} (${describeTriggers(s)}, next ${formatWhen(s.nextRunAt)}, ${describeState(s)})`,
-      );
+      .map((s) => {
+        const kept = reusableSession(s);
+        const where = kept ? `, in ${stripHydraSessionPrefix(kept)}` : "";
+        return `- \`${shortScheduleId(s.id)}\` ${s.title} (${describeTriggers(s)}, next ${formatWhen(s.nextRunAt)}, ${describeState(s)}${where})`;
+      });
     return rows.length === 0 ? "_(Nothing scheduled)_" : rows.join("\n");
   }
   if (command.verb === "rm") {
@@ -38,19 +40,27 @@ export async function runScheduleCommand(
   }
   if (command.verb === "run") {
     const started = await scheduler.runNow(command.id);
-    return `Started ${started.runId}${started.sessionId ? ` in ${started.sessionId}` : ""}.`;
+    return `Started ${started.runId}${started.sessionId ? ` in ${stripHydraSessionPrefix(started.sessionId)}` : ""}.`;
   }
   const schedule = await scheduler.create(
     {
       prompt: command.prompt,
-      target: command.fresh
-        ? { new: { agentId: session.agentId, cwd: session.cwd } }
-        : { sessionId: session.sessionId },
+      ...(command.fresh
+        ? {
+            target: {
+              new: { agentId: session.agentId, cwd: session.cwd },
+              ...(command.reuse ? { reuse: true } : {}),
+            },
+          }
+        : { continueSession: session.sessionId }),
       triggers: buildTriggers(command.flags, command.timeZone ?? localTimeZone()),
       createdBySession: session.sessionId,
     },
     { kind: "user" },
   );
-  const where = command.fresh ? "a new session" : "this session";
+  let where = command.fresh ? "a new session" : "this session";
+  if (command.reuse) {
+    where = "a session of its own, reused each time";
+  }
   return `Next run ${formatWhen(schedule.nextRunAt)} in ${where}. Id \`${shortScheduleId(schedule.id)}\`.`;
 }

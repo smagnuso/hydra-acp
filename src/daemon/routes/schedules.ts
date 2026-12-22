@@ -58,16 +58,15 @@ export function registerScheduleRoutes(
     }
   };
 
-  const checkTarget = async <T extends { target?: unknown }>(body: T): Promise<T> => {
-    const target = body.target as { sessionId?: unknown } | undefined;
-    if (typeof target?.sessionId !== "string") {
+  const resolveContinued = async (body: ScheduleInputData): Promise<ScheduleInputData> => {
+    if (typeof body.continueSession !== "string") {
       return body;
     }
-    const sessionId = await deps.resolveSession(target.sessionId);
+    const sessionId = await deps.resolveSession(body.continueSession);
     if (!sessionId) {
-      throw new ScheduleError(`no session ${target.sessionId}`, 400);
+      throw new ScheduleError(`no session ${body.continueSession}`, 400);
     }
-    return { ...body, target: { ...target, sessionId } };
+    return { ...body, continueSession: sessionId };
   };
 
   const idOf = (request: FastifyRequest): string =>
@@ -106,7 +105,7 @@ export function registerScheduleRoutes(
 
   app.post("/v1/schedules", (request, reply) =>
     handle(reply, async () => {
-      const body = await checkTarget((request.body ?? {}) as ScheduleInputData);
+      const body = await resolveContinued((request.body ?? {}) as ScheduleInputData);
       const schedule = await scheduler.create(
         body,
         ownerFromIdentity(request.authIdentity),
@@ -122,8 +121,7 @@ export function registerScheduleRoutes(
   app.patch("/v1/schedules/:id", (request, reply) =>
     handle(reply, async () => {
       requireOwner(request, idOf(request));
-      const body = await checkTarget((request.body ?? {}) as SchedulePatchData);
-      return scheduler.update(idOf(request), body);
+      return scheduler.update(idOf(request), (request.body ?? {}) as SchedulePatchData);
     }),
   );
 

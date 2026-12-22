@@ -3,6 +3,7 @@ import { z } from "zod";
 export const SCHEDULE_ID_PREFIX = "sched_";
 export const DEFAULT_TIMEOUT_MINUTES = 120;
 export const RUN_HISTORY_LIMIT = 50;
+export const SESSION_HISTORY_LIMIT = 500;
 export const FINISHED_RETENTION_MS = 3 * 24 * 60 * 60_000;
 
 const Misfire = z.enum(["runOnce", "skip"]);
@@ -23,26 +24,28 @@ export const TriggerInput = z.discriminatedUnion("kind", [
   }),
 ]);
 
-export const Target = z.union([
-  z.object({ sessionId: z.string().min(1) }).strict(),
-  z
-    .object({
-      new: z
-        .object({
-          agentId: z.string().optional(),
-          cwd: z.string().optional(),
-          model: z.string().optional(),
-          config: z.record(z.string(), z.string()).optional(),
-        })
-        .strict(),
-    })
-    .strict(),
-]);
+export const Target = z
+  .object({
+    new: z
+      .object({
+        agentId: z.string().optional(),
+        cwd: z.string().optional(),
+        model: z.string().optional(),
+        config: z.record(z.string(), z.string()).optional(),
+      })
+      .strict(),
+    // Each run continues the session the previous one ran in.
+    reuse: z.boolean().optional(),
+  })
+  .strict();
 
 export const ScheduleInput = z.object({
   title: z.string().optional(),
   prompt: z.string().min(1),
-  target: Target,
+  // Exactly one of target or continueSession.
+  target: Target.optional(),
+  // An existing session for every run to continue.
+  continueSession: z.string().min(1).optional(),
   triggers: z.array(TriggerInput).default([]),
   enabled: z.boolean().default(true),
   ancillary: z.boolean().default(false),
@@ -106,6 +109,15 @@ export interface ScheduleRun {
   error?: string;
 }
 
+// A session the schedule runs in, and what it had then.
+export interface ScheduleSessionRecord {
+  sessionId: string;
+  createdAt: string;
+  spec: ScheduleTarget["new"];
+  // Not started by the schedule, so nothing can stand in for it once deleted.
+  adopted?: boolean;
+}
+
 export interface Schedule {
   id: string;
   owner: ScheduleOwner;
@@ -126,6 +138,8 @@ export interface Schedule {
   createdAt: string;
   updatedAt: string;
   runs: ScheduleRun[];
+  // Oldest first. Outlives the run history.
+  sessions?: ScheduleSessionRecord[];
 }
 
 export interface ScheduleView extends Schedule {
@@ -145,6 +159,27 @@ export function isFinished(schedule: Pick<Schedule, "triggers" | "runs">): boole
     schedule.triggers.every((t) => t.kind === "at" && t.nextRunAt === undefined) &&
     schedule.runs.at(-1)?.status === "completed"
   );
+}
+
+// The session the next run continues. Changing a value it was known to have
+// starts a fresh one; filling in one that was unknown does not.
+export function reusableSession(
+  schedule: Pick<Schedule, "target" | "sessions">,
+): string | undefined {
+  const last = schedule.sessions?.at(-1);
+  if (!schedule.target.reuse || !last) {
+    return undefined;
+  }
+  const want = schedule.target.new;
+  const had = last.spec;
+  const differs = (a?: string, b?: string): boolean =>
+    a !== undefined && b !== undefined && a !== b;
+  const changed =
+    differs(want.agentId, had.agentId) ||
+    differs(want.cwd, had.cwd) ||
+    differs(want.model, had.model) ||
+    Object.entries(want.config ?? {}).some(([k, v]) => differs(v, had.config?.[k]));
+  return changed ? undefined : last.sessionId;
 }
 
 export class ScheduleError extends Error {

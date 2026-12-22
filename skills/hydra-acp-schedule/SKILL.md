@@ -42,8 +42,11 @@ One timing flag: `--in 30m|2h|1d`, `--at HH:MM` (or an ISO time),
 `--daily HH:MM`, `--weekdays HH:MM`, or `--cron "m h dom mon dow"`. Add
 `--tz <zone>` if the user means a different time zone from this machine's.
 
+If that session is deleted, the schedule is suspended.
+
 Leave out `--session` to start a fresh session each time, in `--cwd` (default:
-the current directory). `--agent` picks the agent.
+the current directory). `--agent` picks the agent. Add `--reuse` to have every
+run continue the previous run's session, for work that builds on last time.
 
 Write the prompt so it makes sense on its own when it arrives.
 

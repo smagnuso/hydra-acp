@@ -202,7 +202,7 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     const first = await create({ prompt: "one", target: { new: {} } });
     await api("POST", `/v1/schedules/${first.id}/run`, {});
     const [run] = await finished(first.id);
-    const second = await create({ prompt: "two", target: { sessionId: run.sessionId } });
+    const second = await create({ prompt: "two", continueSession: run.sessionId });
     await api("POST", `/v1/schedules/${second.id}/run`, {});
     const [again] = await finished(second.id);
     expect(again.sessionId).toBe(run.sessionId);
@@ -283,7 +283,7 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     const [run] = await finished(s.id);
     const made = (await api("GET", "/v1/schedules")).body.schedules.find((x: any) => x.prompt === "later");
     expect(made?.owner).toEqual({ kind: "session", sessionId: run.sessionId });
-    expect(made?.target).toEqual({ sessionId: run.sessionId });
+    expect(made?.sessions).toMatchObject([{ sessionId: run.sessionId, adopted: true }]);
 
     // An extension acts for the user, so it manages what the agent scheduled; a transformer does not.
     const transformer = handle.processRegistry.mint("middle", "transformer");
@@ -302,13 +302,51 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     expect((await api("GET", `/v1/schedules/${s.id}`)).status).toBe(404);
   });
 
+  it("continues its own session with reuse, until that session is deleted", async () => {
+    const s = await create({ prompt: "again", target: { new: {}, reuse: true } });
+    const runOnce = async (count: number) => {
+      await api("POST", `/v1/schedules/${s.id}/run`, {});
+      return (await finished(s.id, count))[count - 1];
+    };
+    const first = await runOnce(1);
+    expect((await runOnce(2)).sessionId).toBe(first.sessionId);
+    await api("DELETE", `/v1/sessions/${first.sessionId}`);
+    const third = await runOnce(3);
+    expect(third.status).toBe("completed");
+    expect(third.sessionId).not.toBe(first.sessionId);
+    const sessions = (await api("GET", `/v1/schedules/${s.id}`)).body.sessions;
+    expect(sessions.map((x: any) => x.sessionId)).toEqual([first.sessionId, third.sessionId]);
+  });
+
+  it("suspends rather than replace a session it did not start", async () => {
+    const origin = await create({ prompt: "one", target: { new: {} } });
+    await api("POST", `/v1/schedules/${origin.id}/run`, {});
+    const [run] = await finished(origin.id);
+    const s = await create({ prompt: "check it", continueSession: run.sessionId.slice("hydra_session_".length) });
+    expect(s.sessions![0]!.sessionId).toBe(run.sessionId);
+    await api("DELETE", `/v1/sessions/${run.sessionId}`);
+    await api("POST", `/v1/schedules/${s.id}/run`, {});
+    const [gone] = await finished(s.id);
+    expect(gone.status).toBe("failed");
+    expect((await api("GET", `/v1/schedules/${s.id}`)).body.suspended).toContain("no longer exists");
+  });
+
+  it("lets an agent give a schedule a session of its own to reuse", async () => {
+    const s = await create({ prompt: "reuse tool", target: { new: {} } });
+    await api("POST", `/v1/schedules/${s.id}/run`, {});
+    await finished(s.id);
+    const made = (await api("GET", "/v1/schedules")).body.schedules.find((x: any) => x.prompt === "kept");
+    expect(made?.target.reuse).toBe(true);
+    expect(made?.sessions).toBeUndefined();
+  });
+
   it("schedules from the slash command", async () => {
     const s = await create({ prompt: "/hydra schedule --in 1h check it", target: { new: {} } });
     await api("POST", `/v1/schedules/${s.id}/run`, {});
     const [run] = await finished(s.id);
     expect(run.status).toBe("completed");
     const made = (await api("GET", "/v1/schedules")).body.schedules.find((x: any) => x.prompt === "check it");
-    expect(made?.target).toEqual({ sessionId: run.sessionId });
+    expect(made?.sessions).toMatchObject([{ sessionId: run.sessionId, adopted: true }]);
   });
 
   it("records on the session which run created it, live and cold", async () => {

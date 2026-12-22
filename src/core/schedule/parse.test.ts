@@ -21,6 +21,7 @@ describe("schedule input", () => {
     expect(parseSlashSchedule('--new --cron "0 9 * * *" summarize --all')).toEqual({
       verb: "add",
       fresh: true,
+      reuse: false,
       flags: { cron: "0 9 * * *" },
       prompt: "summarize --all",
     });

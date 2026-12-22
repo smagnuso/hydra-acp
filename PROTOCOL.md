@@ -1062,8 +1062,8 @@ Create body:
 {
   "prompt": "summarize open PRs",
   "title": "PR summary",                  // optional
-  "target": { "new": { "agentId": "…", "cwd": "…", "model": "…", "config": {} } },
-  // or     { "sessionId": "hydra_session_…" }
+  "target": { "new": { "agentId": "…", "cwd": "…", "model": "…", "config": {} }, "reuse": false },
+  // or, instead of target: "continueSession": "hydra_session_…",
   "triggers": [
     { "kind": "cron", "expression": "0 9 * * 1-5", "timeZone": "Europe/Berlin", "misfire": "runOnce" },
     { "kind": "at", "time": "2026-03-02T17:00:00+01:00" }
@@ -1078,6 +1078,7 @@ Create body:
 }
 ```
 
+- **Sessions** a schedule runs in are listed, oldest first, in `sessions` (`{ sessionId, createdAt, spec, adopted? }`, the last 500). With `reuse`, a run continues the newest one. It starts a fresh one if `target.new` changes a value in that `spec`, or if a session the schedule started was deleted. `continueSession` makes a `reuse` schedule whose first entry is that session, marked `adopted`: if it is deleted the run fails and the schedule is suspended. The session being reused is exempt from session GC.
 - **Owner** comes from the token: an extension or transformer process token makes that process the owner, any other token makes it `user`, and the MCP tools make it the calling session. Only the owner or the user may patch, delete or cancel, except that any extension may also do so to a session's schedule, since it acts for the user. Any caller may read and run now.
 - **Cron** has five fields. Day-of-month and day-of-week are OR'd when both are restricted; a local minute skipped by daylight saving does not fire, a repeated one fires for each instant. A schedule with no triggers runs only by hand.
 - **Missed times** follow `misfire`: `runOnce` (default) makes one catch-up run, `skip` drops them.
@@ -1088,7 +1089,7 @@ Create body:
 - **`ancillary`** sends the prompt without making the session interactive or unread. A new session is created with `interactive: false`. A run that fails or blocks makes it interactive.
 - **Restart:** a run that was in progress is marked failed and not repeated. Scheduled prompts are never written to the persisted prompt queue.
 - **Owner not running:** an extension's firing waits for it to connect (and, when the prompt is its own `/hydra` command, to register it), then follows `misfire`. A disabled or removed owner suspends the schedule; re-enabling resumes from now.
-- **Target deleted:** the run fails and the schedule is suspended. A targeted session is exempt from session GC.
+- **Adopted session deleted:** the run fails and the schedule is suspended.
 
 The owning process gets a best-effort notification on its `/acp` connection:
 

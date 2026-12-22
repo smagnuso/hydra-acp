@@ -33,6 +33,7 @@ function harness(saved: Schedule[] = []) {
     store,
     now: () => state.now,
     host: {
+      describeSession: async () => ({ agentId: "a", cwd: "/w" }),
       openSession: async () => {
         if (state.gone) {
           throw new TargetGoneError("target session gone");
@@ -174,7 +175,7 @@ describe("scheduler", () => {
     const h = harness();
     h.state.gone = true;
     const { id } = await h.scheduler.create(
-      { ...hourly, target: { sessionId: "s" } },
+      { ...hourly, target: undefined, continueSession: "s" },
       { kind: "user" },
     );
     await h.advance(60 * MINUTE);

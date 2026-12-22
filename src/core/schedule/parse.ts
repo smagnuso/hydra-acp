@@ -127,10 +127,10 @@ export type SlashSchedule =
   | { verb: "list" }
   | { verb: "rm"; id: string }
   | { verb: "run"; id: string }
-  | { verb: "add"; flags: TimingFlags; fresh: boolean; timeZone?: string; prompt: string };
+  | { verb: "add"; flags: TimingFlags; fresh: boolean; reuse: boolean; timeZone?: string; prompt: string };
 
 export const SLASH_USAGE =
-  "usage: /hydra schedule [--new] (--in 2h | --at 17:00 | --daily 09:00 | --weekdays 09:00 | --cron \"…\") <prompt>, or list | run <id> | rm <id>";
+  "usage: /hydra schedule [--new | --reuse] (--in 2h | --at 17:00 | --daily 09:00 | --weekdays 09:00 | --cron \"…\") <prompt>, or list | run <id> | rm <id>";
 
 export function parseSlashSchedule(args: string): SlashSchedule {
   const trimmed = args.trim();
@@ -143,12 +143,19 @@ export function parseSlashSchedule(args: string): SlashSchedule {
   }
   const flags: TimingFlags = {};
   let fresh = false;
+  let reuse = false;
   let timeZone: string | undefined;
   let rest = trimmed;
   for (;;) {
     if (/^--new(\s|$)/.test(rest)) {
       fresh = true;
       rest = rest.slice("--new".length).trimStart();
+      continue;
+    }
+    if (/^--reuse(\s|$)/.test(rest)) {
+      reuse = true;
+      fresh = true;
+      rest = rest.slice("--reuse".length).trimStart();
       continue;
     }
     const flag = /^--(in|at|daily|weekdays|cron|tz)\s+(?:"([^"]*)"|(\S+))\s*/.exec(rest);
@@ -170,6 +177,7 @@ export function parseSlashSchedule(args: string): SlashSchedule {
     verb: "add",
     flags,
     fresh,
+    reuse,
     prompt: rest,
     ...(timeZone !== undefined ? { timeZone } : {}),
   };
