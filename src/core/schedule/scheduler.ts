@@ -5,6 +5,7 @@ import {
   DEFAULT_TIMEOUT_MINUTES,
   FINISHED_RETENTION_MS,
   RUN_HISTORY_LIMIT,
+  SCHEDULE_ID_PREFIX,
   Schedule,
   ScheduleError,
   ScheduleInput,
@@ -155,7 +156,7 @@ export class Scheduler {
     const at = this.iso();
     const schedule: Schedule = {
       ...data,
-      id: `sched_${nanoid(12)}`,
+      id: `${SCHEDULE_ID_PREFIX}${nanoid(12)}`,
       owner,
       title: data.title ?? data.prompt.split("\n")[0]!.slice(0, 60),
       triggers: this.arm(data.triggers),
@@ -208,8 +209,8 @@ export class Scheduler {
     return this.view(schedule);
   }
 
-  async remove(id: string): Promise<void> {
-    this.require(id);
+  async remove(idOrShort: string): Promise<void> {
+    const { id } = this.require(idOrShort);
     for (const [runId, run] of this.active) {
       if (run.scheduleId === id) {
         await this.cancel(id, runId);
@@ -532,7 +533,7 @@ export class Scheduler {
   }
 
   private require(id: string): Schedule {
-    const schedule = this.schedules.get(id);
+    const schedule = this.schedules.get(id) ?? this.schedules.get(`${SCHEDULE_ID_PREFIX}${id}`);
     if (!schedule) {
       throw new ScheduleError(`no schedule ${id}`, 404);
     }

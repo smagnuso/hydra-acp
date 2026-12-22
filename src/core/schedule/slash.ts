@@ -7,7 +7,7 @@ import {
   parseSlashSchedule,
 } from "./parse.js";
 import type { Scheduler } from "./scheduler.js";
-import { isFinished } from "./types.js";
+import { isFinished, shortScheduleId } from "./types.js";
 
 export interface SlashScheduleSession {
   sessionId: string;
@@ -28,13 +28,13 @@ export async function runScheduleCommand(
       .filter((s) => !isFinished(s))
       .map(
         (s) =>
-          `- \`${s.id}\` ${s.title} (${describeTriggers(s)}, next ${formatWhen(s.nextRunAt)}, ${describeState(s)})`,
+          `- \`${shortScheduleId(s.id)}\` ${s.title} (${describeTriggers(s)}, next ${formatWhen(s.nextRunAt)}, ${describeState(s)})`,
       );
     return rows.length === 0 ? "_(Nothing scheduled)_" : rows.join("\n");
   }
   if (command.verb === "rm") {
     await scheduler.remove(command.id);
-    return `Removed ${command.id}.`;
+    return `Removed ${shortScheduleId(command.id)}.`;
   }
   if (command.verb === "run") {
     const started = await scheduler.runNow(command.id);
@@ -52,5 +52,5 @@ export async function runScheduleCommand(
     { kind: "user" },
   );
   const where = command.fresh ? "a new session" : "this session";
-  return `Next run ${formatWhen(schedule.nextRunAt)} in ${where}. Id \`${schedule.id}\`.`;
+  return `Next run ${formatWhen(schedule.nextRunAt)} in ${where}. Id \`${shortScheduleId(schedule.id)}\`.`;
 }

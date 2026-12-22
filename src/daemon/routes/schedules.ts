@@ -49,6 +49,10 @@ export function registerScheduleRoutes(
       return;
     }
     const { owner } = scheduler.get(id);
+    // An extension is the user's own client, and manages what an agent scheduled for them.
+    if (owner.kind === "session" && caller.kind === "extension") {
+      return;
+    }
     if (owner.kind !== caller.kind || !("name" in caller) || !("name" in owner) || owner.name !== caller.name) {
       throw new ScheduleError("only the owner or the user may change this schedule", 403);
     }

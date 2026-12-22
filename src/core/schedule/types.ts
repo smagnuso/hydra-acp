@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+export const SCHEDULE_ID_PREFIX = "sched_";
 export const DEFAULT_TIMEOUT_MINUTES = 120;
 export const RUN_HISTORY_LIMIT = 50;
 export const FINISHED_RETENTION_MS = 3 * 24 * 60 * 60_000;
@@ -153,4 +154,9 @@ export class ScheduleError extends Error {
   ) {
     super(message);
   }
+}
+
+// How an id is shown to people; either form is accepted back.
+export function shortScheduleId(id: string): string {
+  return id.startsWith(SCHEDULE_ID_PREFIX) ? id.slice(SCHEDULE_ID_PREFIX.length) : id;
 }

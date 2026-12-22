@@ -13,7 +13,7 @@ import {
   localTimeZone,
 } from "../../core/schedule/parse.js";
 import type { Scheduler } from "../../core/schedule/scheduler.js";
-import type { ScheduleView } from "../../core/schedule/types.js";
+import { shortScheduleId, type ScheduleView } from "../../core/schedule/types.js";
 import type { Session } from "../../core/session.js";
 import { extractBearer } from "./bearer.js";
 import {
@@ -28,7 +28,7 @@ const SESSION_READY_TIMEOUT_MS = 10_000;
 
 function summary(s: ScheduleView) {
   return {
-    id: s.id,
+    id: shortScheduleId(s.id),
     title: s.title,
     when: describeTriggers(s),
     next_run: s.nextRunAt ?? null,
@@ -126,7 +126,7 @@ export function buildScheduleMcpServer(
         throw new Error("only schedules this session created can be deleted");
       }
       await getScheduler().remove(id);
-      return mcpJsonResult({ deleted: id });
+      return mcpJsonResult({ deleted: shortScheduleId(id) });
     },
   );
   return server;

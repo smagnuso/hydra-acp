@@ -284,6 +284,22 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     const made = (await api("GET", "/v1/schedules")).body.schedules.find((x: any) => x.prompt === "later");
     expect(made?.owner).toEqual({ kind: "session", sessionId: run.sessionId });
     expect(made?.target).toEqual({ sessionId: run.sessionId });
+
+    // An extension acts for the user, so it manages what the agent scheduled; a transformer does not.
+    const transformer = handle.processRegistry.mint("middle", "transformer");
+    expect((await api("PATCH", `/v1/schedules/${made.id}`, { enabled: false }, transformer)).status).toBe(403);
+    const extension = handle.processRegistry.mint("helper", "extension");
+    expect((await api("PATCH", `/v1/schedules/${made.id}`, { enabled: false }, extension)).status).toBe(200);
+    expect((await api("DELETE", `/v1/schedules/${made.id}`, undefined, extension)).status).toBe(204);
+  });
+
+  it("takes an id without its prefix", async () => {
+    const s = await create({ prompt: "x", target: { new: {} } });
+    const short = s.id.slice("sched_".length);
+    expect((await api("GET", `/v1/schedules/${short}`)).body.id).toBe(s.id);
+    expect((await api("PATCH", `/v1/schedules/${short}`, { enabled: false })).status).toBe(200);
+    expect((await api("DELETE", `/v1/schedules/${short}`)).status).toBe(204);
+    expect((await api("GET", `/v1/schedules/${s.id}`)).status).toBe(404);
   });
 
   it("schedules from the slash command", async () => {

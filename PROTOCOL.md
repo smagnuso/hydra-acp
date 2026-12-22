@@ -1054,6 +1054,8 @@ A schedule is a stored prompt the daemon sends later, once or repeatedly, to a n
 | `GET /v1/schedules/:id/runs` | `{ runs: [...] }`, oldest first. |
 | `POST /v1/schedules/:id/runs/:runId/cancel` | `202`. |
 
+Ids are `sched_…`. Every `:id` also accepts the id without the prefix; responses carry the full one.
+
 Create body:
 
 ```jsonc
@@ -1076,7 +1078,7 @@ Create body:
 }
 ```
 
-- **Owner** comes from the token: an extension or transformer process token makes that process the owner, any other token makes it `user`, and the MCP tools make it the calling session. Only the owner or the user may patch, delete or cancel. Any caller may read and run now.
+- **Owner** comes from the token: an extension or transformer process token makes that process the owner, any other token makes it `user`, and the MCP tools make it the calling session. Only the owner or the user may patch, delete or cancel, except that any extension may also do so to a session's schedule, since it acts for the user. Any caller may read and run now.
 - **Cron** has five fields. Day-of-month and day-of-week are OR'd when both are restricted; a local minute skipped by daylight saving does not fire, a repeated one fires for each instant. A schedule with no triggers runs only by hand.
 - **Missed times** follow `misfire`: `runOnce` (default) makes one catch-up run, `skip` drops them.
 - **Overlap:** a firing is skipped while the previous run is in progress.

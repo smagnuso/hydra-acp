@@ -9,6 +9,7 @@ import {
 } from "../../core/schedule/parse.js";
 import {
   isFinished,
+  shortScheduleId,
   type ScheduleRun,
   type ScheduleView,
 } from "../../core/schedule/types.js";
@@ -86,7 +87,7 @@ export async function runSchedules(positional: string[], flags: Flags): Promise<
       body: { enabled: sub === "enable" },
       expectStatus: 200,
     });
-    print(res.body, `${sub}d ${first}\n`);
+    print(res.body, `${sub}d ${shortScheduleId(first!)}\n`);
     return;
   }
   if (sub === "rm" || sub === "remove") {
@@ -94,7 +95,7 @@ export async function runSchedules(positional: string[], flags: Flags): Promise<
       method: "DELETE",
       expectStatus: 204,
     });
-    process.stdout.write(`removed ${first}\n`);
+    process.stdout.write(`removed ${shortScheduleId(first!)}\n`);
     return;
   }
   if (sub === "cancel") {
@@ -162,7 +163,7 @@ async function runAdd(
     },
   });
   const schedule = res.body as ScheduleView;
-  print(schedule, `${schedule.id}  next ${formatWhen(schedule.nextRunAt)}\n`);
+  print(schedule, `${shortScheduleId(schedule.id)}  next ${formatWhen(schedule.nextRunAt)}\n`);
 }
 
 function formatList(schedules: ScheduleView[]): string {
@@ -172,7 +173,7 @@ function formatList(schedules: ScheduleView[]): string {
   return table([
     ["ID", "OWNER", "WHEN", "NEXT", "STATE", "TITLE"],
     ...schedules.map((s) => [
-      s.id,
+      shortScheduleId(s.id),
       ownerLabel(s),
       describeTriggers(s),
       formatWhen(s.nextRunAt),
