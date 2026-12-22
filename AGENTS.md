@@ -28,6 +28,7 @@ checked out locally; fetch from GitHub if you need to read one.
 | [hydra-acp-browser](https://github.com/smagnuso/hydra-acp-browser) | extension | Local web UI: sessions, transcript, composer, permission widgets |
 | [hydra-acp-notifier](https://github.com/smagnuso/hydra-acp-notifier) | extension | Desktop notifications on session events |
 | [hydra-acp-approver](https://github.com/smagnuso/hydra-acp-approver) | extension | Headless permission auto-responder; relies on abstention semantics |
+| [hydra-acp-summarizer](https://github.com/smagnuso/hydra-acp-summarizer) | extension | Session digests and daily summaries (`/hydra summarizer`) |
 | [hydra-acp-archiver](https://github.com/smagnuso/hydra-acp-archiver) | extension | Cross-machine session sync (Drive, filesystem) |
 | [hydra-ahp](https://github.com/smagnuso/hydra-ahp) | extension | Serves sessions over AHP into VS Code's agent UI |
 | [hydra-acp-planner](https://github.com/smagnuso/hydra-acp-planner) | transformer | Multi-agent task-DAG orchestrator (`/hydra planner`) |
