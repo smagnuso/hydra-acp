@@ -410,6 +410,7 @@ export interface SessionInit {
   // clientInfo from the process that issued session/new. Carried for
   // log attribution and as the legacy hint inside effectiveInteractive.
   originatingClient?: { name: string; version?: string };
+  scheduledBy?: { scheduleId: string; runId: string };
   // Tristate marker controlling whether the session shows in default
   // list views. SessionManager sets this from the persisted record on
   // resurrect; the first-prompt path flips undefined → true.
@@ -889,6 +890,7 @@ export class Session {
   readonly side: SideInfo | undefined;
   forkSynthesisState: "running" | "failed" | undefined;
   readonly originatingClient: { name: string; version?: string } | undefined;
+  readonly scheduledBy: { scheduleId: string; runId: string } | undefined;
   // Tristate. Mutates from undefined → true on first prompt (or directly
   // false if init.interactive === false). Persisted via interactiveHandlers.
   private _interactive: boolean | undefined;
@@ -1676,6 +1678,7 @@ export class Session {
     this.side = init.side;
     this.forkSynthesisState = init.forkSynthesisState;
     this.originatingClient = init.originatingClient;
+    this.scheduledBy = init.scheduledBy;
     this.title = init.title;
     this.scheduleSynopsisHook = init.scheduleSynopsis;
     this.autoTitle = init.autoTitle;

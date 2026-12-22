@@ -36,7 +36,7 @@ export interface ScheduleHostDeps {
 export function createScheduleHost(deps: ScheduleHostDeps): SchedulerHost {
   const { acp } = deps;
 
-  const create = async (schedule: Schedule): Promise<Session> => {
+  const create = async (schedule: Schedule, runId: string): Promise<Session> => {
     const spec = "new" in schedule.target ? schedule.target.new : {};
     const defaults = deps.defaults();
     const cwd = expandHome(spec.cwd ?? defaults.cwd);
@@ -54,6 +54,7 @@ export function createScheduleHost(deps: ScheduleHostDeps): SchedulerHost {
         agentId: spec.agentId ?? directory.agentId ?? defaults.agentId,
         mcpServers: mcp?.descriptors,
         title: schedule.title,
+        scheduledBy: { scheduleId: schedule.id, runId },
         ...(spec.model !== undefined ? { model: spec.model } : {}),
         ...(spec.config !== undefined ? { configDefaults: spec.config } : {}),
         ...(schedule.ancillary ? { interactive: false } : {}),
@@ -83,11 +84,11 @@ export function createScheduleHost(deps: ScheduleHostDeps): SchedulerHost {
   };
 
   return {
-    async openSession(schedule): Promise<ScheduledSession> {
+    async openSession(schedule, runId): Promise<ScheduledSession> {
       const session =
         "sessionId" in schedule.target
           ? await resume(schedule.target.sessionId)
-          : await create(schedule);
+          : await create(schedule, runId);
       return {
         sessionId: session.sessionId,
         run: (prompt, opts) => session.runScheduledPrompt(prompt, opts),

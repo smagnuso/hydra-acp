@@ -235,6 +235,8 @@ export interface CreateSessionParams {
   // it from `session/new` and threads it here; persisted to meta.json
   // and used by effectiveInteractive as a legacy hint for pre-flag rows.
   originatingClient?: { name: string; version?: string };
+  // The schedule run that is creating this session.
+  scheduledBy?: { scheduleId: string; runId: string };
   // Caller-supplied initial value of the interactive tristate. Cat
   // passes `false`; everything else leaves it undefined (the first
   // session/prompt will promote it to true).
@@ -359,6 +361,7 @@ export interface ResurrectParams {
   // Propagated from meta.json so resurrected sessions keep their
   // origin (used by effectiveInteractive as a legacy hint).
   originatingClient?: { name: string; version?: string };
+  scheduledBy?: { scheduleId: string; runId: string };
   // Persisted tristate flag from meta.json; the live Session carries
   // it forward and persists changes (first prompt promotes undefined→true).
   interactive?: boolean;
@@ -1374,6 +1377,7 @@ export class SessionManager {
       transformChain: params.transformChain,
       parentSessionId: params.parentSessionId,
       originatingClient: params.originatingClient,
+      scheduledBy: params.scheduledBy,
       interactive: params.interactive,
       forwardedEnv: params.forwardedEnv,
       elicitationForms: params.elicitationForms,
@@ -1747,6 +1751,7 @@ export class SessionManager {
         ? new Date(params.createdAt).getTime()
         : undefined,
       originatingClient: params.originatingClient,
+      scheduledBy: params.scheduledBy,
       interactive: params.interactive,
       priority: params.priority,
       tags: params.tags,
@@ -1914,6 +1919,7 @@ export class SessionManager {
         ? new Date(params.createdAt).getTime()
         : undefined,
       originatingClient: params.originatingClient,
+      scheduledBy: params.scheduledBy,
       interactive: params.interactive,
       priority: params.priority,
       tags: params.tags,
@@ -6410,6 +6416,7 @@ export class SessionManager {
       createdAt: record.createdAt,
       pendingHistorySync: record.pendingHistorySync,
       originatingClient: record.originatingClient,
+      scheduledBy: record.scheduledBy,
       interactive: record.interactive,
       priority: record.priority,
       tags: record.tags,
@@ -6635,6 +6642,7 @@ export class SessionManager {
       side: session.side,
       forkSynthesisState: session.forkSynthesisState,
       originatingClient: session.originatingClient,
+      scheduledBy: session.scheduledBy,
       interactive: session.interactive,
       createdAt: new Date(session.createdAt).toISOString(),
       updatedAt: new Date(session.updatedAt).toISOString(),
@@ -6685,6 +6693,7 @@ export class SessionManager {
         side: live.side,
         forkSynthesisState: live.forkSynthesisState,
         originatingClient: live.originatingClient,
+        scheduledBy: live.scheduledBy,
         interactive,
         priority: live.priority,
         tags: live.tags,
@@ -6724,6 +6733,7 @@ export class SessionManager {
       side: r.side,
       forkSynthesisState: r.forkSynthesisState,
       originatingClient: r.originatingClient,
+      scheduledBy: r.scheduledBy,
       interactive,
       priority: r.priority,
       tags: r.tags,
@@ -6922,6 +6932,7 @@ export class SessionManager {
         forkedFromMessageId: session.forkedFromMessageId,
         side: session.side,
         originatingClient: session.originatingClient,
+        scheduledBy: session.scheduledBy,
         interactive,
         priority: session.priority,
         tags: session.tags,
@@ -6987,6 +6998,7 @@ export class SessionManager {
         forkedFromMessageId: r.forkedFromMessageId,
         side: r.side,
         originatingClient: r.originatingClient,
+        scheduledBy: r.scheduledBy,
         interactive,
         priority: r.priority,
         tags: r.tags,
@@ -9027,6 +9039,7 @@ export function mergeForPersistence(
     side: session.side ?? existing?.side,
     originatingClient:
       session.originatingClient ?? existing?.originatingClient,
+    scheduledBy: session.scheduledBy ?? existing?.scheduledBy,
     interactive: session.interactive ?? existing?.interactive,
     priority: session.priority ?? existing?.priority,
     tags: session.tags ?? existing?.tags,

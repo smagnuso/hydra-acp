@@ -96,6 +96,8 @@ export const SessionListEntry = z.object({
   originatingClient: z
     .object({ name: z.string(), version: z.string().optional() })
     .optional(),
+  // The schedule run that created the session.
+  scheduledBy: z.object({ scheduleId: z.string(), runId: z.string() }).optional(),
   // Tristate filter signal computed by effectiveInteractive(): explicit
   // when the record stored a value, else inferred (legacy cat hint or
   // history-presence). Clients can use this to render a hint glyph
@@ -306,6 +308,9 @@ export function buildHydraSessionMeta(
   }
   if (entry.originatingClient !== undefined) {
     meta.originatingClient = entry.originatingClient;
+  }
+  if (entry.scheduledBy !== undefined) {
+    meta.scheduledBy = entry.scheduledBy;
   }
   if (entry.interactive !== undefined) {
     meta.interactive = entry.interactive;

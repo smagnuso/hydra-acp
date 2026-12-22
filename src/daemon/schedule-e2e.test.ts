@@ -150,7 +150,8 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-    return { status: res.status, body: res.status === 204 ? undefined : ((await res.json()) as any) };
+    const text = await res.text();
+    return { status: res.status, body: text ? (JSON.parse(text) as any) : undefined };
   }
 
   const create = async (body: object, token = TEST_TOKEN): Promise<ScheduleView> => {
@@ -292,5 +293,53 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     expect(run.status).toBe("completed");
     const made = (await api("GET", "/v1/schedules")).body.schedules.find((x: any) => x.prompt === "check it");
     expect(made?.target).toEqual({ sessionId: run.sessionId });
+  });
+
+  it("records on the session which run created it, live and cold", async () => {
+    const s = await create({ prompt: "hello", target: { new: {} } });
+    await api("POST", `/v1/schedules/${s.id}/run`, {});
+    const [run] = await finished(s.id);
+    const scheduledBy = { scheduleId: s.id, runId: run.id };
+    const row = async () => (await api("GET", `/v1/sessions/${run.sessionId}`)).body;
+    expect((await row()).scheduledBy).toEqual(scheduledBy);
+
+    await api("DELETE", `/v1/schedules/${s.id}`);
+    await api("POST", `/v1/sessions/${run.sessionId}/kill`);
+    await until(async () => ((await row()).status === "cold" ? true : undefined), "cold session");
+    expect((await row()).scheduledBy).toEqual(scheduledBy);
+    const listed = (await api("GET", "/v1/sessions")).body.sessions.find((x: any) => x.sessionId === run.sessionId);
+    expect(listed.scheduledBy).toEqual(scheduledBy);
+  });
+
+  it("streams every schedule, then only what changed or left", async () => {
+    const kept = await create({ prompt: "kept", target: { new: {} } });
+    const abort = new AbortController();
+    const res = await fetch(`http://${base}/v1/schedules/stream`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      signal: abort.signal,
+    });
+    const frames: Array<{ schedules: ScheduleView[]; removed: string[] }> = [];
+    void (async () => {
+      let buffer = "";
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        buffer += Buffer.from(chunk).toString("utf8");
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop()!;
+        for (const part of parts) {
+          const match = /^event: schedules\ndata: (.*)$/.exec(part);
+          if (match) {
+            frames.push(JSON.parse(match[1]!));
+          }
+        }
+      }
+    })().catch(() => undefined);
+    const frame = (n: number) => until(() => frames[n], `frame ${n}`);
+
+    expect((await frame(0)).schedules.map((x) => x.id)).toEqual([kept.id]);
+    const added = await create({ prompt: "added", target: { new: {} } });
+    expect((await frame(1)).schedules.map((x) => x.id)).toEqual([added.id]);
+    await api("DELETE", `/v1/schedules/${added.id}`);
+    expect(await frame(2)).toEqual({ schedules: [], removed: [added.id] });
+    abort.abort();
   });
 });

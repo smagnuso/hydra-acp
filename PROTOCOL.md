@@ -1045,6 +1045,7 @@ A schedule is a stored prompt the daemon sends later, once or repeatedly, to a n
 | Method and path | Purpose |
 | --- | --- |
 | `GET /v1/schedules` | `{ schedules: [...] }` |
+| `GET /v1/schedules/stream` | Server-sent stream of changes. |
 | `POST /v1/schedules` | Create. `201` with the schedule. |
 | `GET /v1/schedules/:id` | One schedule. |
 | `PATCH /v1/schedules/:id` | Change `title`, `prompt`, `target`, `triggers`, `enabled`, `ancillary`, `timeoutMinutes`, `disableAfterRuns`, `disableAfterDate` or `_meta`. Supplied arrays and objects replace the old value. |
@@ -1096,6 +1097,10 @@ The owning process gets a best-effort notification on its `/acp` connection:
 ```
 
 `running` is sent before the prompt.
+
+`GET /v1/schedules/stream` is `text/event-stream`. Each `event: schedules` frame is `{ "schedules": [...], "removed": ["id", ...] }`: the first holds every schedule, later ones only those that changed or went away. Frames follow changes as they happen; a `: ping` comment every 20 seconds keeps the connection alive, and the same tick picks up what no change announces (`waitingOn`).
+
+A session that a run created carries `scheduledBy: { scheduleId, runId }` in its list row and in `session/list` `_meta["hydra-acp"]`. It stays after the schedule or its run history is gone. Forks do not inherit it, and it is not exported.
 
 ### Attention
 

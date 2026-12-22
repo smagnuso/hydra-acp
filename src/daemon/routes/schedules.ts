@@ -6,6 +6,7 @@ import {
   ScheduleOwner,
   SchedulePatchData,
 } from "../../core/schedule/types.js";
+import { serveSse } from "../sse.js";
 
 export interface ScheduleRouteDeps {
   scheduler: Scheduler;
@@ -69,6 +70,35 @@ export function registerScheduleRoutes(
     (request.params as { id: string }).id;
 
   app.get("/v1/schedules", async () => ({ schedules: scheduler.list() }));
+
+  // Server-sent stream of schedule changes. The first frame is every schedule;
+  // after that only those that moved, and the ids that left.
+  app.get("/v1/schedules/stream", async (request, reply) => {
+    const sent = new Map<string, string>();
+    let first = true;
+    await serveSse(request, reply, {
+      banner: "hydra schedules stream",
+      event: "schedules",
+      subscribe: (changed) => scheduler.onChange(changed),
+      compute: async () => {
+        const all = scheduler.list();
+        const moved = all.filter((s) => sent.get(s.id) !== JSON.stringify(s));
+        const ids = new Set(all.map((s) => s.id));
+        const removed = [...sent.keys()].filter((id) => !ids.has(id));
+        if (!first && moved.length === 0 && removed.length === 0) {
+          return {};
+        }
+        first = false;
+        for (const schedule of moved) {
+          sent.set(schedule.id, JSON.stringify(schedule));
+        }
+        for (const id of removed) {
+          sent.delete(id);
+        }
+        return { frame: { schedules: moved, removed } };
+      },
+    });
+  });
 
   app.post("/v1/schedules", (request, reply) =>
     handle(reply, async () => {

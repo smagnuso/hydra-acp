@@ -11,6 +11,7 @@ import * as path from "node:path";
 import * as readline from "node:readline";
 import * as zlib from "node:zlib";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { serveSse, type SseOptions } from "../sse.js";
 import { thisMachine } from "../../core/machine.js";
 import { paths } from "../../core/paths.js";
 import { expandHome, type CompactionConfig } from "../../core/config.js";
@@ -207,84 +208,15 @@ export function registerSessionRoutes(
     };
   });
 
-  // Serves a server-sent stream that is re-read on every session-list tick.
-  // `compute` returns the frame to send (none when nothing moved) and may ask
-  // for the stream to end. One read runs at a time: a tick that lands
-  // mid-read is folded into a single rerun afterwards, so an older snapshot
-  // never races a newer one.
-  const serveSse = async (
-    request: FastifyRequest,
-    reply: FastifyReply,
+  const sessionsStream = (
     banner: string,
-    compute: () => Promise<{ frame?: unknown; end?: boolean }>,
-  ): Promise<void> => {
-    let closed = false;
-    let busy = false;
-    let again = false;
-
-    reply.hijack();
-    const res = reply.raw;
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache",
-      connection: "keep-alive",
-      "x-accel-buffering": "no",
-    });
-    res.write(`: ${banner}\n\n`);
-
-    let unsubscribe: (() => void) | undefined;
-    let heartbeat: ReturnType<typeof setInterval> | undefined;
-    const close = (): void => {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      clearInterval(heartbeat);
-      unsubscribe?.();
-      if (!res.writableEnded) {
-        res.end();
-      }
-    };
-
-    const tick = async (): Promise<void> => {
-      if (closed) {
-        return;
-      }
-      if (busy) {
-        again = true;
-        return;
-      }
-      busy = true;
-      try {
-        do {
-          again = false;
-          const out = await compute();
-          if (out.frame !== undefined && !closed) {
-            res.write(`event: sessions\ndata: ${JSON.stringify(out.frame)}\n\n`);
-          }
-          if (out.end) {
-            close();
-          }
-        } while (again && !closed);
-      } catch {
-        // A failed read is retried on the next tick or heartbeat.
-      } finally {
-        busy = false;
-      }
-    };
-
-    unsubscribe = manager.listHub.subscribe(() => void tick());
-    // Doubles as the liveness ping and as the re-read that picks up changes
-    // no local event announces (peer rows).
-    heartbeat = setInterval(() => {
-      res.write(": ping\n\n");
-      void tick();
-    }, 20_000);
-    heartbeat.unref?.();
-    request.raw.on("close", close);
-    res.on("error", close);
-    await tick();
-  };
+    compute: SseOptions["compute"],
+  ): SseOptions => ({
+    banner,
+    event: "sessions",
+    subscribe: (changed) => manager.listHub.subscribe(changed),
+    compute,
+  });
 
   // Server-sent stream of session list changes. Same frame shape as a
   // `GET /v1/sessions?since=` page, so a client merges it the same way.
@@ -330,7 +262,7 @@ export function registerSessionRoutes(
     // cursor without a separate GET.
     let sentFirst = false;
 
-    await serveSse(request, reply, "hydra sessions stream", async () => {
+    await serveSse(request, reply, sessionsStream("hydra sessions stream", async () => {
       const foreign =
         foreignSessions && !filter.cwd
           ? matchUnread(
@@ -363,7 +295,7 @@ export function registerSessionRoutes(
       }
       sentFirst = true;
       return { frame };
-    });
+    }));
   });
 
   // Server-sent stream of one session's row. The first frame is the row as
@@ -380,7 +312,7 @@ export function registerSessionRoutes(
     const diff = new SessionStreamDiff(false);
     let known = false;
 
-    await serveSse(request, reply, `hydra session stream ${id}`, async () => {
+    await serveSse(request, reply, sessionsStream(`hydra session stream ${id}`, async () => {
       const row = await manager.getOne(id);
       if (row === undefined) {
         if (!known) {
@@ -394,7 +326,7 @@ export function registerSessionRoutes(
       }
       known = true;
       return { frame: { sessions: frame.sessions, removed: frame.removed } };
-    });
+    }));
   });
 
   // Single-session info — the same shape as one `GET /v1/sessions`

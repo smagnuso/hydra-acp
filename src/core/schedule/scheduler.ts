@@ -52,7 +52,7 @@ export interface RunChange {
 }
 
 export interface SchedulerHost {
-  openSession(schedule: Schedule): Promise<ScheduledSession>;
+  openSession(schedule: Schedule, runId: string): Promise<ScheduledSession>;
   ownerState(schedule: Schedule): OwnerState;
   notifyOwner(owner: ScheduleOwner, change: RunChange): void;
 }
@@ -82,6 +82,7 @@ export class Scheduler {
   private active = new Map<string, ActiveRun>();
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
+  private readonly listeners = new Set<() => void>();
   private readonly now: () => number;
 
   constructor(private readonly opts: SchedulerOptions) {
@@ -109,6 +110,12 @@ export class Scheduler {
         await this.opts.store.write(schedule);
       }
     }
+  }
+
+  // Fires when what list() returns may have moved. Returns an unsubscribe.
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   // Runs still in flight stay "running" on disk, so the next boot reports them.
@@ -165,6 +172,7 @@ export class Scheduler {
     }
     this.schedules.set(schedule.id, schedule);
     await this.opts.store.write(schedule);
+    this.changed();
     return this.view(schedule);
   }
 
@@ -209,6 +217,7 @@ export class Scheduler {
     }
     this.schedules.delete(id);
     await this.opts.store.remove(id);
+    this.changed();
   }
 
   async runNow(id: string, idempotencyKey?: string): Promise<StartedRun> {
@@ -266,6 +275,7 @@ export class Scheduler {
     ) {
       this.schedules.delete(schedule.id);
       void this.opts.store.remove(schedule.id);
+      this.changed();
       return;
     }
     if (!schedule.enabled) {
@@ -346,7 +356,7 @@ export class Scheduler {
     this.active.set(run.id, active);
     let handle: ScheduledPromptHandle;
     try {
-      const session = await this.opts.host.openSession(schedule);
+      const session = await this.opts.host.openSession(schedule, run.id);
       if (this.stopped) {
         return;
       }
@@ -534,7 +544,14 @@ export class Scheduler {
       return Promise.resolve();
     }
     schedule.updatedAt = this.iso();
+    this.changed();
     return this.opts.store.write(schedule);
+  }
+
+  private changed(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   private iso(): string {

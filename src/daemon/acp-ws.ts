@@ -3422,6 +3422,7 @@ function buildViewerResponseMeta(
      forkedFromMessageId: fromDisk.forkedFromMessageId,
      forkSynthesisState: fromDisk.forkSynthesisState,
      originatingClient: fromDisk.originatingClient,
+     scheduledBy: fromDisk.scheduledBy,
      interactive: fromDisk.interactive,
      updatedAt: fromDisk.createdAt ?? new Date().toISOString(),
      attachedClients: 0,

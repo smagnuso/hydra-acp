@@ -386,6 +386,9 @@ export const SessionRecord = z.object({
   // attribution and as the legacy hint inside effectiveInteractive
   // (pre-flag cat sessions can be recognised from this field).
   originatingClient: PersistedOriginatingClient.optional(),
+  // The schedule run that created this session, kept after the schedule or its
+  // run history is gone.
+  scheduledBy: z.object({ scheduleId: z.string(), runId: z.string() }).optional(),
   // Tristate: true once the session has had a real turn, false when
   // explicitly created as ancillary (e.g. `hydra cat`), undefined for
   // pre-flag records / freshly-created sessions that haven't decided
@@ -763,6 +766,7 @@ export function recordFromMemorySession(args: {
   side?: SideInfo;
   forkSynthesisState?: "running" | "failed";
   originatingClient?: PersistedOriginatingClient;
+  scheduledBy?: { scheduleId: string; runId: string };
   interactive?: boolean;
   priority?: number;
   tags?: string[];
@@ -843,6 +847,7 @@ export function recordFromMemorySession(args: {
     side: args.side,
     forkSynthesisState: args.forkSynthesisState,
     originatingClient: args.originatingClient,
+    scheduledBy: args.scheduledBy,
     interactive: args.interactive,
     priority: args.priority,
     tags: args.tags,
