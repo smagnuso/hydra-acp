@@ -6,6 +6,7 @@ const carry = {
   git: null,
   processOutputs: new Map([["cmd", "out"]]),
   resources: [],
+  scheduled: [],
 };
 
 const scroll = (offset: number) => ({ offset, max: 100 });

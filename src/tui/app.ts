@@ -103,6 +103,7 @@ import {
   mergeSessionStreamFrame,
   pickMostRecent,
   renameSession,
+  streamSchedules,
   streamSessionPages,
   type DiscoveredSession,
   type HostInfo,
@@ -350,6 +351,8 @@ import type {
   SidebarProcUsage,
 } from "./sidebar/types.js";
 import { parseGitPorcelainV2 } from "./sidebar/git-status.js";
+import { scheduledFor } from "./sidebar/scheduled.js";
+import type { ScheduleView } from "../core/schedule/types.js";
 import {
   collapseEditedFiles,
   editedFilesFromTool,
@@ -6618,6 +6621,7 @@ async function runSession(
     lastScriptOutputs = screen.scriptOutputSnapshot();
     stopGitPoll();
     stopSessionStream();
+    stopScheduleStream();
     if (scriptTicker !== null) {
       clearInterval(scriptTicker);
       scriptTicker = null;
@@ -10198,6 +10202,45 @@ async function runSession(
     });
   };
 
+  let scheduleStreamAbort: AbortController | null = null;
+
+  const startScheduleStream = (): void => {
+    if (scheduleStreamAbort !== null) {
+      return;
+    }
+    const abort = new AbortController();
+    scheduleStreamAbort = abort;
+    const schedules = new Map<string, ScheduleView>();
+    let firstOfConnection = true;
+    void streamSchedules(target, {
+      signal: abort.signal,
+      onFrame: (frame) => {
+        if (firstOfConnection) {
+          schedules.clear();
+          firstOfConnection = false;
+        }
+        for (const schedule of frame.schedules) {
+          schedules.set(schedule.id, schedule);
+        }
+        for (const id of frame.removed) {
+          schedules.delete(id);
+        }
+        screen.setSidebarSnapshot({
+          scheduled: scheduledFor(schedules.values(), resolvedSessionId),
+        });
+      },
+      onDisconnect: () => {
+        firstOfConnection = true;
+      },
+    });
+  };
+
+  const stopScheduleStream = (): void => {
+    scheduleStreamAbort?.abort();
+    scheduleStreamAbort = null;
+    screen.setSidebarSnapshot({ scheduled: [] });
+  };
+
   const stopSessionStream = (): void => {
     sessionStreamAbort?.abort();
     sessionStreamAbort = null;
@@ -11443,6 +11486,7 @@ async function runSession(
   // frame arrives while the replay renders instead of after it.
   publishIfShown();
   startSessionStream();
+  startScheduleStream();
   screen.pauseRepaint();
   // Open the column before the replay so the transcript is laid out at its
   // final width once, instead of painting full width and then reflowing

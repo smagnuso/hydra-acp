@@ -35,6 +35,7 @@ export const DEFAULT_GADGET_IDS = [
   "activity",
   "sessions",
   "tasks",
+  "schedule",
   "context",
   "queue",
   "todo",

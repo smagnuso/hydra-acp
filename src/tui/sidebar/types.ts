@@ -109,6 +109,8 @@ export interface SidebarProcUsage {
 }
 
 export interface SidebarSnapshot {
+  // Schedules whose next run lands in this session.
+  scheduled: SidebarScheduled[];
   // Paint-time clock. Passed in rather than read via Date.now() inside
   // gadgets so elapsed rendering is deterministic under test.
   now: number;
@@ -330,6 +332,13 @@ export interface SidebarLiveSession {
   createdAt?: string;
 }
 
+export interface SidebarScheduled {
+  title: string;
+  // Absent once suspended.
+  nextRunAt?: string;
+  suspended?: boolean;
+}
+
 export interface Gadget {
   // Max item rows to show at once. Undefined means "never paginate" —
   // the gadget's rows are all structural, or its list is inherently short.
@@ -384,6 +393,7 @@ export function emptySnapshot(now = 0): SidebarSnapshot {
     running: [],
     git: null,
     liveSessions: [],
+    scheduled: [],
     resources: [],
     sessionId: null,
     host: null,

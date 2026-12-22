@@ -760,6 +760,7 @@ const TuiConfig = z.object({
           "activity",
           "sessions",
           "tasks",
+          "schedule",
           "context",
           "queue",
           "todo",

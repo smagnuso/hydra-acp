@@ -8,6 +8,7 @@
 // is identical — the daemon's CompositeTokenValidator accepts either
 // bearer kind.
 
+import type { ScheduleView } from "../core/schedule/types.js";
 import { pathKey } from "../core/paths.js";
 import type { RemoteTarget } from "../core/remote-target.js";
 import type {
@@ -431,40 +432,29 @@ function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// Holds a /v1/sessions/stream connection open, resuming from the last cursor
-// after a drop. Resolves "unsupported" when the daemon has no such route (an
-// older daemon), so the caller can keep polling, and "aborted" once the
+interface SseFollowOptions {
+  signal: AbortSignal;
+  onDisconnect?: () => void;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+// Holds an event stream open, reconnecting with backoff. `url` is asked for on
+// each connection, and `onData` says whether a payload was usable. Resolves
+// "unsupported" when the daemon has no such route and "aborted" once the
 // signal fires. Never rejects.
-export async function streamSessionPages(
+async function followSse(
   target: RemoteTarget,
-  opts: SessionStreamOptions,
+  url: () => string,
+  onData: (payload: string) => boolean,
+  opts: SseFollowOptions,
 ): Promise<"unsupported" | "aborted"> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const sleep = opts.sleep ?? sleepUnlessAborted;
-  let cursor: number | undefined = opts.since;
   let failures = 0;
   while (!opts.signal.aborted) {
     try {
-      const url = new URL(
-        opts.sessionId !== undefined
-          ? `${target.baseUrl}/v1/sessions/${encodeURIComponent(opts.sessionId)}/stream`
-          : `${target.baseUrl}/v1/sessions/stream`,
-      );
-      if (opts.sessionId === undefined) {
-        if (opts.includeNonInteractive) {
-          url.searchParams.set("includeNonInteractive", "true");
-        }
-        if (opts.status) {
-          url.searchParams.set("status", opts.status);
-        }
-        if (opts.unread !== undefined) {
-          url.searchParams.set("unread", String(opts.unread));
-        }
-        if (cursor !== undefined) {
-          url.searchParams.set("since", String(cursor));
-        }
-      }
-      const response = await fetchImpl(url.toString(), {
+      const response = await fetchImpl(url(), {
         headers: {
           Authorization: `Bearer ${target.token}`,
           Accept: "text/event-stream",
@@ -489,15 +479,9 @@ export async function streamSessionPages(
         const drained = drainSseData(buffer);
         buffer = drained.rest;
         for (const payload of drained.payloads) {
-          let frame: SessionListPage;
-          try {
-            frame = parseSessionPage(JSON.parse(payload));
-          } catch {
-            continue;
+          if (onData(payload)) {
+            failures = 0;
           }
-          cursor = frame.cursor;
-          failures = 0;
-          opts.onFrame(frame);
         }
       }
     } catch {
@@ -512,6 +496,77 @@ export async function streamSessionPages(
     await sleep(wait, opts.signal);
   }
   return "aborted";
+}
+
+// Holds a /v1/sessions/stream connection open, resuming from the last cursor
+// after a drop. Resolves "unsupported" when the daemon has no such route (an
+// older daemon), so the caller can keep polling.
+export async function streamSessionPages(
+  target: RemoteTarget,
+  opts: SessionStreamOptions,
+): Promise<"unsupported" | "aborted"> {
+  let cursor: number | undefined = opts.since;
+  const streamUrl = (): string => {
+    const url = new URL(
+      opts.sessionId !== undefined
+        ? `${target.baseUrl}/v1/sessions/${encodeURIComponent(opts.sessionId)}/stream`
+        : `${target.baseUrl}/v1/sessions/stream`,
+    );
+    if (opts.sessionId === undefined) {
+      if (opts.includeNonInteractive) {
+        url.searchParams.set("includeNonInteractive", "true");
+      }
+      if (opts.status) {
+        url.searchParams.set("status", opts.status);
+      }
+      if (opts.unread !== undefined) {
+        url.searchParams.set("unread", String(opts.unread));
+      }
+      if (cursor !== undefined) {
+        url.searchParams.set("since", String(cursor));
+      }
+    }
+    return url.toString();
+  };
+  const onData = (payload: string): boolean => {
+    let frame: SessionListPage;
+    try {
+      frame = parseSessionPage(JSON.parse(payload));
+    } catch {
+      return false;
+    }
+    cursor = frame.cursor;
+    opts.onFrame(frame);
+    return true;
+  };
+  return followSse(target, streamUrl, onData, opts);
+}
+
+export interface ScheduleStreamFrame {
+  schedules: ScheduleView[];
+  removed: string[];
+}
+
+// The first frame after each (re)connect holds every schedule, later ones only
+// what moved.
+export async function streamSchedules(
+  target: RemoteTarget,
+  opts: SseFollowOptions & { onFrame: (frame: ScheduleStreamFrame) => void },
+): Promise<"unsupported" | "aborted"> {
+  const onData = (payload: string): boolean => {
+    let frame: ScheduleStreamFrame;
+    try {
+      frame = JSON.parse(payload) as ScheduleStreamFrame;
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(frame.schedules) || !Array.isArray(frame.removed)) {
+      return false;
+    }
+    opts.onFrame(frame);
+    return true;
+  };
+  return followSse(target, () => `${target.baseUrl}/v1/schedules/stream`, onData, opts);
 }
 
 export interface DiscoveredAgent {

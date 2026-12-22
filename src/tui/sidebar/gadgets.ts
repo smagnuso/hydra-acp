@@ -330,6 +330,36 @@ export const tasksGadget: Gadget = {
   },
 };
 
+// Today's runs by time alone; anything further off carries its date.
+function scheduledWhen(iso: string, now: number): string {
+  const at = new Date(iso);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  return at.toDateString() === new Date(now).toDateString()
+    ? time
+    : `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
+}
+
+export const scheduleGadget: Gadget = {
+  id: "schedule",
+  title: "scheduled",
+  pageSize: SIDEBAR_PAGE_SIZE,
+  relevant: (s) => s.scheduled.length > 0,
+  titleNote: (s, _ctx, folded) => (folded ? String(s.scheduled.length) : undefined),
+  versionKey: (s, ctx) =>
+    `${ctx.width}|${new Date(s.now).toDateString()}|` +
+    s.scheduled.map((e) => `${e.nextRunAt}:${e.title}`).join("\u0000"),
+  render: (s, ctx) =>
+    s.scheduled.map((e) => {
+      const when = e.nextRunAt === undefined ? "× suspended" : scheduledWhen(e.nextRunAt, s.now);
+      return {
+        body: ctx.metrics.truncate(`${when}  ${e.title}`, ctx.width),
+        bodyStyle: e.suspended ? "status-queued" : "plan-pending",
+        item: true,
+      };
+    }),
+};
+
 export const toolsGadget: Gadget = {
   id: "tools",
   title: "tools",
@@ -1033,6 +1063,7 @@ export const resourcesGadget: Gadget = {
 export const BUILTIN_GADGETS: Gadget[] = [
   activityGadget,
   tasksGadget,
+  scheduleGadget,
   contextGadget,
   queueGadget,
   todoGadget,

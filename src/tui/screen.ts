@@ -2385,8 +2385,8 @@ export class Screen {
   }
 
   sidebarCarry(): SidebarCarry {
-    const { git, processOutputs, resources } = this.sidebarSnapshot;
-    return { git, processOutputs, resources };
+    const { git, processOutputs, resources, scheduled } = this.sidebarSnapshot;
+    return { git, processOutputs, resources, scheduled };
   }
 
   // One `script` slot entry's command finished (or failed/timed out).
