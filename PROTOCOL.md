@@ -1083,7 +1083,7 @@ Create body:
 - **Cron** has five fields. Day-of-month and day-of-week are OR'd when both are restricted; a local minute skipped by daylight saving does not fire, a repeated one fires for each instant. A schedule with no triggers runs only by hand.
 - **Missed times** follow `misfire`: `runOnce` (default) makes one catch-up run, `skip` drops them.
 - **Overlap:** a firing is skipped while the previous run is in progress.
-- **`ranAt`** is when a run last completed successfully. Replacing `triggers` with a set that has an `at` trigger clears it.\n- **Cleanup:** a schedule with only `at` triggers that have all fired, and a `ranAt`, is finished: clients leave it out of listings and it is removed 3 days after `ranAt`. Failed and cancelled ones stay.
+- **`ranAt`** is when a run last completed successfully. Replacing `triggers` with a set that has an `at` trigger clears it. When a schedule's only trigger is an `at`, a successful manual run uses it up, so it does not run again at that time; a failed or cancelled one leaves it pending.\n- **Cleanup:** a schedule with only `at` triggers that have all fired, and a `ranAt`, is finished: clients leave it out of listings and it is removed 3 days after `ranAt`. Failed and cancelled ones stay.
 - **Unattended runs** hold permission requests and forms until a client attaches and answers, including when every attached client abstains.
 - **Timeout:** a run is cancelled and failed after `timeoutMinutes` (default 120) of turn time, not counting time blocked on the user.
 - **`ancillary`** sends the prompt without making the session interactive or unread. A new session is created with `interactive: false`. A run that fails or blocks makes it interactive.

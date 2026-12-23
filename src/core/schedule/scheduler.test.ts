@@ -226,6 +226,25 @@ describe("scheduler", () => {
     expect(h.files.has(ok.id)).toBe(false);
   });
 
+  it("uses up a lone one-time trigger on a successful manual run", async () => {
+    const h = harness();
+    const { id } = await h.scheduler.create(
+      { prompt: "go", target: { new: {} }, triggers: [{ kind: "at", time: new Date(START + 60 * MINUTE).toISOString() }] },
+      { kind: "user" },
+    );
+    const run = async (stopReason: string) => {
+      await h.scheduler.runNow(id);
+      await h.settle();
+      h.state.finish(stopReason);
+      await h.settle();
+      return h.scheduler.get(id);
+    };
+    expect((await run("error")).nextRunAt).toBeDefined();
+    expect((await run("end_turn")).nextRunAt).toBeUndefined();
+    await h.advance(60 * MINUTE);
+    expect(h.state.prompts).toHaveLength(2);
+  });
+
   it("marks a run interrupted by a restart as failed and does not repeat it", async () => {
     const first = harness();
     const { id } = await first.scheduler.create(hourly, { kind: "user" });

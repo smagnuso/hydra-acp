@@ -88,6 +88,8 @@ export interface StartedRun {
 export class Scheduler {
   private schedules = new Map<string, Schedule>();
   private active = new Map<string, ActiveRun>();
+  // The one-time trigger a manual run stands in for, by run id.
+  private readonly early = new Map<string, Trigger>();
   private timer: NodeJS.Timeout | undefined;
   private stopped = false;
   private readonly listeners = new Set<() => void>();
@@ -267,6 +269,10 @@ export class Scheduler {
       origin: "manual",
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     });
+    const [only, ...others] = schedule.triggers;
+    if (only?.kind === "at" && others.length === 0) {
+      this.early.set(run.id, only);
+    }
     await this.save(schedule);
     await this.execute(schedule, run);
     return { runId: run.id, sessionId: run.sessionId };
@@ -482,6 +488,8 @@ export class Scheduler {
   ): void {
     const active = this.active.get(run.id);
     this.active.delete(run.id);
+    const early = this.early.get(run.id);
+    this.early.delete(run.id);
     if (this.stopped) {
       return;
     }
@@ -489,6 +497,10 @@ export class Scheduler {
     run.completedAt = this.iso();
     if (status === "completed") {
       schedule.ranAt = run.completedAt;
+      // Not if the triggers were replaced while it ran.
+      if (early && schedule.triggers.includes(early)) {
+        early.nextRunAt = undefined;
+      }
     }
     if (error !== undefined) {
       run.error = error;
