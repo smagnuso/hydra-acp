@@ -45,6 +45,7 @@ function testConfig(): HydraConfig {
     sessionListColdLimit: 20,
     agents: {},
     agentOverrides: {},
+    mcpServers: {},
     extensions: {},
     transformers: {},
     defaultTransformers: [],
@@ -1705,6 +1706,7 @@ describe("startDaemon — extensions REST lifecycle", () => {
       sessionListColdLimit: 20,
       agents: {},
       agentOverrides: {},
+      mcpServers: {},
       extensions: {
         probe: {
           command: ["node", "-e", PROBE_SCRIPT],

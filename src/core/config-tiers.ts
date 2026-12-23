@@ -84,6 +84,9 @@ export const CONFIG_TIERS: { [K in keyof HydraConfig]-?: ConfigKeyTier } = {
   // Registry re-reads all four via Registry.setConfig.
   agents: { reload: "live", overlay: "inert", overlayNote: DAEMON_ONLY },
   agentOverrides: { reload: "live", overlay: "inert", overlayNote: DAEMON_ONLY },
+  // Inert is load-bearing: a `command` entry runs a program, so a repo's
+  // .hydra-acp.json must never be able to add one.
+  mcpServers: { reload: "live", overlay: "inert", overlayNote: DAEMON_ONLY },
   registry: { reload: "live", overlay: "inert", overlayNote: DAEMON_ONLY },
   npmRegistry: { reload: "live", overlay: "inert", overlayNote: DAEMON_ONLY },
   // Both the TUI picker (client-side) and the daemon itself resolve a

@@ -707,6 +707,35 @@ one is to sit on that row and walk through them. Eighteen ship built in, and
 
 `tui.skipPermissions` (default `false`) makes `--dangerously-skip-permissions` the standing default for the TUI: every tool permission request is auto-approved (with `allow_once`, so nothing is written to the agent's persisted permission rules) and the modal never appears. The startup banner names the config key so it isn't silent. TUI-only on purpose: `shim`, `launch`, and `cat` are spawned by editors and scripts with their own argv, and an ambient config key there would disarm paths you aren't watching. Pass `--no-dangerously-skip-permissions` to get the prompts back for a single run.
 
+## MCP servers
+
+Register an MCP server once and every agent Hydra starts gets it, whichever
+client or schedule started the session.
+
+```
+hydra mcp add jira https://example.com/jira/mcp --header 'Authorization=Bearer ${JIRA_TOKEN}'
+hydra mcp add files -- npx -y some-mcp-server ~/notes
+hydra mcp add figma https://example.com/figma/mcp --agent claude-acp
+hydra mcp list
+hydra mcp remove figma --agent claude-acp
+```
+
+`hydra agent mcp add|list|remove <id> ...` is the same as passing `--agent <id>`.
+
+These are stored in `config.json` as `mcpServers`, with per-agent additions
+under `agentOverrides.<id>.mcpServers`. `--agent` also covers agents that
+`extends` that one. A server the client sends itself wins over a configured one
+of the same name.
+
+- `${VAR}` in `url`, `headers`, `args` and `env` expands from the daemon's
+  environment, not your shell's. A server naming an unset variable is skipped
+  with a warning in the daemon log.
+- A running session picks up a change after `/hydra restart`.
+- HTTP and SSE servers are only sent to agents that advertise support.
+- A federated session uses the remote daemon's config.
+- A project `.hydra-acp.json` cannot add servers.
+- `pi-acp` currently ignores MCP servers.
+
 ## Extensions
 
 Hydra can spawn user-configured extension processes when the daemon starts. Extensions are arbitrary commands — written in any language — that talk to the daemon over its existing REST or WSS endpoints. Hydra handles their lifecycle (spawn on start, kill on stop, auto-restart on crash with exponential backoff up to ~60s) and injects daemon connection info via env vars.

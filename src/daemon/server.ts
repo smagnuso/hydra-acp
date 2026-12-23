@@ -300,6 +300,12 @@ export async function startDaemon(
     defaultCwd: config.defaultCwd,
     disableWorkspaceSnapshots: config.disableWorkspaceSnapshots,
     elicitationForms: config.elicitationForms,
+    mcpConfig: () => ({
+      mcpServers: liveConfig.mcpServers,
+      agentOverrides: liveConfig.agentOverrides,
+      // Names a config entry may not shadow.
+      reservedNames: [...Object.keys(liveConfig.extensions), ...extensionMcp.list()],
+    }),
   });
   const foreignSessions = new ForeignSessionRegistry(peerStore, undefined, {
     resolvesLocally: async (id) =>

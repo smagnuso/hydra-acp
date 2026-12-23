@@ -156,6 +156,25 @@ const LocalAgentConfig = z.object({
 });
 export type LocalAgentConfig = z.infer<typeof LocalAgentConfig>;
 
+// A user-configured MCP server, handed to every agent Hydra starts. Map form
+// for hand editing; core/mcp-config converts it to ACP's array form at spawn.
+export const McpServerConfig = z
+  .object({
+    type: z.enum(["http", "sse", "stdio"]).optional(),
+    url: z.string().min(1).optional(),
+    headers: z.record(z.string()).optional(),
+    command: z.string().min(1).optional(),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string()).optional(),
+  })
+  .refine((s) => (s.url === undefined) !== (s.command === undefined), {
+    message: "an MCP server needs exactly one of `url` or `command`",
+  })
+  .refine((s) => s.type === undefined || (s.type === "stdio") === (s.command !== undefined), {
+    message: "`type` must be http or sse with `url`, stdio with `command`",
+  });
+export type McpServerConfig = z.infer<typeof McpServerConfig>;
+
 // Pin overrides applied to a *registry* agent at spawn time. `packageSpec`
 // replaces the npx package spec (e.g. "opencode-ai@0.5.12") so a bad
 // upstream publish can be sidestepped without editing the registry. The
@@ -167,11 +186,13 @@ export type LocalAgentConfig = z.infer<typeof LocalAgentConfig>;
 // distribution's env the same way, and is the only way to set env vars for
 // a registry agent under its own id: a config.agents entry with the same
 // id shadows the registry entry outright, and `extends` back to the same
-// id is rejected as a cycle.
+// id is rejected as a cycle. `mcpServers` is the exception to "registry
+// agent": it applies to any agent id, added to the top-level list.
 const AgentOverrideConfig = z.object({
   packageSpec: z.string().optional(),
   extraArgs: z.array(z.string()).optional(),
   env: z.record(z.string()).optional(),
+  mcpServers: z.record(McpServerConfig).optional(),
 });
 export type AgentOverrideConfig = z.infer<typeof AgentOverrideConfig>;
 
@@ -925,6 +946,8 @@ export const HydraConfig = z.object({
   // Per-agent pin overrides applied to registry agents (e.g. force a
   // specific npm version of opencode). Keyed by agent id.
   agentOverrides: z.record(z.string(), AgentOverrideConfig).default({}),
+  // MCP servers every agent gets. agentOverrides[id].mcpServers adds more.
+  mcpServers: z.record(z.string(), McpServerConfig).default({}),
   // Offer agents the form-elicitation capability (ACP elicitation/create),
   // which is what lets claude-acp expose AskUserQuestion. False never sends
   // it. Applies when an agent process is spawned; a session can also opt out
@@ -1376,6 +1399,48 @@ export async function setAgentOverride(
     }
     raw.agentOverrides = overrides;
   });
+}
+
+function rawObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+// Add, replace or (server=undefined) remove an MCP server, globally or for one
+// agent. Returns whether an entry of that name existed beforehand.
+export async function setMcpServer(
+  name: string,
+  server: McpServerConfig | undefined,
+  agentId?: string,
+): Promise<boolean> {
+  let existed = false;
+  await updateRawConfig((raw) => {
+    const overrides = rawObject(raw.agentOverrides);
+    const owner = agentId === undefined ? raw : rawObject(overrides[agentId]);
+    const servers = rawObject(owner.mcpServers);
+    existed = Object.hasOwn(servers, name);
+    if (server === undefined) {
+      delete servers[name];
+    } else {
+      servers[name] = server;
+    }
+    if (Object.keys(servers).length === 0) {
+      delete owner.mcpServers;
+    } else {
+      owner.mcpServers = servers;
+    }
+    if (agentId === undefined) {
+      return;
+    }
+    if (Object.keys(owner).length === 0) {
+      delete overrides[agentId];
+    } else {
+      overrides[agentId] = owner;
+    }
+    raw.agentOverrides = overrides;
+  });
+  return existed;
 }
 
 // Define (or update) a local agent that bypasses the registry. Pass

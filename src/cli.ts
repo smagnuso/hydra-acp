@@ -19,6 +19,7 @@ import {
   shouldHoldOnFatal,
 } from "./tui/term-host/hold-on-fatal.js";
 import { runInit } from "./cli/commands/init.js";
+import { runAgentMcp, runMcp } from "./cli/commands/mcp.js";
 import {
   runDaemonLogs,
   runDaemonRestart,
@@ -201,6 +202,17 @@ async function main(): Promise<void> {
   }
 
   const argv = process.argv.slice(2);
+
+  // Ahead of `launch` and the global flag parser: the words after `mcp add --`
+  // belong to the server's command and neither may interpret them.
+  if (argv[0] === "mcp") {
+    await runMcp(argv.slice(1));
+    return;
+  }
+  if ((argv[0] === "agent" || argv[0] === "agents") && argv[1] === "mcp") {
+    await runAgentMcp(argv.slice(2));
+    return;
+  }
 
   const launchIdx = argv.indexOf("launch");
 
@@ -1400,6 +1412,7 @@ const TR = ["transformer", "transformers"] as const;
 const AGENT = ["agent", "agents"] as const;
 const REGISTRY = ["registry"] as const;
 const CONFIG = ["config"] as const;
+const MCP = ["mcp"] as const;
 const AUTH = ["auth"] as const;
 const REMOTE = ["remote", "remotes"] as const;
 const SKILL = ["skill", "skills"] as const;
@@ -1537,6 +1550,7 @@ function printHelp(subcommand?: string): void {
     [AGENT, "  hydra-acp agent set [<id>] [<configId> <value>]  With no args, report the daemon's current default agent and its default model. With <id>, set <id> as the default agent (config.defaultAgent). With <id> <configId> <value>, set a per-agent session default (config.sessionDefaults[<id>][<configId>]) — e.g. `agent set claude-acp model claude-opus-4-7`, `agent set claude-acp mode plan`, `agent set claude-acp effort high`."],
     [AGENT, "  hydra-acp agent pin <id> [packageSpec]      Pin a registry agent to a specific npm version (e.g. opencode-ai@0.5.12). Omit packageSpec to clear. Sidesteps a broken upstream publish."],
     [AGENT, "  hydra-acp agent add <id> [--extends BASE] [--command CMD] [--args A,B,C] [--env K=V]...  Define a local agent. Without --extends it bypasses the registry and --command defaults to <id> (resolved off PATH). With --extends it derives from BASE: env merges, args replace, and per-agent config keyed by BASE's id (sessionDefaults, agentOverrides) is inherited. A --command replaces BASE's distribution outright."],
+    [AGENT, "  hydra-acp agent mcp add|list|remove <id> ...  MCP servers for one agent; same as `mcp ... --agent <id>`"],
     [AGENT, "  hydra-acp agent remove <id>                 Remove a local agent (config only; leaves the on-disk install cache)"],
     [AGENT, "  hydra-acp agent uninstall <id>              Delete <id>'s cached install (~/.hydra-acp/agents/<platform>/<id>/) so the next session re-downloads"],
     [REGISTRY, "  hydra-acp registry pin | unpin              Freeze the daemon on its cached registry (pin) so a bad push isn't picked up, or resume normal TTL fetching (unpin). `agent refresh` still forces a fetch."],
@@ -1547,6 +1561,10 @@ function printHelp(subcommand?: string): void {
     [SKILL, "  hydra-acp skill [list]                      Show the bundled agent skills and whether they're installed"],
     [SKILL, "  hydra-acp skill install [<name>...] [--dir <path>] [--force]  Symlink bundled skills into ~/.agents/skills, plus ~/.claude/skills if ~/.claude exists (or just into <path>)"],
     [SKILL, "  hydra-acp skill uninstall [<name>...] [--dir <path>] [--force]  Remove those links"],
+    [MCP, "  hydra-acp mcp add <name> <url> [--header K=V]... [--sse] [--agent <id>]  Give every agent (or one) an HTTP MCP server"],
+    [MCP, "  hydra-acp mcp add <name> [--env K=V]... -- <cmd> [args...]  Same, for a stdio MCP server"],
+    [MCP, "  hydra-acp mcp list [--agent <id>]           List configured MCP servers"],
+    [MCP, "  hydra-acp mcp remove <name> [--agent <id>]  Remove a configured MCP server"],
     [CONFIG, "  hydra-acp config [list] [<dotted.key>]      Print effective config (or one subtree) as JSON"],
     [CONFIG, "  hydra-acp config get <dotted.key>           Print a single effective value (e.g. `tui.openFileCommand`)"],
     [CONFIG, "  hydra-acp config set <dotted.key> <value>   Persist a value; <value> is parsed as JSON when possible, else stored as a string. Validated against the schema before write."],

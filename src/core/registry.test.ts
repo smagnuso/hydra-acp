@@ -78,6 +78,7 @@ function fakeConfig(): HydraConfig {
     sessionListColdLimit: 20,
     agents: {},
     agentOverrides: {},
+    mcpServers: {},
     extensions: {},
     transformers: {},
     defaultTransformers: [],

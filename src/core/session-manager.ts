@@ -20,6 +20,7 @@ import {
   type AgentInstallProgressCallback,
   type SpawnPlan,
 } from "./registry.js";
+import { resolveMcpServers, type McpConfigView } from "./mcp-config.js";
 import { PhaseTimer } from "./phase-timer.js";
 import { withSelfSessionEnv } from "./scrub-env.js";
 import {
@@ -518,6 +519,8 @@ export interface SessionManagerOptions {
     // Circuit-breaker on the catch-up loop during compaction.
     maxIterations?: number;
   };
+  // Read at every agent spawn, so a live config reload is seen.
+  mcpConfig?: () => McpConfigView;
 }
 
 export class SessionManager {
@@ -612,6 +615,33 @@ export class SessionManager {
   }> = [];
 
   private readonly elicitationEnabled: boolean;
+  private readonly mcpConfig: (() => McpConfigView) | undefined;
+
+  // The mcpServers to send with session/new or session/load: the user's
+  // configured servers, then the caller's. Never stored on the session, so
+  // each spawn reads the current config.
+  private withConfiguredMcp(
+    agentDef: AgentChainRef,
+    capabilities: AgentCapabilities | undefined,
+    callerServers: unknown[] | undefined,
+  ): unknown[] {
+    const passed = callerServers ?? [];
+    const config = this.mcpConfig?.();
+    if (!config) {
+      return passed;
+    }
+    const { servers, warnings } = resolveMcpServers({
+      config,
+      agent: agentDef,
+      env: process.env,
+      capabilities: capabilities?.mcpCapabilities,
+      taken: passed,
+    });
+    for (const warning of warnings) {
+      this.logger?.warn(`mcp: agent ${agentDef.id}: ${warning}`);
+    }
+    return [...servers, ...passed];
+  }
 
   // Capabilities for one agent spawn: the daemon setting and the session's
   // own opt-out must both allow form elicitation.
@@ -637,6 +667,7 @@ export class SessionManager {
     this.workspaceSnapshotsDisabled = options.disableWorkspaceSnapshots === true;
     this.idleTimeoutMs = options.idleTimeoutMs ?? 0;
     this.elicitationEnabled = options.elicitationForms !== false;
+    this.mcpConfig = options.mcpConfig;
     this.backgroundTaskTracking = options.backgroundTaskTracking;
     this.orphanTimeoutMs = options.orphanTimeoutMs ?? 0;
     this.idleEventTimeoutMs = options.idleEventTimeoutMs ?? 30_000;
@@ -1541,7 +1572,7 @@ export class SessionManager {
         {
           sessionId: params.upstreamSessionId,
           cwd: params.cwd,
-          mcpServers: params.mcpServers ?? [],
+          mcpServers: this.withConfiguredMcp(agentDef, agentCapabilities, params.mcpServers),
           ...(loadMeta && { _meta: loadMeta }),
         },
       );
@@ -5532,7 +5563,7 @@ export class SessionManager {
         "session/new",
         {
           cwd: params.cwd,
-          mcpServers: params.mcpServers ?? [],
+          mcpServers: this.withConfiguredMcp(agentDef, agentCapabilities, params.mcpServers),
           ...(newMeta && { _meta: newMeta }),
         },
       );
@@ -5835,7 +5866,7 @@ export class SessionManager {
         {
           sessionId: upstreamSessionId,
           cwd: params.cwd,
-          mcpServers: params.mcpServers ?? [],
+          mcpServers: this.withConfiguredMcp(agentDef, agentCapabilities, params.mcpServers),
           ...(loadMeta && { _meta: loadMeta }),
         },
       );

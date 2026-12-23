@@ -25,6 +25,7 @@ const BUILTIN_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "extensions",
   "init",
   "launch",
+  "mcp",
   "registry",
   "session",
   "sessions",
