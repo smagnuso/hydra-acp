@@ -203,6 +203,28 @@ export async function runSessionsKill(id: string | undefined): Promise<void> {
   process.stdout.write(`Killed ${id}\n`);
 }
 
+export async function runSessionsSet(
+  id: string | undefined,
+  field: string | undefined,
+  value: string | undefined,
+): Promise<void> {
+  if (!id || field !== "interactive" || value !== "true") {
+    process.stderr.write(
+      "Usage: hydra-acp session set <session-id> interactive true\n",
+    );
+    process.exit(2);
+  }
+  const res = await daemonFetch(`/v1/sessions/${id}`, {
+    method: "PATCH",
+    body: { interactive: true },
+  });
+  if (!res.ok && res.status !== 204) {
+    process.stderr.write(`Daemon returned HTTP ${res.status}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`Marked ${id} interactive\n`);
+}
+
 export async function runSessionsRemove(id: string | undefined): Promise<void> {
   if (!id) {
     process.stderr.write("Usage: hydra-acp session delete <session-id>\n");

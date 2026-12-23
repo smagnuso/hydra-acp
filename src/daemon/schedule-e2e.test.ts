@@ -189,13 +189,16 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     expect(session.unread).toBe(true);
   });
 
-  it("keeps an ancillary run hidden and read", async () => {
+  it("keeps an ancillary run hidden and unread until surfaced", async () => {
     const s = await create({ prompt: "hello", target: { new: {} }, ancillary: true });
     await api("POST", `/v1/schedules/${s.id}/run`, {});
     const [run] = await finished(s.id);
     const session = handle.manager.get(run.sessionId)!;
     expect(session.interactive).toBe(false);
-    expect(session.unread).toBe(false);
+    expect(session.unread).toBe(true);
+    await api("PATCH", `/v1/sessions/${run.sessionId}`, { interactive: true });
+    expect(session.interactive).toBe(true);
+    expect(session.unread).toBe(true);
   });
 
   it("reuses an existing session and pins it against GC", async () => {

@@ -658,6 +658,7 @@ export function registerSessionRoutes(
       priority?: unknown;
       tags?: unknown;
       read?: unknown;
+      interactive?: unknown;
       workspace?: unknown;
       cwd?: unknown;
     };
@@ -777,6 +778,19 @@ export function registerSessionRoutes(
         return;
       }
       const ok = await manager.setRead(id, body.read);
+      if (!ok) {
+        reply.code(404).send({ error: "session not found" });
+        return;
+      }
+      reply.code(204).send();
+      return;
+    }
+    if (body.interactive !== undefined) {
+      if (body.interactive !== true) {
+        reply.code(400).send({ error: "interactive can only be set to true" });
+        return;
+      }
+      const ok = await manager.setInteractive(id);
       if (!ok) {
         reply.code(404).send({ error: "session not found" });
         return;

@@ -8071,6 +8071,22 @@ export class SessionManager {
     return true;
   }
 
+  // One-way on purpose: GC deletes cold `interactive: false` records, so
+  // nothing may demote a session here.
+  async setInteractive(sessionId: string): Promise<boolean> {
+    const live = this.get(sessionId);
+    if (live) {
+      live.promoteInteractive();
+      return true;
+    }
+    if (!(await this.hasRecord(sessionId))) {
+      return false;
+    }
+    await this.mutateRecord(sessionId, { interactive: true });
+    this.invalidateListCache();
+    return true;
+  }
+
   // Replace the tag set on a live or cold session. Pass [] to clear.
   // Returns false when no record exists at all.
   async setTags(sessionId: string, tags: readonly string[]): Promise<boolean> {

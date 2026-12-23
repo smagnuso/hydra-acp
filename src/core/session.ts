@@ -7578,9 +7578,6 @@ export class Session {
       this._readAt = Math.min(this._lastTurnEndedAt ?? this.createdAt, now - 1);
     }
     this._lastTurnEndedAt = now;
-    if (this.scheduledTurn?.ancillary) {
-      this._readAt = now;
-    }
     this.fireReadState();
     this.captureUpstreamBaseline();
   }

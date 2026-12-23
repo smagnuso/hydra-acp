@@ -694,6 +694,16 @@ Marks the session read as of now (`true`), or unread (`false`, which moves `read
 
 Response: `204` on success, `400` if `read` is not a boolean, `404` on unknown session.
 
+**Request body — surface a hidden session**
+
+```jsonc
+{ "interactive": true }
+```
+
+Puts the session in default lists and exempts it from the GC of non-interactive sessions. Works on live and cold sessions. Only `true` is accepted.
+
+Response: `204` on success, `400` for any other value, `404` on unknown session.
+
 **Request body — repair the working directory**
 
 ```jsonc
@@ -1086,7 +1096,7 @@ Create body:
 - **`ranAt`** is when a run last completed successfully. Replacing `triggers` with a set that has an `at` trigger clears it. When a schedule's only trigger is an `at`, a successful manual run uses it up, so it does not run again at that time; a failed or cancelled one leaves it pending.\n- **Cleanup:** a schedule with only `at` triggers that have all fired, and a `ranAt`, is finished: clients leave it out of listings and it is removed 3 days after `ranAt`. Failed and cancelled ones stay.
 - **Unattended runs** hold permission requests and forms until a client attaches and answers, including when every attached client abstains.
 - **Timeout:** a run is cancelled and failed after `timeoutMinutes` (default 120) of turn time, not counting time blocked on the user.
-- **`ancillary`** sends the prompt without making the session interactive or unread. A new session is created with `interactive: false`. A run that fails or blocks makes it interactive.
+- **`ancillary`** sends the prompt without making the session interactive. A new session is created with `interactive: false`, so it stays out of default lists. A run that fails or blocks makes it interactive, as does `PATCH /v1/sessions/:id` with `{ "interactive": true }`. An ancillary turn leaves the session unread like any other.
 - **Restart:** a run that was in progress is marked failed and not repeated. Scheduled prompts are never written to the persisted prompt queue.
 - **Owner not running:** an extension's firing waits for it to connect (and, when the prompt is its own `/hydra` command, to register it), then follows `misfire`. A disabled or removed owner suspends the schedule; re-enabling resumes from now.
 - **Adopted session deleted:** the run fails and the schedule is suspended.

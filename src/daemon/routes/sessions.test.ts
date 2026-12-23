@@ -240,6 +240,27 @@ describe("session routes: termination broadcasts session_closed", () => {
     expect(res.status).toBe(400);
   });
 
+  it("PATCH interactive surfaces a cold session and refuses false", async () => {
+    const session = await harness.manager.create({
+      cwd: "/w",
+      agentId: "claude-code",
+      interactive: false,
+    });
+    const id = session.sessionId;
+    await session.close({ deleteRecord: false });
+
+    const patch = (interactive: boolean) =>
+      fetch(`${harness.baseUrl}/v1/sessions/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interactive }),
+      });
+    expect((await patch(false)).status).toBe(400);
+    expect((await patch(true)).status).toBe(204);
+    const rows = await harness.manager.list({});
+    expect(rows.find((r) => r.sessionId === id)?.interactive).toBe(true);
+  });
+
   it("PATCH /v1/sessions/:id retitles a cold (non-live) session by writing meta.json", async () => {
     const session = await harness.manager.create({
       cwd: "/w",

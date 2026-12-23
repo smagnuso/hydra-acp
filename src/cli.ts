@@ -33,6 +33,7 @@ import {
   runSessionsExport,
   runSessionsImport,
   runSessionsKill,
+  runSessionsSet,
   runSessionsList,
   runSessionsRemove,
   runSessionsShare,
@@ -662,6 +663,10 @@ async function main(): Promise<void> {
           ...(typeof flags.host === "string" ? { host: flags.host } : {}),
           ...(changesColumns !== undefined ? { columns: changesColumns } : {}),
         });
+        return;
+      }
+      if (sub === "set") {
+        await runSessionsSet(positional[2], positional[3], positional[4]);
         return;
       }
       if (sub === "kill") {
@@ -1517,6 +1522,8 @@ function printHelp(subcommand?: string): void {
     [SESSION, "                                     Blind spots: deletes and shell-driven edits (sed -i, git checkout, mv) carry no edit payload, so they never appear. Same `edit:` search available in the TUI picker's ^F."],
     [SESSION, "  hydra-acp session diff <id> [--json] [--no-color] [--no-pager] [--fold] [--no-fold]"],
     [SESSION, "                                     Print a git-diff-shaped view of every file the session edited, reconstructed from history (no git). Pages through $HYDRA_ACP_PAGER / $PAGER / less on a TTY (LESS=FRX default); --no-pager bypasses. --fold collapses sequential hunks that rewrite the same region into one net-effect hunk. Edits an agent records as whole files (opencode) are always composed into one diff per file; --no-fold shows each recorded step."],
+    [SESSION, "  hydra-acp session set <id> interactive true"],
+    [SESSION, "                                     Surface a hidden session (e.g. a quiet scheduled run that found something) in the default listing."],
     [SESSION, "  hydra-acp session kill <id>        Demote a warm session to cold (keeps the on-disk record)"],
     [SESSION, "  hydra-acp session delete <id>      Delete a session entirely (live or cold). Reverse with `session undelete`."],
     [SESSION, "  hydra-acp session collect [--max-age-days <n>] [--limit <n>] [--keep-undecided] [--json]"],
