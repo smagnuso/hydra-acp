@@ -12,7 +12,7 @@ import { CompactionState, SessionSynopsis } from "./snapshot.js";
 // Mirror the alphabet/length used for session ids (see session.ts). Plain
 // alphanumeric, length 16 → ~95 bits — collisions across a personal
 // fleet are vanishingly unlikely.
-const HYDRA_ID_ALPHABET =
+export const HYDRA_ID_ALPHABET =
   "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const generateRawId = customAlphabet(HYDRA_ID_ALPHABET, 16);
 

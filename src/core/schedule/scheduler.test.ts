@@ -97,6 +97,8 @@ describe("scheduler", () => {
     await h.settle();
     const s = h.scheduler.get(id);
     expect(s.runs.map((r) => r.status)).toEqual(["completed"]);
+    expect(s.id).toMatch(/^sched_[0-9A-Za-z]{12}$/);
+    expect(s.runs[0]!.id).toMatch(/^run_[0-9A-Za-z]{12}$/);
     expect(s.nextRunAt).toBe("2026-03-02T10:00:00.000Z");
   });
 

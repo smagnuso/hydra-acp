@@ -1,4 +1,5 @@
-import { nanoid } from "nanoid";
+import { customAlphabet } from "nanoid";
+import { HYDRA_ID_ALPHABET } from "../session-store.js";
 import { nextCronTime, parseCron } from "./cron.js";
 import type { ScheduleStore } from "./store.js";
 import {
@@ -23,6 +24,8 @@ import {
   isActiveRun,
   isFinished,
 } from "./types.js";
+
+const generateId = customAlphabet(HYDRA_ID_ALPHABET, 12);
 
 const TICK_MS = 5_000;
 // A firing later than this was missed rather than merely late.
@@ -181,7 +184,7 @@ export class Scheduler {
       ...fields,
       target: target!,
       ...(sessions ? { sessions } : {}),
-      id: `${SCHEDULE_ID_PREFIX}${nanoid(12)}`,
+      id: `${SCHEDULE_ID_PREFIX}${generateId()}`,
       owner,
       title: data.title ?? data.prompt.split("\n")[0]!.slice(0, 60),
       triggers: this.arm(data.triggers),
@@ -467,7 +470,7 @@ export class Scheduler {
     fields: Partial<ScheduleRun> & { origin: ScheduleRun["origin"] },
   ): ScheduleRun {
     const run: ScheduleRun = {
-      id: `run_${nanoid(12)}`,
+      id: `run_${generateId()}`,
       status: "pending",
       createdAt: this.iso(),
       ...fields,
