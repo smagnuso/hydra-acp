@@ -624,6 +624,34 @@ export function autonomousTurnTerminal(params: unknown): boolean {
   return typeof kind === "string" && AUTONOMOUS_TURN_ORIGINS.has(kind);
 }
 
+// The id of the compaction an update opens, if it is claude-acp's compaction
+// tool call.
+function compactionCallId(params: unknown): string | undefined {
+  const update = (params as { update?: Record<string, unknown> } | undefined)
+    ?.update;
+  if (update?.sessionUpdate !== "tool_call") {
+    return undefined;
+  }
+  const meta = update._meta as { claudeCode?: { toolName?: unknown } } | undefined;
+  if (meta?.claudeCode?.toolName !== "compact") {
+    return undefined;
+  }
+  return typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+}
+
+// claude-acp compacts an idle session with a `/compact` of its own, which gets
+// no autonomous `_claude/origin` terminal. The compaction's outcome is the only
+// end signal: `trigger: "idle"` on success. A failure carries no trigger.
+function compactionTurnTerminal(params: unknown, toolCallId: string): boolean {
+  const update = (params as { update?: Record<string, unknown> } | undefined)
+    ?.update;
+  if (update?.toolCallId !== toolCallId) {
+    return false;
+  }
+  const output = update.rawOutput as { trigger?: unknown } | undefined;
+  return update.status === "failed" || output?.trigger === "idle";
+}
+
 // The carrier every turn terminal rides, whichever lane produced it. On its
 // own it says nothing about whose turn ended — that is the origin stamp
 // autonomousTurnTerminal reads.
@@ -1123,6 +1151,7 @@ export class Session {
       // True when this turn was opened right after steer() sent a native
       // forward and got back "startedNewTurn" — see pendingSteerDetach.
       steerCaused: boolean;
+      compactionId?: string;
     }
     | undefined;
   // Armed by steer() just before forwarding to _session/steering while it
@@ -4486,6 +4515,14 @@ export class Session {
       this.unackedSteers = [];
     }
     if (this.unsolicitedTurn !== undefined) {
+      const compactionId = this.unsolicitedTurn.compactionId;
+      if (
+        compactionId !== undefined &&
+        compactionTurnTerminal(envelope, compactionId)
+      ) {
+        this.closeUnsolicitedTurn("completed");
+        return;
+      }
       // Already tracked. Its end arrives as the autonomous terminal handled
       // above, so activity inside it needs nothing from us. Deliberately
       // ahead of the promptInFlight check: during a queue hold promptInFlight
@@ -4499,7 +4536,7 @@ export class Session {
     if (isToolCallUpdate(envelope) || isFinishedToolCall(envelope)) {
       return;
     }
-    this.openUnsolicitedTurn();
+    this.openUnsolicitedTurn(compactionCallId(envelope));
   }
 
   // True only for the usage_update that ends a turn hydra knows it caused
@@ -5008,7 +5045,7 @@ export class Session {
   // start, and handing them an unmatched one would corrupt their pending
   // turn accounting. An unknown sessionUpdate degrades to a no-op in
   // render-update's default branch, so unaware clients are unaffected.
-  private openUnsolicitedTurn(): void {
+  private openUnsolicitedTurn(compactionId?: string): void {
     const startedAt = Date.now();
     // A single quick reopen after a cancel is ordinary: cancel closes
     // hydra's tracking of the turn, not necessarily the real background work
@@ -5032,7 +5069,9 @@ export class Session {
       this.escalateUnresponsiveCancel();
       return;
     }
-    const cause = this.lastBackgroundTask;
+    // A compaction is housekeeping, not a background task reporting in.
+    const cause =
+      compactionId === undefined ? this.lastBackgroundTask : undefined;
     // Clear every ONE-SHOT task armed since the last turn boundary, not just
     // the one we can name — but leave repeating watches alone.
     //
@@ -5063,7 +5102,11 @@ export class Session {
     // existed, whereas a stale entry actively claims a wakeup is coming.
     let discharged = false;
     for (const [id, task] of this.armedTasks) {
-      if (task.repeating || task.openToolCall === true) {
+      if (
+        compactionId !== undefined ||
+        task.repeating ||
+        task.openToolCall === true
+      ) {
         continue;
       }
       this.armedTasks.delete(id);
@@ -5077,6 +5120,7 @@ export class Session {
       startedAt,
       cause,
       steerCaused: this.pendingSteerDetach !== undefined,
+      compactionId,
     };
     this.pendingSteerDetach = undefined;
     this.unsolicitedTurn = turn;

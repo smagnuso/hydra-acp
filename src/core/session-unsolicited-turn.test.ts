@@ -145,7 +145,63 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function compaction(
+  mock: ReturnType<typeof makeMockAgent>,
+  update: Record<string, unknown>,
+): void {
+  mock.triggerNotification("session/update", {
+    sessionId: "u_agent",
+    update: {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "cmp_1",
+      _meta: { claudeCode: { toolName: "compact" } },
+      ...update,
+    },
+  });
+}
+
+function startCompaction(mock: ReturnType<typeof makeMockAgent>): void {
+  compaction(mock, {
+    sessionUpdate: "tool_call",
+    title: "Compact conversation",
+    status: "in_progress",
+  });
+}
+
 describe("unsolicited turn detection", () => {
+  it("closes the turn an idle compaction opened", async () => {
+    const { session, mock, sent } = await makeSessionAfterOneTurn();
+
+    startCompaction(mock);
+    expect(session.inUnsolicitedTurn).toBe(true);
+    compaction(mock, { status: "completed" });
+    compaction(mock, { rawOutput: { trigger: "idle" } });
+
+    expect(session.inUnsolicitedTurn).toBe(false);
+    expect(updatesOfKind(sent, "_hydra_turn_ended")).toHaveLength(1);
+  });
+
+  it("closes the turn a failed compaction opened", async () => {
+    const { session, mock } = await makeSessionAfterOneTurn();
+
+    startCompaction(mock);
+    compaction(mock, { status: "failed" });
+
+    expect(session.inUnsolicitedTurn).toBe(false);
+  });
+
+  it("keeps the turn open after an automatic compaction", async () => {
+    const { session, mock } = await makeSessionAfterOneTurn();
+
+    startCompaction(mock);
+    compaction(mock, {
+      status: "completed",
+      rawOutput: { trigger: "automatic" },
+    });
+
+    expect(session.inUnsolicitedTurn).toBe(true);
+  });
+
   it("opens a synthetic turn when turn content arrives with no prompt in flight", async () => {
     const { session, mock } = await makeSessionAfterOneTurn();
     expect(session.turnStartedAt).toBeUndefined();
