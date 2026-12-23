@@ -43,21 +43,6 @@ export function registerScheduleRoutes(
     }
   };
 
-  const requireOwner = (request: FastifyRequest, id: string): void => {
-    const caller = ownerFromIdentity(request.authIdentity);
-    if (caller.kind === "user") {
-      return;
-    }
-    const { owner } = scheduler.get(id);
-    // An extension is the user's own client, and manages what an agent scheduled for them.
-    if (owner.kind === "session" && caller.kind === "extension") {
-      return;
-    }
-    if (owner.kind !== caller.kind || !("name" in caller) || !("name" in owner) || owner.name !== caller.name) {
-      throw new ScheduleError("only the owner or the user may change this schedule", 403);
-    }
-  };
-
   const resolveContinued = async (body: ScheduleInputData): Promise<ScheduleInputData> => {
     if (typeof body.continueSession !== "string") {
       return body;
@@ -120,14 +105,12 @@ export function registerScheduleRoutes(
 
   app.patch("/v1/schedules/:id", (request, reply) =>
     handle(reply, async () => {
-      requireOwner(request, idOf(request));
       return scheduler.update(idOf(request), (request.body ?? {}) as SchedulePatchData);
     }),
   );
 
   app.delete("/v1/schedules/:id", (request, reply) =>
     handle(reply, async () => {
-      requireOwner(request, idOf(request));
       await scheduler.remove(idOf(request));
       return reply.code(204).send();
     }),
@@ -150,7 +133,6 @@ export function registerScheduleRoutes(
 
   app.post("/v1/schedules/:id/runs/:runId/cancel", (request, reply) =>
     handle(reply, async () => {
-      requireOwner(request, idOf(request));
       await scheduler.cancel(idOf(request), (request.params as { runId: string }).runId);
       return reply.code(202).send({});
     }),

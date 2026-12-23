@@ -1079,7 +1079,7 @@ Create body:
 ```
 
 - **Sessions** a schedule runs in are listed, oldest first, in `sessions` (`{ sessionId, createdAt, spec, adopted? }`, the last 500). With `reuse`, a run continues the newest one. It starts a fresh one if `target.new` changes a value in that `spec`, or if a session the schedule started was deleted. `continueSession` makes a `reuse` schedule whose first entry is that session, marked `adopted`: if it is deleted the run fails and the schedule is suspended. The session being reused is exempt from session GC.
-- **Owner** comes from the token: an extension or transformer process token makes that process the owner, any other token makes it `user`, and the MCP tools make it the calling session. Only the owner or the user may patch, delete or cancel, except that any extension may also do so to a session's schedule, since it acts for the user. Any caller may read and run now.
+- **Owner** comes from the token: an extension or transformer process token makes that process the owner, any other token makes it `user`, and the MCP tools make it the calling session. The owner decides whether a run can start and who is notified, not who may change it: any caller may read, run, patch, delete and cancel.
 - **Cron** has five fields. Day-of-month and day-of-week are OR'd when both are restricted; a local minute skipped by daylight saving does not fire, a repeated one fires for each instant. A schedule with no triggers runs only by hand.
 - **Missed times** follow `misfire`: `runOnce` (default) makes one catch-up run, `skip` drops them.
 - **Overlap:** a firing is skipped while the previous run is in progress.

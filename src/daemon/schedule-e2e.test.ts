@@ -272,8 +272,9 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     }, "notifications");
     expect(statuses).toEqual(["running", "completed"]);
 
+    // Ownership says who a run belongs to, not who may change it.
     const mine = await create({ prompt: "x", target: { new: {} } });
-    expect((await api("DELETE", `/v1/schedules/${mine.id}`, undefined, token)).status).toBe(403);
+    expect((await api("DELETE", `/v1/schedules/${mine.id}`, undefined, token)).status).toBe(204);
     expect((await api("DELETE", `/v1/schedules/${s.id}`)).status).toBe(204);
   });
 
@@ -285,12 +286,9 @@ describe("schedules end to end (real daemon, scripted agent)", { timeout: 60_000
     expect(made?.owner).toEqual({ kind: "session", sessionId: run.sessionId });
     expect(made?.sessions).toMatchObject([{ sessionId: run.sessionId, adopted: true }]);
 
-    // An extension acts for the user, so it manages what the agent scheduled; a transformer does not.
     const transformer = handle.processRegistry.mint("middle", "transformer");
-    expect((await api("PATCH", `/v1/schedules/${made.id}`, { enabled: false }, transformer)).status).toBe(403);
-    const extension = handle.processRegistry.mint("helper", "extension");
-    expect((await api("PATCH", `/v1/schedules/${made.id}`, { enabled: false }, extension)).status).toBe(200);
-    expect((await api("DELETE", `/v1/schedules/${made.id}`, undefined, extension)).status).toBe(204);
+    expect((await api("PATCH", `/v1/schedules/${made.id}`, { enabled: false }, transformer)).status).toBe(200);
+    expect((await api("DELETE", `/v1/schedules/${made.id}`, undefined, transformer)).status).toBe(204);
   });
 
   it("takes an id without its prefix", async () => {
