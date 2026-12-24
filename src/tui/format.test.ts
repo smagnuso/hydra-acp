@@ -425,6 +425,28 @@ describe("parseAgentMarkdown", () => {
     }
   });
 
+  it("italicizes _foo_ in prose and leaves snake_case alone", () => {
+    const lines = parseAgentMarkdown("emphasis _matters_ here");
+    expect(lines[0]?.body).toContain("\x1b[4mmatters\x1b[0m");
+    const snake = parseAgentMarkdown("call foo_bar_baz now");
+    expect(snake[0]?.body).toContain("foo_bar_baz");
+    expect(snake[0]?.body).not.toContain("\x1b[4m");
+    const multi = parseAgentMarkdown("spans _a b_ fine");
+    expect(multi[0]?.body).toContain("\x1b[4ma b\x1b[0m");
+  });
+
+  it("styles a link nested inside bold and italic, keeping the sidecar", () => {
+    const bold = parseAgentMarkdown("see **[docs](https://x.test/d)** now");
+    expect(bold[0]?.body).toContain("docs");
+    expect(bold[0]?.body).not.toContain("](");
+    expect(bold[0]?.links?.map((l) => l.url)).toEqual(["https://x.test/d"]);
+    const italic = parseAgentMarkdown("see *[docs](https://x.test/d)* now");
+    expect(italic[0]?.links?.map((l) => l.url)).toEqual(["https://x.test/d"]);
+    const offset = bold[0]!.links![0]!;
+    const clean = bold[0]!.body.replace(/\x1b\[[0-9;]*m/g, "");
+    expect(clean.slice(offset.start, offset.end)).toBe("docs");
+  });
+
   it("honors backslash-escaped asterisks (\\*) to suppress italic", () => {
     const lines = parseAgentMarkdown("run ls \\*foo\\* to see them");
     expect(lines[0]?.body).toContain("*foo*");
@@ -437,6 +459,14 @@ describe("parseAgentMarkdown", () => {
     expect(lines[0]?.body).toContain("**foo**");
     expect(lines[0]?.body).not.toContain("\\*");
     expect(lines[0]?.body).not.toContain("\x1b[1m");
+  });
+
+  it("keeps _italic_ spans atomic in table cells", () => {
+    const lines = parseAgentMarkdown(
+      "| a | b |\n|---|---|\n| _italic cell_ | plain |\n| plain | other |",
+    );
+    expect(lines[2]?.body).toContain("\x1b[4mitalic cell\x1b[0m");
+    expect(lines[2]?.body).not.toContain("_italic cell_");
   });
 
   it("aligns columns when cells contain *italic* markers", () => {

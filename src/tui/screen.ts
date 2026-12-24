@@ -4992,12 +4992,7 @@ export class Screen {
     if (visibleRows <= 0 || this.lines.length === 0) {
       return null;
     }
-    const w = this.contentWidth();
-    const { rows: wrapped } = this.wrapTail(w, visibleRows + this.scrollOffset);
-    const end = wrapped.length - this.scrollOffset;
-    const start = Math.max(0, end - visibleRows);
-    const slice = wrapped.slice(start, end);
-    const padTop = Math.max(0, visibleRows - slice.length);
+    const { padTop } = this.visibleTranscriptWindow(visibleRows);
     const rowIdx = y - 1;
     // "Scrolled above" = there is scrollback content ABOVE the current
     // viewport. wrapTail here only wraps the tail we asked for, so
@@ -6153,20 +6148,14 @@ export class Screen {
     if (key.startsWith("agent:")) {
       return null;
     }
-    const w = this.contentWidth();
-    const top = 1;
     const visibleRows = this.scrollbackVisibleRows();
     if (visibleRows <= 0) {
       return null;
     }
-    const { rows: wrapped } = this.wrapTail(w, visibleRows + this.scrollOffset);
-    // Mirrors keyAtRow's row→wrapped-index mapping so distances are
-    // measured in the same coordinate space as `wrapped`.
-    const end = wrapped.length - this.scrollOffset;
-    const start = Math.max(0, end - visibleRows);
-    const slice = wrapped.slice(start, end);
-    const padTop = Math.max(0, visibleRows - slice.length);
-    const sliceIdx = y - top - padTop;
+    // Same row→wrapped-index mapping as keyAtRow, so distances are
+    // measured in the coordinate space of `wrapped`.
+    const { wrapped, start, padTop } = this.visibleTranscriptWindow(visibleRows);
+    const sliceIdx = y - 1 - padTop;
     const clickedIdx = start + sliceIdx;
     // Scans linkSpans rather than links: wrapped rows are derived objects
     // and only the projected spans are propagated onto them. Spans carry
@@ -6191,27 +6180,7 @@ export class Screen {
   }
 
   private keyAtRow(y: number): string | null {
-    const w = this.contentWidth();
-    const top = 1;
-    const visibleRows = this.scrollbackVisibleRows();
-    if (visibleRows <= 0) {
-      return null;
-    }
-    const rowIdx = y - top;
-    if (rowIdx < 0 || rowIdx >= visibleRows) {
-      return null;
-    }
-    const { rows: wrapped } = this.wrapTail(w, visibleRows + this.scrollOffset);
-    const end = wrapped.length - this.scrollOffset;
-    const start = Math.max(0, end - visibleRows);
-    const slice = wrapped.slice(start, end);
-    const padTop = Math.max(0, visibleRows - slice.length);
-    const sliceIdx = rowIdx - padTop;
-    if (sliceIdx < 0 || sliceIdx >= slice.length) {
-      return null;
-    }
-    const clicked = slice[sliceIdx];
-    return clicked?.blockKey ?? null;
+    return this.keyAndSubAtRow(y)?.key ?? null;
   }
 
   // Scan upward from `y` (exclusive) for the first row that carries a
@@ -6246,17 +6215,11 @@ export class Screen {
   // by the mouse motion handler to decide which contiguous run of rows
   // brightens together.
   private keyAndSubAtRow(y: number): { key: string; sub: string | null } | null {
-    const w = this.contentWidth();
-    const top = 1;
     const visibleRows = this.scrollbackVisibleRows();
     if (visibleRows <= 0) return null;
-    const rowIdx = y - top;
+    const rowIdx = y - 1;
     if (rowIdx < 0 || rowIdx >= visibleRows) return null;
-    const { rows: wrapped } = this.wrapTail(w, visibleRows + this.scrollOffset);
-    const end = wrapped.length - this.scrollOffset;
-    const start = Math.max(0, end - visibleRows);
-    const slice = wrapped.slice(start, end);
-    const padTop = Math.max(0, visibleRows - slice.length);
+    const { slice, padTop } = this.visibleTranscriptWindow(visibleRows);
     const sliceIdx = rowIdx - padTop;
     if (sliceIdx < 0 || sliceIdx >= slice.length) return null;
     const clicked = slice[sliceIdx];
@@ -6290,13 +6253,11 @@ export class Screen {
     if (overlayHit !== null) {
       return overlayHit;
     }
-    const w = this.contentWidth();
-    const top = 1;
     const visibleRows = this.scrollbackVisibleRows();
     if (visibleRows <= 0) {
       return null;
     }
-    const rowIdx = y - top;
+    const rowIdx = y - 1;
     if (rowIdx < 0 || rowIdx >= visibleRows) {
       return null;
     }
@@ -6307,11 +6268,7 @@ export class Screen {
     if (x < 1 || x > this.transcriptVisibleWidth()) {
       return null;
     }
-    const { rows: wrapped } = this.wrapTail(w, visibleRows + this.scrollOffset);
-    const end = wrapped.length - this.scrollOffset;
-    const start = Math.max(0, end - visibleRows);
-    const slice = wrapped.slice(start, end);
-    const padTop = Math.max(0, visibleRows - slice.length);
+    const { slice, padTop } = this.visibleTranscriptWindow(visibleRows);
     const sliceIdx = rowIdx - padTop;
     if (sliceIdx < 0 || sliceIdx >= slice.length) {
       return null;
@@ -7105,12 +7062,8 @@ export class Screen {
   private scrollbackVisibleRows(): number {
     const top = 1;
     const bottom =
-      this.term.height -
-      this.promptRows() -
-      SESSIONBAR_ROWS -
-      BANNER_SEPARATOR_ROWS - // separator between banner and sessionbar
-      BANNER_ROWS -
-      SEPARATOR_ROWS - // separator above prompt
+      this.separatorRowFor(this.promptRows()) -
+      SEPARATOR_ROWS -
       this.chipRows() -
       this.queuedRows() -
       this.completionRows() -
@@ -7221,8 +7174,7 @@ export class Screen {
       //   row above prompt separator
       // Total bottom reservation = promptRows + SEPARATOR_ROWS +
       // BANNER_ROWS + BANNER_SEPARATOR_ROWS + SESSIONBAR_ROWS.
-      const separatorAbovePromptRow =
-        h - promptRows - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+      const separatorAbovePromptRow = this.separatorRowFor(promptRows);
       this.drawBar("composerTop", separatorAbovePromptRow);
       this.drawPrompt();
       this.drawBar("composerBottom", h - SESSIONBAR_ROWS);
@@ -8230,13 +8182,7 @@ export class Screen {
       return;
     }
     const w = this.term.width;
-    const promptRows = this.promptRows();
-    const separatorRow =
-      this.term.height -
-      promptRows -
-      SESSIONBAR_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      BANNER_ROWS;
+    const separatorRow = this.separatorRowFor(this.promptRows());
     const queuedRows = this.queuedRows();
     const chipRows = this.chipRows();
     // Stacking, bottom-to-top above the separator:
@@ -8315,13 +8261,7 @@ export class Screen {
       return;
     }
     const w = this.term.width;
-    const promptRows = this.promptRows();
-    const separatorRow =
-      this.term.height -
-      promptRows -
-      SESSIONBAR_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      BANNER_ROWS;
+    const separatorRow = this.separatorRowFor(this.promptRows());
     const chipBottom = separatorRow - 1;
     const chipTop = chipBottom - rows + 1;
     for (let i = 0; i < rows; i++) {
@@ -8359,16 +8299,10 @@ export class Screen {
       return;
     }
     const w = this.term.width;
-    const promptRows = this.promptRows();
     // Queued zone sits above the chip zone (chips are visually closest
     // to the user's draft and occupy the rows immediately above the
     // separator).
-    const separatorRow =
-      this.term.height -
-      promptRows -
-      SESSIONBAR_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      BANNER_ROWS;
+    const separatorRow = this.separatorRowFor(this.promptRows());
     const chipRows = this.chipRows();
     const queuedBottom = separatorRow - 1 - chipRows;
     const queuedTop = queuedBottom - rows + 1;
@@ -8434,18 +8368,7 @@ export class Screen {
     ) {
       return null;
     }
-    const w = this.term.width;
-    const room = Math.max(1, w - 2);
-    const state = this.dispatcher.state();
-    const visualRows = computePromptVisualRows(state.buffer, room);
-    const layout = computePromptLayout(visualRows, state, MAX_PROMPT_ROWS);
-    const top =
-      this.term.height -
-      layout.rendered -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
+    const { layout, visualRows, top } = this.composerLayout();
     return { top, layout, visualRows };
   }
 
@@ -8485,22 +8408,10 @@ export class Screen {
       // a zero-height window.
       return;
     }
-    const w = this.term.width;
-    const room = Math.max(1, w - 2);
-    const state = this.dispatcher.state();
-    const visualRows = computePromptVisualRows(state.buffer, room);
-    const layout = computePromptLayout(visualRows, state, MAX_PROMPT_ROWS);
-    const top =
-      this.term.height -
-      layout.rendered -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
+    const { state, visualRows, layout, top } = this.composerLayout();
     // The prompt area is always painted bright — typing always routes to
     // the main input regardless of pane focus, so dimming the prompt would
     // misleadingly suggest typing is disabled.
-    const overlayFocused = false;
     for (let i = 0; i < layout.rendered; i++) {
       const vr = visualRows[layout.windowStart + i];
       const row = top + i;
@@ -8528,11 +8439,7 @@ export class Screen {
         // Gutter: "> " on the very first visual row, "· " on the start of a
         // logical newline, blank on a soft-wrap continuation.
         if (gutter === "first") {
-          if (overlayFocused) {
-            paint(this.term, "composer-inactive", "> ");
-          } else {
-            paint(this.term, "composer-gutter", "> ");
-          }
+          paint(this.term, "composer-gutter", "> ");
         } else if (gutter === "newline") {
           paint(this.term, "composer-continuation", "· ");
         } else {
@@ -8543,9 +8450,7 @@ export class Screen {
         // The focused branch used to go through the markup-interpreting
         // writer, which meant a caret in the composer corrupted the row
         // whenever an overlay held focus.
-        if (overlayFocused) {
-          paint(this.term, "composer-inactive", slice);
-        } else if (selStart >= 0 && selEnd > selStart) {
+        if (selStart >= 0 && selEnd > selStart) {
           if (selStart > 0) {
             paint(this.term, "content", slice.slice(0, selStart));
           }
@@ -8561,13 +8466,7 @@ export class Screen {
   }
 
   private drawCompactionPrompt(): void {
-    const top =
-      this.term.height -
-      this.compaction.rows(this.term.width) -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
+    const top = this.promptTop(this.compaction.rows(this.term.width));
     this.compaction.draw(this.term, top, (row, signature, draw) => {
       this.paintRow(row, signature, draw);
     });
@@ -8581,13 +8480,7 @@ export class Screen {
     }
     const w = this.term.width;
     const rows = this.helpRows();
-    const top =
-      this.term.height -
-      rows -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
+    const top = this.promptTop(rows);
     let row = top;
     this.helpRegion = { top, bottom: top + rows - 1 };
     const writeRow = (sig: string, paint: () => void): void => {
@@ -8671,13 +8564,7 @@ export class Screen {
   }
 
   private drawPermissionPrompt(): void {
-    const top =
-      this.term.height -
-      this.permission.rows(this.term.width) -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
+    const top = this.promptTop(this.permission.rows(this.term.width));
     this.permission.draw(this.term, top, (row, signature, draw) => {
       this.paintRow(row, signature, draw);
     });
@@ -8689,9 +8576,7 @@ export class Screen {
     // one below. Partial repaints fan out to both — paintRow's
     // signature short-circuits no-op rewrites so the cost is negligible.
     const h = this.term.height;
-    const promptRows = this.promptRows();
-    const separatorAbovePromptRow =
-      h - promptRows - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+    const separatorAbovePromptRow = this.separatorRowFor(this.promptRows());
     this.drawBar("composerTop", separatorAbovePromptRow);
     this.drawBar("composerBottom", h - SESSIONBAR_ROWS);
   }
@@ -8709,8 +8594,7 @@ export class Screen {
   private parkOnSelectedOption(
     modal: Pick<ChoiceModal<ChoiceSpec>, "rows" | "selectedRow">,
   ): void {
-    const lastUsableRow =
-      this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+    const lastUsableRow = this.promptAreaBottom();
     const top = lastUsableRow - modal.rows(this.term.width) + 1;
     this.term.moveTo(2, Math.min(modal.selectedRow(top, this.term.width), lastUsableRow));
   }
@@ -8733,8 +8617,7 @@ export class Screen {
       // The title precedes the rows, and the window offsets the selection.
       const selectedRow =
         this.formTop() + 1 + (spec.selectedIndex - start);
-      const lastUsableRow =
-        this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+      const lastUsableRow = this.promptAreaBottom();
       const row = Math.min(selectedRow, lastUsableRow);
       // Only a text row wants a caret, and it goes where typing will land.
       // On a list row the › marker and the row highlight already say what
@@ -8757,13 +8640,7 @@ export class Screen {
       // Park on the title row; there is no input here, but the cursor
       // visually anchors the modal.
       const rows = this.helpRows();
-      const top =
-        this.term.height -
-        rows -
-        BANNER_ROWS -
-        BANNER_SEPARATOR_ROWS -
-        SESSIONBAR_ROWS +
-        1;
+      const top = this.promptTop(rows);
       this.term.moveTo(2, top);
       return;
     }
@@ -8788,26 +8665,45 @@ export class Screen {
     // re-asserting on every paint is cheap and recovers from a stale
     // hide if the previous frame was in search mode.
     this.term.hideCursor(false);
-    const w = this.term.width;
-    const room = Math.max(1, w - 2);
-    const state = this.dispatcher.state();
-    const visualRows = computePromptVisualRows(state.buffer, room);
-    const layout = computePromptLayout(visualRows, state, MAX_PROMPT_ROWS);
-    const top =
-      this.term.height -
-      layout.rendered -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
+    const { layout, top } = this.composerLayout();
     const row = top + Math.max(0, layout.cursorVisualRow - layout.windowStart);
     const col = layout.cursorVisualCol + 3; // gutter (2) + 1-based column
-    const lastPromptRow =
-      this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+    const lastPromptRow = this.promptAreaBottom();
     this.term.moveTo(
       Math.min(col, this.term.width),
       Math.min(row, lastPromptRow),
     );
+  }
+
+  // The prompt area is anchored directly above the banner block (banner +
+  // separator + sessionbar). promptAreaBottom is its last screen row;
+  // promptTop is where a bottom-anchored block of `rows` rows starts;
+  // separatorRowFor is the rule drawn just above a prompt that tall.
+  private promptAreaBottom(): number {
+    return (
+      this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS
+    );
+  }
+
+  private promptTop(rows: number): number {
+    return this.promptAreaBottom() - rows + 1;
+  }
+
+  private separatorRowFor(promptRows: number): number {
+    return this.promptAreaBottom() - promptRows;
+  }
+
+  // Composer wrap + window for the current buffer at the current width,
+  // plus the terminal row its first visual row paints on. Ungated: the
+  // modal/readonly/search gates live in the callers (promptVisualLayout
+  // returns null there; drawPrompt must keep painting during scrollback
+  // search).
+  private composerLayout() {
+    const room = Math.max(1, this.term.width - 2);
+    const state = this.dispatcher.state();
+    const visualRows = computePromptVisualRows(state.buffer, room);
+    const layout = computePromptLayout(visualRows, state, MAX_PROMPT_ROWS);
+    return { state, visualRows, layout, top: this.promptTop(layout.rendered) };
   }
 
   private promptRows(): number {
@@ -8828,10 +8724,7 @@ export class Screen {
       // additional scrollback so the user can see more transcript.
       return 0;
     }
-    const w = this.term.width;
-    const room = Math.max(1, w - 2);
-    const state = this.dispatcher.state();
-    const visualRows = computePromptVisualRows(state.buffer, room);
+    const { visualRows } = this.composerLayout();
     return Math.min(MAX_PROMPT_ROWS, Math.max(1, visualRows.length));
   }
 
@@ -8853,14 +8746,7 @@ export class Screen {
   }
 
   private formTop(): number {
-    return (
-      this.term.height -
-      this.formRows() -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1
-    );
+    return this.promptTop(this.formRows());
   }
 
   private drawFormPrompt(): void {
@@ -9132,9 +9018,7 @@ export class Screen {
       return;
     }
     const w = this.term.width;
-    const h = this.term.height;
-    const separatorAbovePromptRow =
-      h - this.promptRows() - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+    const separatorAbovePromptRow = this.separatorRowFor(this.promptRows());
     const zoneRows = this.chipRows() + this.queuedRows() + this.completionRows();
     const overlayBottom = separatorAbovePromptRow - 1 - zoneRows;
     const overlayTop = overlayBottom - rows + 1;
@@ -9204,6 +9088,27 @@ export class Screen {
   // rows, so a 10k-line scrollback costs ~50 cache hits per repaint
   // instead of 10k. With `needed = Infinity` this walks everything and
   // doubles as a total-row counter for maxScrollOffset.
+  // The visible transcript window: the tail wrap at the current content
+  // width, the index in `wrapped` of the first on-screen row, the slice
+  // of rows actually on screen, and the blank padding rows above a
+  // history shorter than the viewport.
+  private visibleTranscriptWindow(visibleRows: number): {
+    wrapped: FormattedLine[];
+    start: number;
+    slice: FormattedLine[];
+    padTop: number;
+  } {
+    const { rows: wrapped } = this.wrapTail(
+      this.contentWidth(),
+      visibleRows + this.scrollOffset,
+    );
+    const end = wrapped.length - this.scrollOffset;
+    const start = Math.max(0, end - visibleRows);
+    const slice = wrapped.slice(start, end);
+    const padTop = Math.max(0, visibleRows - slice.length);
+    return { wrapped, start, slice, padTop };
+  }
+
   private wrapTail(
     width: number,
     needed: number,
@@ -9355,6 +9260,40 @@ export class Screen {
         wrappedLine.ansi = true;
       }
       if (id !== undefined && chunk.length > 0) {
+        // Record the chunk's source window and project the line's link
+        // spans onto it. Only the ansi path records sourceColEnd:
+        // resolveChunkColumn branches on its presence.
+        const stampOrigin = (
+          srcStart: number,
+          srcEnd: number,
+          recordEnd: boolean,
+        ): void => {
+          const entry: {
+            sourceLineId: number;
+            sourceColOffset: number;
+            sourceColEnd?: number;
+            bodyDisplayShift?: number;
+          } = { sourceLineId: id, sourceColOffset: srcStart };
+          if (recordEnd) {
+            entry.sourceColEnd = srcEnd;
+          }
+          if (i > 0 && hang > 0) {
+            entry.bodyDisplayShift = hang;
+          }
+          this.wrapOrigin.set(wrappedLine, entry);
+          if (line.links !== undefined) {
+            const spans = this.linkSpansForWindow(
+              line.body,
+              line.links,
+              srcStart,
+              srcEnd,
+              i === 0 || hang === 0 ? 0 : hang,
+            );
+            if (spans !== null) {
+              wrappedLine.linkSpans = spans;
+            }
+          }
+        };
         if (line.ansi) {
           const srcStart = ansiSrcCursor;
           let visible = 0;
@@ -9397,60 +9336,11 @@ export class Screen {
             }
             ansiSrcCursor = srcEnd;
           }
-          const entry: {
-            sourceLineId: number;
-            sourceColOffset: number;
-            sourceColEnd?: number;
-            bodyDisplayShift?: number;
-          } = {
-            sourceLineId: id,
-            sourceColOffset: srcStart,
-            sourceColEnd: srcEnd,
-          };
-          if (i > 0 && hang > 0) {
-            entry.bodyDisplayShift = hang;
-          }
-          this.wrapOrigin.set(wrappedLine, entry);
-          if (line.links !== undefined) {
-            const spans = this.linkSpansForWindow(
-              line.body,
-              line.links,
-              srcStart,
-              srcEnd,
-              i === 0 || hang === 0 ? 0 : hang,
-            );
-            if (spans !== null) {
-              wrappedLine.linkSpans = spans;
-            }
-          }
+          stampOrigin(srcStart, srcEnd, true);
         } else {
           const found = line.body.indexOf(chunk, scanPos);
           const colOffset = found === -1 ? scanPos : found;
-          const entry: {
-            sourceLineId: number;
-            sourceColOffset: number;
-            sourceColEnd?: number;
-            bodyDisplayShift?: number;
-          } = {
-            sourceLineId: id,
-            sourceColOffset: colOffset,
-          };
-          if (i > 0 && hang > 0) {
-            entry.bodyDisplayShift = hang;
-          }
-          this.wrapOrigin.set(wrappedLine, entry);
-          if (line.links !== undefined) {
-            const spans = this.linkSpansForWindow(
-              line.body,
-              line.links,
-              colOffset,
-              colOffset + chunk.length,
-              i === 0 || hang === 0 ? 0 : hang,
-            );
-            if (spans !== null) {
-              wrappedLine.linkSpans = spans;
-            }
-          }
+          stampOrigin(colOffset, colOffset + chunk.length, false);
           scanPos = colOffset + chunk.length;
         }
       }

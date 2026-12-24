@@ -736,52 +736,27 @@ export class SessionStore {
   }
 }
 
-export function recordFromMemorySession(args: {
-  sessionId: string;
-  lineageId?: string;
-  upstreamSessionId: string;
-  importedFromSessionId?: string;
-  importedFromUpstreamSessionId?: string;
-  importedFromMachine?: string;
-  agentId: string;
-  cwd: string;
-  title?: string;
-  synopsis?: SessionSynopsis;
-  summarizedThroughEntry?: number;
-  agentArgs?: string[];
-  currentModel?: string;
-  currentMode?: string;
-  currentUsage?: PersistedUsage;
-  agentCommands?: PersistedAgentCommand[];
-  agentModes?: PersistedAgentMode[];
-  agentModels?: PersistedAgentModel[];
-  configOptionValues?: Record<string, string>;
-  pendingHistorySync?: boolean;
-  pendingAgentSwap?: string;
-  parentSessionId?: string;
-  forkedFromSessionId?: string;
-  forkedFromMessageId?: string;
-  forkedFromCwd?: string;
-  side?: SideInfo;
-  forkSynthesisState?: "running" | "failed";
-  originatingClient?: PersistedOriginatingClient;
-  scheduledBy?: { scheduleId: string; runId: string };
-  interactive?: boolean;
-  priority?: number;
-  tags?: string[];
-  lastTurnEndedAt?: number;
-  readAt?: number;
-  forwardedEnv?: Record<string, string>;
-  elicitationForms?: boolean;
-  workspace?: PersistedWorkspace;
-  compactionState?: CompactionState;
-  rollbackBreadcrumb?: RollbackBreadcrumb;
-  upstreamGenerations?: UpstreamGeneration[];
-  attentionFlags?: AttentionFlag[];
-  extensionState?: Record<string, Record<string, unknown>>;
-  createdAt?: string;
-  updatedAt?: string;
-}): Omit<SessionRecord, "version"> {
+// Everything a SessionRecord carries except `version`, with the handful
+// of fields this function computes made optional. The record schema is
+// the single source of the field list, so a new persisted field flows
+// through without touching this function.
+export function recordFromMemorySession(
+  args: Omit<
+    SessionRecord,
+    | "version"
+    | "upstreamGenerations"
+    | "attentionFlags"
+    | "extensionState"
+    | "createdAt"
+    | "updatedAt"
+  > & {
+    upstreamGenerations?: UpstreamGeneration[];
+    attentionFlags?: AttentionFlag[];
+    extensionState?: Record<string, Record<string, unknown>>;
+    createdAt?: string;
+    updatedAt?: string;
+  },
+): Omit<SessionRecord, "version"> {
   const now = new Date().toISOString();
   const createdAt = args.createdAt ?? now;
   // Seed the first generation at creation so the chain is complete and
@@ -815,47 +790,9 @@ export function recordFromMemorySession(args: {
         ]
       : []);
   return {
-    sessionId: args.sessionId,
-    lineageId: args.lineageId,
-    upstreamSessionId: args.upstreamSessionId,
-    importedFromSessionId: args.importedFromSessionId,
-    importedFromUpstreamSessionId: args.importedFromUpstreamSessionId,
-    importedFromMachine: args.importedFromMachine,
-    agentId: args.agentId,
-    cwd: args.cwd,
-    title: args.title,
-    synopsis: args.synopsis,
-    summarizedThroughEntry: args.summarizedThroughEntry,
-    compactionState: args.compactionState,
-    rollbackBreadcrumb: args.rollbackBreadcrumb,
+    ...args,
     upstreamGenerations,
-    agentArgs: args.agentArgs,
-    currentModel: args.currentModel,
-    currentMode: args.currentMode,
-    currentUsage: args.currentUsage,
-    agentCommands: args.agentCommands,
-    agentModes: args.agentModes,
-    agentModels: args.agentModels,
-    configOptionValues: args.configOptionValues,
-    pendingHistorySync: args.pendingHistorySync,
-    pendingAgentSwap: args.pendingAgentSwap,
-    parentSessionId: args.parentSessionId,
-    forkedFromSessionId: args.forkedFromSessionId,
-    forkedFromMessageId: args.forkedFromMessageId,
-    forkedFromCwd: args.forkedFromCwd,
-    side: args.side,
-    forkSynthesisState: args.forkSynthesisState,
-    originatingClient: args.originatingClient,
-    scheduledBy: args.scheduledBy,
-    interactive: args.interactive,
-    priority: args.priority,
-    tags: args.tags,
-    lastTurnEndedAt: args.lastTurnEndedAt,
-    readAt: args.readAt,
-    forwardedEnv: args.forwardedEnv,
-    elicitationForms: args.elicitationForms,
-    workspace: args.workspace,
-      attentionFlags: args.attentionFlags ?? [],
+    attentionFlags: args.attentionFlags ?? [],
     extensionState: args.extensionState ?? {},
     createdAt,
     updatedAt: args.updatedAt ?? now,

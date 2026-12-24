@@ -85,7 +85,7 @@ import { LineEditor } from "./line-editor.js";
 import { createTabCompleter } from "./tab-complete.js";
 import { matchesSearch } from "./session-search.js";
 import { formatListingHint } from "./tab-cycle.js";
-import { drawBox, readTermHeight, readTermWidth } from "./prompt-utils.js";
+import { drawBox, readTermHeight, readTermWidth, resetTerminalModes } from "./prompt-utils.js";
 import {
   ChordMatcher,
   RAW_KEY_CHORD_TABLE,
@@ -99,22 +99,14 @@ import {
   AUTOWRAP_ON,
   BRACKETED_PASTE_OFF,
   BRACKETED_PASTE_ON,
-  DECCKM_OFF,
-  DECPAM_OFF,
   FOCUS_TRACK_OFF,
   FOCUS_TRACK_ON,
-  FORMAT_OTHER_KEYS_OFF,
-  KITTY_KBD_POP,
-  MODIFY_OTHER_KEYS_OFF,
-  MOUSE_BUTTON_OFF,
-  MOUSE_SGR_OFF,
-  MOUSE_X10_OFF,
   PASTE_END,
   PASTE_START,
   SHOW_CURSOR,
   writeControl,
 } from "./ansi.js";
-import { paint, type ChromeToken, SGR_RESET } from "./theme/index.js";
+import { paint, type ChromeToken } from "./theme/index.js";
 import { decodeBundle } from "../core/bundle.js";
 import {
   aggregate as aggregateSessionInfo,
@@ -466,22 +458,10 @@ export async function pickSession(
   // \x1b[A/B/C/D. terminal-kit detects iTerm as osx-256color whose
   // keymap only recognizes the \x1b[ form, so without this reset the
   // arrows are dropped as "unknown" sequences and never reach onKey.
-  // Picker terminal-mode reset. Used at entry and again on SIGCONT
-  // resume — the shell we yielded to during ^Z can leave any of these
-  // modes in an unknown state, so we re-assert them before painting.
-  const resetPickerTerminalModes = (): void => {
-    writeControl(SGR_RESET);
-    writeControl(KITTY_KBD_POP);
-    writeControl(BRACKETED_PASTE_OFF);
-    writeControl(MODIFY_OTHER_KEYS_OFF);
-    writeControl(FORMAT_OTHER_KEYS_OFF);
-    writeControl(MOUSE_X10_OFF);
-    writeControl(MOUSE_BUTTON_OFF);
-    writeControl(MOUSE_SGR_OFF);
-    writeControl(DECCKM_OFF);
-    writeControl(DECPAM_OFF);
-  };
-  resetPickerTerminalModes();
+  // Terminal-mode reset at entry and again on SIGCONT resume: the
+  // shell we yielded to during ^Z can leave any of these modes in an
+  // unknown state, so re-assert them before painting.
+  resetTerminalModes();
 
   // All persistent toggles live on `prefs.filters`. We read and write
   // straight through this object — no shadow locals — so adding a new
@@ -5254,7 +5234,7 @@ export async function pickSession(
     reclaimTerminalFromChild = (): void => {
       terminalWithdrawnForChild = false;
       term.fullscreen(true);
-      resetPickerTerminalModes();
+      resetTerminalModes();
       term.hideCursor();
       installGrab();
       if (!resolved) {

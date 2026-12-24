@@ -122,7 +122,7 @@ export class BtwOverlayBuffer extends TypedEmitter<{ changed: () => void }> {
           // replace the prior range with the new lines.
           this._pendingAgentText += chunk;
           const lines = this._parseAgent(this._pendingAgentText);
-          this._replaceAgentRange(this._pendingAgentRange, lines);
+          this._replaceAt(this._pendingAgentRange, lines);
           return lines.length;
         }
         this._pendingAgentText = chunk;
@@ -141,7 +141,7 @@ export class BtwOverlayBuffer extends TypedEmitter<{ changed: () => void }> {
         ) {
           this._pendingThoughtText += chunk;
           const lines = parseThoughtMarkdown(this._pendingThoughtText);
-          this._replaceThoughtRange(this._pendingThoughtRange, lines);
+          this._replaceAt(this._pendingThoughtRange, lines);
           return lines.length;
         }
         this._pendingThoughtText = chunk;
@@ -190,7 +190,7 @@ export class BtwOverlayBuffer extends TypedEmitter<{ changed: () => void }> {
           });
           return lines.length;
         }
-        this._replaceRange(event.toolCallId, range, lines);
+        this._replaceAt(range, lines);
         return lines.length;
       }
 
@@ -207,11 +207,12 @@ export class BtwOverlayBuffer extends TypedEmitter<{ changed: () => void }> {
     return parseAgentMarkdown(text, w !== undefined && w > 0 ? { maxWidth: w } : undefined);
   }
 
-  // Replace the lines occupying the pending-agent-text range with new
-  // ones, shifting any tool ranges and the thought paragraph that sit
-  // below by the delta. Mirrors _replaceRange but targets the agent
-  // paragraph slot.
-  private _replaceAgentRange(
+  // Replace [start, start+length) of _lines with the new formatted
+  // lines, shifting every range that starts below by the delta. The
+  // replaced range object itself is updated in place, and a range never
+  // starts after itself, so no skip-self check is needed. Emits
+  // "changed".
+  private _replaceAt(
     range: { start: number; length: number },
     formatted: FormattedLine[],
   ): void {
@@ -220,50 +221,6 @@ export class BtwOverlayBuffer extends TypedEmitter<{ changed: () => void }> {
     range.length = formatted.length;
     if (delta !== 0) {
       for (const r of this._toolRanges.values()) {
-        if (r.start > range.start) r.start += delta;
-      }
-      if (this._pendingThoughtRange && this._pendingThoughtRange.start > range.start) {
-        this._pendingThoughtRange.start += delta;
-      }
-    }
-    if (this._emitChanged) {
-      this.emit("changed");
-    }
-  }
-
-  private _replaceThoughtRange(
-    range: { start: number; length: number },
-    formatted: FormattedLine[],
-  ): void {
-    const delta = formatted.length - range.length;
-    this._lines.splice(range.start, range.length, ...formatted);
-    range.length = formatted.length;
-    if (delta !== 0) {
-      for (const r of this._toolRanges.values()) {
-        if (r.start > range.start) r.start += delta;
-      }
-      if (this._pendingAgentRange && this._pendingAgentRange.start > range.start) {
-        this._pendingAgentRange.start += delta;
-      }
-    }
-    if (this._emitChanged) {
-      this.emit("changed");
-    }
-  }
-
-  // Replace [start, start+length) of _lines with the new formatted lines.
-  // Subsequent toolCallId ranges shift by the delta. Emits "changed".
-  private _replaceRange(
-    toolCallId: string,
-    range: { start: number; length: number },
-    formatted: FormattedLine[],
-  ): void {
-    const delta = formatted.length - range.length;
-    this._lines.splice(range.start, range.length, ...formatted);
-    range.length = formatted.length;
-    if (delta !== 0) {
-      for (const [id, r] of this._toolRanges) {
-        if (id === toolCallId) continue;
         if (r.start > range.start) {
           r.start += delta;
         }

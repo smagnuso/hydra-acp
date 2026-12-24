@@ -10,6 +10,7 @@
 // running-tools.ts's header comment for the fuller rationale).
 
 import type { ProcessGadgetEntry, SidebarGadgetEntry } from "../../core/config.js";
+import { matchLinkAt } from "../format.js";
 import { sanitizeWireText } from "../../core/render-update.js";
 import type { Gadget, SidebarLine } from "./types.js";
 
@@ -34,41 +35,13 @@ export function extractMarkdownLinks(text: string): {
   while (i < text.length) {
     const c = text[i]!;
     if (c === "[") {
-      const closeBracket = text.indexOf("]", i + 1);
-      if (
-        closeBracket !== -1 &&
-        text[closeBracket + 1] === "(" &&
-        closeBracket > i + 1
-      ) {
-        let closeParen = -1;
-        let depth = 1;
-        let j = closeBracket + 2;
-        while (j < text.length) {
-          const ch = text[j];
-          if (ch === "\\" && j + 1 < text.length) {
-            j += 2;
-            continue;
-          }
-          if (ch === "(") {
-            depth += 1;
-          } else if (ch === ")") {
-            depth -= 1;
-            if (depth === 0) {
-              closeParen = j;
-              break;
-            }
-          }
-          j += 1;
-        }
-        if (closeParen !== -1 && closeParen > closeBracket + 2) {
-          const linkText = text.slice(i + 1, closeBracket);
-          const url = text.slice(closeBracket + 2, closeParen);
-          const start = body.length;
-          body += linkText;
-          links.push({ start, end: body.length, url });
-          i = closeParen + 1;
-          continue;
-        }
+      const match = matchLinkAt(text, i);
+      if (match !== null) {
+        const start = body.length;
+        body += match.text;
+        links.push({ start, end: body.length, url: match.url });
+        i = match.end;
+        continue;
       }
     }
     body += c;

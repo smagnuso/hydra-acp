@@ -404,6 +404,107 @@ function applyInlineMarkup(text: string, opts?: InlineOpts): string {
 // it is inside a bold span, which is how "**a `b` c**" used to lose the bold
 // on " c", and how a link inside a heading used to strip the heading's style
 // off everything after it.
+// Flank class for emphasis markers: `_` additionally treats `_` as a
+// word character so identifiers like `foo_bar_baz` never emphasize
+// `bar`.
+function emphasisFlankRe(marker: "*" | "_"): RegExp {
+  return marker === "*" ? /[A-Za-z0-9]/ : /[A-Za-z0-9_]/;
+}
+
+// Opener guard shared by prose and table cells: the marker must be
+// followed by a real character (not whitespace or the marker itself) and
+// not be preceded by a flank character (rules out `n*m` and snake_case).
+function emphasisOpenable(prev: string, nextCh: string, marker: "*" | "_"): boolean {
+  return (
+    nextCh !== "" &&
+    nextCh !== " " &&
+    nextCh !== "\t" &&
+    nextCh !== "\n" &&
+    nextCh !== marker &&
+    !emphasisFlankRe(marker).test(prev)
+  );
+}
+
+// Find the closing marker for an emphasis span opened at `open`.
+// Same-line only. The closer must not be preceded by whitespace or the
+// marker, must not be followed by a flank character, and for `*` must
+// not be the first half of a `**` (for `_` the flank class already
+// rejects a following underscore).
+function findEmphasisClose(text: string, open: number, marker: "*" | "_"): number {
+  const flank = emphasisFlankRe(marker);
+  for (let j = open + 1; j < text.length; j++) {
+    const cj = text[j]!;
+    if (cj === "\n") {
+      break;
+    }
+    if (cj !== marker) {
+      continue;
+    }
+    if (marker === "*" && text[j + 1] === "*") {
+      continue;
+    }
+    const before = text[j - 1]!;
+    const after = text[j + 1] ?? "";
+    if (before === " " || before === "\t" || before === marker) {
+      continue;
+    }
+    if (flank.test(after)) {
+      continue;
+    }
+    return j;
+  }
+  return -1;
+}
+
+// Match a [text](url) whose "[" sits at `i`, honoring CommonMark's
+// "balanced parens inside the URL are allowed" rule plus
+// backslash-escapes. This matters for Kibana / Grafana / Sourcegraph
+// URLs whose query strings embed structures like `_a=(filters:!((…)))`:
+// a naive `indexOf(")")` truncates the URL at the first inner `)` and
+// spills the trailing `))…` into the visible text. Null when malformed;
+// the caller emits the "[" literally.
+export function matchLinkAt(
+  text: string,
+  i: number,
+): { text: string; url: string; end: number } | null {
+  const closeBracket = text.indexOf("]", i + 1);
+  if (
+    closeBracket === -1 ||
+    text[closeBracket + 1] !== "(" ||
+    closeBracket <= i + 1
+  ) {
+    return null;
+  }
+  let closeParen = -1;
+  let depth = 1;
+  let j = closeBracket + 2;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\\" && j + 1 < text.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        closeParen = j;
+        break;
+      }
+    }
+    j += 1;
+  }
+  if (closeParen === -1 || closeParen <= closeBracket + 2) {
+    return null;
+  }
+  return {
+    text: text.slice(i + 1, closeBracket),
+    url: text.slice(closeBracket + 2, closeParen),
+    end: closeParen + 1,
+  };
+}
+
 function applyInlineMarkupWithLinks(
   text: string,
   opts?: InlineOpts,
@@ -412,12 +513,6 @@ function applyInlineMarkupWithLinks(
   styled: string;
   links: Array<{ start: number; end: number; url: string }>;
   cleanLength: number;
-  // True when `styled` contains raw ANSI/OSC bytes (e.g. OSC 8
-  // hyperlink escapes for http(s) links). Callers should mirror this
-  // onto FormattedLine.ansi so width-counting and wrapping route
-  // through ANSI-aware helpers; bare term(text) renders fine either
-  // way, but column accounting needs the awareness.
-  ansi: boolean;
 } {
   // Defaults suit agent prose, whose base is the terminal's default
   // foreground. Rows that carry their own colour (plan entries, headings,
@@ -429,8 +524,26 @@ function applyInlineMarkupWithLinks(
   const closeTo = (state: string): string => SGR_RESET + state;
   let styled = "";
   let cleanLen = 0;
-  let ansi = false;
   const links: Array<{ start: number; end: number; url: string }> = [];
+  // Append a recursively-parsed span: open its style, close back to the
+  // row's own, and shift the span's nested link ranges into this
+  // string's clean coordinates.
+  const appendSpan = (
+    open: string,
+    inner: { styled: string; links: Array<{ start: number; end: number; url: string }>; cleanLength: number },
+  ): number => {
+    const start = cleanLen;
+    styled += `${open}${inner.styled}${closeTo(outer)}`;
+    for (const nested of inner.links) {
+      links.push({
+        start: start + nested.start,
+        end: start + nested.end,
+        url: nested.url,
+      });
+    }
+    cleanLen += inner.cleanLength;
+    return start;
+  };
   let i = 0;
   while (i < text.length) {
     const c = text[i]!;
@@ -478,22 +591,10 @@ function applyInlineMarkupWithLinks(
       const close = text.indexOf("**", i + 2);
       if (close !== -1 && close > i + 2) {
         const innerText = text.slice(i + 2, close);
-        const inner = applyInlineMarkupWithLinks(
-          innerText,
-          resolved,
-          outer + SGR_BOLD,
+        appendSpan(
+          SGR_BOLD,
+          applyInlineMarkupWithLinks(innerText, resolved, outer + SGR_BOLD),
         );
-        const start = cleanLen;
-        styled += `${SGR_BOLD}${inner.styled}${closeTo(outer)}`;
-        for (const nested of inner.links) {
-          links.push({
-            start: start + nested.start,
-            end: start + nested.end,
-            url: nested.url,
-          });
-        }
-        cleanLen += inner.cleanLength;
-        if (inner.ansi) ansi = true;
         i = close + 2;
         continue;
       }
@@ -508,51 +609,14 @@ function applyInlineMarkupWithLinks(
     // followed by an alphanumeric. Same-line only.
     if (c === "*" && text[i + 1] !== "*") {
       const prev = i > 0 ? text[i - 1]! : "";
-      const nextCh = text[i + 1] ?? "";
-      const openable =
-        nextCh !== "" &&
-        nextCh !== " " &&
-        nextCh !== "\t" &&
-        nextCh !== "\n" &&
-        !/[A-Za-z0-9]/.test(prev);
-      if (openable) {
-        let close = -1;
-        for (let j = i + 1; j < text.length; j++) {
-          const cj = text[j]!;
-          if (cj === "\n")
-            break;
-          if (cj !== "*")
-            continue;
-          if (text[j + 1] === "*")
-            continue;
-          const before = text[j - 1]!;
-          const after = text[j + 1] ?? "";
-          if (before === " " || before === "\t" || before === "*")
-            continue;
-          if (/[A-Za-z0-9]/.test(after))
-            continue;
-          close = j;
-          break;
-        }
+      if (emphasisOpenable(prev, text[i + 1] ?? "", "*")) {
+        const close = findEmphasisClose(text, i, "*");
         if (close !== -1 && close > i + 1) {
           const innerText = text.slice(i + 1, close);
-          const inner = applyInlineMarkupWithLinks(
-            innerText,
-            resolved,
-            outer + SGR_UNDERLINE,
+          appendSpan(
+            SGR_UNDERLINE,
+            applyInlineMarkupWithLinks(innerText, resolved, outer + SGR_UNDERLINE),
           );
-          const start = cleanLen;
-          styled += `${SGR_UNDERLINE}${inner.styled}${closeTo(outer)}`;
-          for (const nested of inner.links) {
-            links.push({
-              start: start + nested.start,
-              end: start + nested.end,
-              url: nested.url,
-            });
-          }
-          cleanLen += inner.cleanLength;
-          if (inner.ansi)
-            ansi = true;
           i = close + 1;
           continue;
         }
@@ -563,50 +627,14 @@ function applyInlineMarkupWithLinks(
     // `foo_bar_baz` never emphasize `bar`.
     if (c === "_") {
       const prev = i > 0 ? text[i - 1]! : "";
-      const nextCh = text[i + 1] ?? "";
-      const openable =
-        nextCh !== "" &&
-        nextCh !== " " &&
-        nextCh !== "\t" &&
-        nextCh !== "\n" &&
-        nextCh !== "_" &&
-        !/[A-Za-z0-9_]/.test(prev);
-      if (openable) {
-        let close = -1;
-        for (let j = i + 1; j < text.length; j++) {
-          const cj = text[j]!;
-          if (cj === "\n")
-            break;
-          if (cj !== "_")
-            continue;
-          const before = text[j - 1]!;
-          const after = text[j + 1] ?? "";
-          if (before === " " || before === "\t" || before === "_")
-            continue;
-          if (/[A-Za-z0-9_]/.test(after))
-            continue;
-          close = j;
-          break;
-        }
+      if (emphasisOpenable(prev, text[i + 1] ?? "", "_")) {
+        const close = findEmphasisClose(text, i, "_");
         if (close !== -1 && close > i + 1) {
           const innerText = text.slice(i + 1, close);
-          const inner = applyInlineMarkupWithLinks(
-            innerText,
-            resolved,
-            outer + SGR_UNDERLINE,
+          appendSpan(
+            SGR_UNDERLINE,
+            applyInlineMarkupWithLinks(innerText, resolved, outer + SGR_UNDERLINE),
           );
-          const start = cleanLen;
-          styled += `${SGR_UNDERLINE}${inner.styled}${closeTo(outer)}`;
-          for (const nested of inner.links) {
-            links.push({
-              start: start + nested.start,
-              end: start + nested.end,
-              url: nested.url,
-            });
-          }
-          cleanLen += inner.cleanLength;
-          if (inner.ansi)
-            ansi = true;
           i = close + 1;
           continue;
         }
@@ -632,91 +660,44 @@ function applyInlineMarkupWithLinks(
     // too — agents commonly write `` [`some/path.ts`](file://…) `` and
     // emitting raw backticks would leave them visible.
     if (c === "[") {
-      const closeBracket = text.indexOf("]", i + 1);
-      if (
-        closeBracket !== -1 &&
-        text[closeBracket + 1] === "(" &&
-        closeBracket > i + 1
-      ) {
-        // Find the matching `)` that closes the URL, honoring
-        // CommonMark's "balanced parens inside the URL are allowed"
-        // rule plus backslash-escapes. This matters for Kibana /
-        // Grafana / Sourcegraph URLs whose query strings embed
-        // structures like `_a=(filters:!((…)))` — a naive
-        // `indexOf(")")` truncates the URL at the first inner `)`
-        // and spills the trailing `))…` into the visible text.
-        let closeParen = -1;
-        {
-          let depth = 1;
-          let j = closeBracket + 2;
-          while (j < text.length) {
-            const ch = text[j];
-            if (ch === "\\" && j + 1 < text.length) {
-              j += 2;
-              continue;
-            }
-            if (ch === "(") {
-              depth += 1;
-            } else if (ch === ")") {
-              depth -= 1;
-              if (depth === 0) {
-                closeParen = j;
-                break;
-              }
-            }
-            j += 1;
-          }
-        }
-        if (closeParen !== -1 && closeParen > closeBracket + 2) {
-          const linkText = text.slice(i + 1, closeBracket);
-          const url = text.slice(closeBracket + 2, closeParen);
-          const inner = applyInlineMarkupWithLinks(
-            linkText,
-            resolved,
-            outer + linkOpen,
-          );
-          const start = cleanLen;
-          // Three dispositions here, and the key thing is that OSC 8
-          // wrapping and the sidecar are NOT mutually exclusive:
-          //
-          //   file:// and absolute local paths — BOTH. The sidecar keeps
-          //     the double-click gesture authoritative (it routes through
-          //     tui.openFileCommand), while OSC 8 gives the terminal a
-          //     paintable link so the text is visibly clickable and
-          //     ctrl/cmd-click works. The two gestures can land in
-          //     different apps (ours honors openFileCommand, the
-          //     terminal's goes through xdg-open); that's accepted.
-          //
-          // Every link, whatever its scheme, becomes a links[] sidecar
-          // entry and nothing else. This module emits no escape bytes:
-          // deciding which schemes the terminal can actually open, and
-          // resolving relative paths against the session cwd, both need
-          // knowledge this layer doesn't have. The screen layer owns that
-          // policy and brackets the span in OSC 8 at paint time.
-          //
-          // Keeping `body` free of escapes is what lets the path-token
-          // scanner, selection-copy and width accounting stay simple.
-          styled += `${linkOpen}${inner.styled}${closeTo(outer)}`;
-          // Shift any nested link ranges (links inside links — rare).
-          for (const nested of inner.links) {
-            links.push({
-              start: start + nested.start,
-              end: start + nested.end,
-              url: nested.url,
-            });
-          }
-          cleanLen += inner.cleanLength;
-          links.push({ start, end: cleanLen, url });
-          i = closeParen + 1;
-          continue;
-        }
+      const match = matchLinkAt(text, i);
+      if (match !== null) {
+        const inner = applyInlineMarkupWithLinks(
+          match.text,
+          resolved,
+          outer + linkOpen,
+        );
+        // Three dispositions here, and the key thing is that OSC 8
+        // wrapping and the sidecar are NOT mutually exclusive:
+        //
+        //   file:// and absolute local paths — BOTH. The sidecar keeps
+        //     the double-click gesture authoritative (it routes through
+        //     tui.openFileCommand), while OSC 8 gives the terminal a
+        //     paintable link so the text is visibly clickable and
+        //     ctrl/cmd-click works. The two gestures can land in
+        //     different apps (ours honors openFileCommand, the
+        //     terminal's goes through xdg-open); that's accepted.
+        //
+        // Every link, whatever its scheme, becomes a links[] sidecar
+        // entry and nothing else. This module emits no escape bytes:
+        // deciding which schemes the terminal can actually open, and
+        // resolving relative paths against the session cwd, both need
+        // knowledge this layer doesn't have. The screen layer owns that
+        // policy and brackets the span in OSC 8 at paint time.
+        //
+        // Keeping `body` free of escapes is what lets the path-token
+        // scanner, selection-copy and width accounting stay simple.
+        const start = appendSpan(linkOpen, inner);
+        links.push({ start, end: cleanLen, url: match.url });
+        i = match.end;
+        continue;
       }
     }
     styled += c;
     cleanLen += 1;
     i += 1;
   }
-  return { styled, links, cleanLength: cleanLen, ansi };
+  return { styled, links, cleanLength: cleanLen };
 }
 
 interface ParseMarkdownOpts {
@@ -939,52 +920,39 @@ function parseMarkdown(text: string, opts: ParseMarkdownOpts): FormattedLine[] {
       i = j - 1;
       continue;
     }
-    const bullet = l.match(/^(\s*)[-*+]\s+(.*)$/);
-    if (bullet) {
-      const indent = bullet[1] ?? "";
-      const item = bullet[2] ?? "";
+    // Bullet and ordered list items share everything but the marker: the
+    // item text is inline-parsed, links shift past `indent + marker`, and
+    // continuation rows hang at the same column.
+    const listItem = (indent: string, marker: string, item: string): void => {
       const r = applyInlineMarkupWithLinks(item, inlineOpts);
-      const shift = indent.length + 2;
+      const shift = indent.length + marker.length;
       const shifted = r.links.map((lk) => ({
         start: lk.start + shift,
         end: lk.end + shift,
         url: lk.url,
       }));
       line(
-        `${indent}• ${r.styled}`,
+        `${indent}${marker}${r.styled}`,
         proseStyle,
         nextPrefix(),
         shifted,
-        r.ansi,
-        indent.length + 2,
+        undefined,
+        shift,
       );
+    };
+    const bullet = l.match(/^(\s*)[-*+]\s+(.*)$/);
+    if (bullet) {
+      listItem(bullet[1] ?? "", "• ", bullet[2] ?? "");
       continue;
     }
     const ordered = l.match(/^(\s*)(\d+)\.\s+(.*)$/);
     if (ordered) {
-      const indent = ordered[1] ?? "";
-      const num = ordered[2] ?? "";
-      const item = ordered[3] ?? "";
-      const r = applyInlineMarkupWithLinks(item, inlineOpts);
-      const shift = indent.length + num.length + 2;
-      const shifted = r.links.map((lk) => ({
-        start: lk.start + shift,
-        end: lk.end + shift,
-        url: lk.url,
-      }));
-      line(
-        `${indent}${num}. ${r.styled}`,
-        proseStyle,
-        nextPrefix(),
-        shifted,
-        r.ansi,
-        indent.length + num.length + 2,
-      );
+      listItem(ordered[1] ?? "", `${ordered[2] ?? ""}. `, ordered[3] ?? "");
       continue;
     }
     const isBlank = l.trim() === "";
     const r = applyInlineMarkupWithLinks(l, inlineOpts);
-    line(r.styled, proseStyle, isBlank ? "  " : nextPrefix(), r.links, r.ansi);
+    line(r.styled, proseStyle, isBlank ? "  " : nextPrefix(), r.links);
   }
   // Mid-stream: flush in-progress fence so content is visible before the
   // closing ``` arrives.
@@ -1162,27 +1130,9 @@ function tokenizeCell(cell: string): CellAtom[] {
       // When a valid italic span is found the whole `*...*` becomes
       // one atom (spaces included), matching the treatment of bold.
       if (c === "*" && cell[j + 1] !== "*") {
-        const prev = word.length > 0 ? word[word.length - 1]! : (j > 0 ? cell[j - 1]! : "");
-        const nextCh = cell[j + 1] ?? "";
-        const openable =
-          nextCh !== "" &&
-          nextCh !== " " &&
-          nextCh !== "\t" &&
-          nextCh !== "*" &&
-          !/[A-Za-z0-9]/.test(prev);
-        if (openable) {
-          let close = -1;
-          for (let k = j + 1; k < cell.length; k++) {
-            const ck = cell[k]!;
-            if (ck !== "*") continue;
-            if (cell[k + 1] === "*") continue;
-            const before = cell[k - 1]!;
-            const after = cell[k + 1] ?? "";
-            if (before === " " || before === "\t" || before === "*") continue;
-            if (/[A-Za-z0-9]/.test(after)) continue;
-            close = k;
-            break;
-          }
+        const prev = j > 0 ? cell[j - 1]! : "";
+        if (emphasisOpenable(prev, cell[j + 1] ?? "", "*")) {
+          const close = findEmphasisClose(cell, j, "*");
           if (close !== -1 && close > j + 1) {
             word += cell.slice(j, close + 1);
             j = close + 1;
@@ -1192,26 +1142,9 @@ function tokenizeCell(cell: string): CellAtom[] {
       }
       // _italic_ — strict word-boundary flanking.
       if (c === "_") {
-        const prev = word.length > 0 ? word[word.length - 1]! : (j > 0 ? cell[j - 1]! : "");
-        const nextCh = cell[j + 1] ?? "";
-        const openable =
-          nextCh !== "" &&
-          nextCh !== " " &&
-          nextCh !== "\t" &&
-          nextCh !== "_" &&
-          !/[A-Za-z0-9_]/.test(prev);
-        if (openable) {
-          let close = -1;
-          for (let k = j + 1; k < cell.length; k++) {
-            const ck = cell[k]!;
-            if (ck !== "_") continue;
-            const before = cell[k - 1]!;
-            const after = cell[k + 1] ?? "";
-            if (before === " " || before === "\t" || before === "_") continue;
-            if (/[A-Za-z0-9_]/.test(after)) continue;
-            close = k;
-            break;
-          }
+        const prev = j > 0 ? cell[j - 1]! : "";
+        if (emphasisOpenable(prev, cell[j + 1] ?? "", "_")) {
+          const close = findEmphasisClose(cell, j, "_");
           if (close !== -1 && close > j + 1) {
             word += cell.slice(j, close + 1);
             j = close + 1;
@@ -2416,21 +2349,11 @@ function toolStatusIcon(status: string): string {
 // Icon color tracks the icon's meaning, not the line's emphasis: the ▸
 // stays yellow (matching the busy banner / plan accent) for both queued
 // and running, so any tool with work pending reads as "active" at a glance.
+// Same mapping as toolStatusStyle, except the icon never shows the
+// waiting colour: a pending tool's icon paints in the running style.
 function toolIconStyle(status: string): Style {
-  switch (status) {
-    case "completed":
-    case "succeeded":
-    case "ok":
-      return "tool-status-ok";
-    case "failed":
-    case "error":
-    case "rejected":
-      return "tool-status-fail";
-    case "cancelled":
-      return "tool-status-cancelled";
-    default:
-      return "tool-status-running";
-  }
+  const style = toolStatusStyle(status);
+  return style === "tool-status-pending" ? "tool-status-running" : style;
 }
 
 export interface ExitPlanState {
