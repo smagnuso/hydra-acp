@@ -159,6 +159,12 @@ export const SteeringResult = z.object({
   // turns must NOT count this outcome itself, or the same turn is counted
   // twice and the extra increment never comes back down.
   detached: z.boolean().optional(),
+  // Set when the steered text was a daemon slash command dispatched
+  // out-of-band instead of being injected into the agent's turn. The
+  // daemon broadcast the command echo to every attached client, the
+  // originator included, so a client that rendered its own local echo
+  // should drop it rather than double-render.
+  immediate: z.boolean().optional(),
 });
 export type SteeringResult = z.infer<typeof SteeringResult>;
 

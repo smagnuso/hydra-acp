@@ -2356,6 +2356,8 @@ async function runSession(
   // stores the value (it is the one tap that doesn't flush), so the banner's
   // own flush carries the new state and its cause out together instead of
   // spending a frame on each. See reportTurn.
+  // See the clamped-decrement note inside adjustPendingTurns.
+  let clampedTurnDebt = 0;
   const adjustPendingTurns = (
     delta: number,
     origin?: TurnOrigin | null,
@@ -2365,7 +2367,26 @@ async function runSession(
       return;
     }
     const before = pendingTurns;
-    pendingTurns = Math.max(0, pendingTurns + delta);
+    let effective = delta;
+    // A fast turn (an idle slash command, typically) can finish so
+    // quickly that its turn_complete broadcast lands in the same TCP
+    // batch as the steer/prompt response that was going to count it.
+    // Notifications dispatch synchronously inside the batch while the
+    // response's .then is a microtask, so the -1 arrives first, clamps
+    // at 0, and the late +1 would leak a permanent "Thinking". Remember
+    // the clamped decrement and settle it against an increment arriving
+    // in the same tick; the debt expires on the next macrotask so it can
+    // never eat a genuinely new turn's increment.
+    if (delta < 0 && before === 0) {
+      clampedTurnDebt += 1;
+      setTimeout(() => {
+        clampedTurnDebt = 0;
+      }, 0)?.unref?.();
+    } else if (delta > 0 && clampedTurnDebt > 0) {
+      clampedTurnDebt -= 1;
+      effective = 0;
+    }
+    pendingTurns = Math.max(0, pendingTurns + effective);
     // Every other signal needed to debug a stuck banner is already in this
     // log; this counter's own history was the one thing that wasn't, which
     // made a leaked increment diagnosable only by reading the source and
@@ -8032,8 +8053,19 @@ async function runSession(
         prompt: blocks,
       })
       .then((raw) => {
-        const res = raw as { outcome?: string; detached?: boolean };
+        const res = raw as {
+          outcome?: string;
+          detached?: boolean;
+          immediate?: boolean;
+        };
         if (res.outcome === "injected") {
+          if (res.immediate === true) {
+            // A daemon slash command dispatched out-of-band: the daemon
+            // broadcast the echo to everyone, us included, so drop the
+            // local pending copy instead of double-rendering it.
+            popEcho();
+            return;
+          }
           // Nothing was enqueued server-side — no prompt_queue_added/
           // removed pair will ever arrive for this echo. Flush it here,
           // mirroring exactly what prompt_queue_removed{started} does
@@ -8708,9 +8740,25 @@ async function runSession(
       const response = (await conn.request("session/prompt", {
         sessionId: resolvedSessionId,
         prompt: userBlocks,
-      })) as { stopReason?: unknown };
+      })) as { stopReason?: unknown; _meta?: Record<string, unknown> };
       if (response && typeof response.stopReason === "string") {
         stopReason = response.stopReason;
+      }
+      const hydraMeta = response?._meta?.["hydra-acp"] as
+        | { immediate?: boolean }
+        | undefined;
+      if (hydraMeta?.immediate === true) {
+        // A busy daemon dispatched this slash command out-of-band: no
+        // prompt_queue events will ever bind this echo, and the daemon
+        // broadcast its own echo to everyone, us included. Drop the
+        // local pending copy.
+        const idx = pendingEchoes.indexOf(echo);
+        if (idx >= 0) {
+          pendingEchoes.splice(idx, 1);
+        }
+        if (echo.messageId !== undefined) {
+          ownPendingByMid.delete(echo.messageId);
+        }
       }
     } catch (err) {
       authenticationFailed = !forceStopRequested && isSessionAuthError(err);
@@ -10936,6 +10984,27 @@ async function runSession(
       return;
     }
     if (event.kind === "agent-text") {
+      // A daemon-synthetic line (immediate command echo/reply, transformer
+      // notice) arriving while an agent or thought block is streaming must
+      // not merge into the stream buffer: it would land mid-word and get
+      // re-parsed as part of the agent's markdown. Render it as its own
+      // scrollback lines instead; the live block keeps updating in place
+      // above them. When nothing is streaming, fall through so idle
+      // synthetic replies keep rendering as a normal agent block.
+      const isSynthetic =
+        (
+          (rawUpdate as { _meta?: Record<string, unknown> } | undefined)
+            ?._meta?.["hydra-acp"] as { synthetic?: boolean } | undefined
+        )?.synthetic === true;
+      if (isSynthetic && (agentKey !== null || thoughtKey !== null)) {
+        const bodies = event.text
+          .split("\n")
+          .filter((l) => l.trim().length > 0);
+        if (bodies.length > 0) {
+          screen.appendLines(bodies.map((body) => ({ prefix: "  ", body })));
+        }
+        return;
+      }
       closeThought();
       // A chunk from a different worker than the one that opened this
       // block (foreground turn vs. a background Agent() task, or two

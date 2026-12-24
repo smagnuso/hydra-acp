@@ -3981,7 +3981,7 @@ export class Session {
     // busy (see tryImmediateSlashDispatch). Checked after the seeding/
     // promotion side effects above so a slash command still counts as
     // "this session got a prompt", same as the queued path.
-    const immediate = this.tryImmediateSlashDispatch(client, params, messageId);
+    const immediate = this.tryImmediateSlashDispatch(params, messageId);
     if (immediate !== undefined) {
       return immediate;
     }
@@ -5864,6 +5864,43 @@ export class Session {
 
     const turnInFlight =
       this.currentEntry?.kind === "user" && !this.currentEntry.cancelled;
+
+    // A daemon slash command is never for the agent: steering it into a
+    // live turn just hands the agent text it cannot act on. Route it the
+    // way session/prompt would instead: immediate-flagged built-ins run
+    // out-of-band now; everything else queues behind the turn, where the
+    // prompt_queue events bind the caller's pending echo exactly as an
+    // idle enqueue would. When the session is not busy, fall through to
+    // the idle tail below, which hands the text to prompt() and takes
+    // the normal queue path.
+    const busyForSlash =
+      turnInFlight ||
+      this.promptInFlight ||
+      this.promptQueue.length > 0 ||
+      this.unsolicitedTurn !== undefined;
+    if (busyForSlash) {
+      const parsed = this.parseSlashPrompt((params.prompt ?? []) as unknown[]);
+      if (parsed.intercepted) {
+        const messageId = generateMessageId();
+        if (this.isImmediateSlash(parsed)) {
+          await this.runImmediateSlashCommand(parsed, messageId);
+          return { outcome: "injected", immediate: true };
+        }
+        // steerOriginated marks the entry wasSteer, so turn_complete is
+        // broadcast to the originator too: nobody is awaiting this
+        // enqueue's promise, so the broadcast is the only way the caller
+        // learns the turn settled (its pending-turn counter hangs
+        // otherwise).
+        void this.enqueueUserPrompt(
+          client,
+          { prompt: params.prompt },
+          messageId,
+          undefined,
+          { steerOriginated: true },
+        ).catch(() => undefined);
+        return { outcome: "startedNewTurn" };
+      }
+    }
 
     if (turnInFlight && this.agent.steeringSupported) {
       // Armed before the request goes out, not after it resolves: if the
@@ -8253,7 +8290,6 @@ export class Session {
   // path is already immediate, so flagged verbs take it unchanged and
   // keep the full chip/turn choreography.
   private tryImmediateSlashDispatch(
-    client: AttachedClient,
     params: unknown,
     messageId: string,
   ): Promise<unknown> | undefined {
@@ -8270,11 +8306,10 @@ export class Session {
     if (!parsed.intercepted || !this.isImmediateSlash(parsed)) {
       return undefined;
     }
-    return this.runImmediateSlashCommand(client, parsed, messageId);
+    return this.runImmediateSlashCommand(parsed, messageId);
   }
 
   private async runImmediateSlashCommand(
-    client: AttachedClient,
     parsed: {
       promptText: string;
       slashFirstWord: string;
@@ -8283,28 +8318,37 @@ export class Session {
     },
     messageId: string,
   ): Promise<unknown> {
-    // Echo the command for peers (the originator renders its own locally,
-    // so it is excluded like a prompt_received). Recording the echo under
-    // the command's messageId also gives /hydra fork's anchor walk a row
-    // to stop before, so a busy fork carries exactly the history up to
-    // the moment the command was typed.
-    this.recordAndBroadcast(
-      "session/update",
-      {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n» ${parsed.promptText}\n` },
-          messageId,
-          _meta: { "hydra-acp": { synthetic: true, commandEcho: true } },
-        },
+    // Echo the command for every attached client, the originator
+    // included: with no turn frames, this broadcast IS the echo, and one
+    // daemon-ordered rendering (echo, then reply) keeps live view and
+    // replay identical everywhere. A client that rendered its own local
+    // echo drops it when it sees the immediate marker on the response.
+    // Recording the echo under the command's messageId also gives
+    // /hydra fork's anchor walk a row to stop before, so a busy fork
+    // carries exactly the history up to the moment the command was typed.
+    this.recordAndBroadcast("session/update", {
+      sessionId: this.upstreamSessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `\n» ${parsed.promptText}\n` },
+        messageId,
+        _meta: { "hydra-acp": { synthetic: true, commandEcho: true } },
       },
-      client.clientId,
-    );
+    });
     try {
-      return await this.dispatchBuiltinSlash(parsed, messageId);
+      const result = await this.dispatchBuiltinSlash(parsed, messageId);
+      const base =
+        typeof result === "object" && result !== null
+          ? (result as Record<string, unknown>)
+          : { stopReason: "end_turn" };
+      const meta = (base["_meta"] ?? {}) as Record<string, unknown>;
+      const hydra = (meta["hydra-acp"] ?? {}) as Record<string, unknown>;
+      return {
+        ...base,
+        _meta: { ...meta, "hydra-acp": { ...hydra, immediate: true } },
+      };
     } catch (err) {
-      // The originator gets the JSON-RPC error; peers saw the echo, so
+      // The originator gets the JSON-RPC error; everyone saw the echo, so
       // give them the outcome too.
       this.emitExtensionReply(
         `${parsed.slashFirstWord} failed: ${err instanceof Error ? err.message : String(err)}`,
