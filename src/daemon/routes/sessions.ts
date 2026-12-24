@@ -118,6 +118,106 @@ function noContent(reply: FastifyReply, found: boolean): FastifyReply {
   return found ? reply.code(204).send() : notFound(reply);
 }
 
+// Shared query parsing for GET /v1/sessions and its SSE stream.
+//
+// `since=<cursor>`: a cursor from an earlier response. The answer is
+// then every warm row plus only the cold rows written at or after the
+// cursor, with `removed` naming ids deleted since. Same shape either
+// way; only the contents narrow.
+//
+// `status=warm` returns only live sessions, served without touching the
+// session store. Cheap enough to poll: a machine with a thousand cold
+// records answers it from the in-memory map instead of statting all of
+// them and serializing half a megabyte the caller will discard. An
+// unrecognised value is ignored rather than rejected, so a client
+// asking for something this daemon doesn't know gets the full list and
+// can filter for itself — the same way an older daemon behaves for a
+// client that sends the param at all.
+//
+// Sends the 400 and returns undefined on a bad `since`.
+function parseListQuery(
+  request: FastifyRequest,
+  reply: FastifyReply,
+):
+  | {
+      filter: SessionListFilter;
+      since: number | undefined;
+      status: "warm" | "cold" | undefined;
+    }
+  | undefined {
+  const query = request.query as
+    | {
+        cwd?: string;
+        includeNonInteractive?: string;
+        status?: string;
+        unread?: string;
+        since?: string;
+      }
+    | undefined;
+  let since: number | undefined;
+  if (query?.since !== undefined) {
+    since = Number(query.since);
+    if (!Number.isFinite(since) || since < 0) {
+      reply.code(400).send({
+        error: `since must be a non-negative number, got ${JSON.stringify(query.since)}`,
+      });
+      return undefined;
+    }
+  }
+  const includeNonInteractive =
+    query?.includeNonInteractive === "1" ||
+    query?.includeNonInteractive === "true";
+  const status =
+    query?.status === "warm" || query?.status === "cold"
+      ? query.status
+      : undefined;
+  const unread = parseUnreadFilter(query?.unread);
+  const filter: SessionListFilter = {
+    cwd: query?.cwd,
+    includeNonInteractive,
+    ...(status ? { status } : {}),
+    ...(unread !== undefined ? { unread } : {}),
+  };
+  return { filter, since, status };
+}
+
+// Shared query validation for the two /events routes: requested kinds
+// against QUERYABLE_EVENT_KINDS, plus the optional `since` timestamp.
+// Sends the 400 and returns undefined when the query is invalid.
+function parseEventsQuery(
+  query: { kinds?: string; since?: string },
+  reply: FastifyReply,
+): { kindSet: Set<string>; sinceMs: number | undefined } | undefined {
+  const kindsParam = query.kinds;
+  if (!kindsParam || kindsParam.trim().length === 0) {
+    reply.code(400).send({ error: "kinds parameter is required" });
+    return undefined;
+  }
+  const requestedKinds = kindsParam.split(",").map((k) => k.trim());
+  if (requestedKinds.length === 0) {
+    reply.code(400).send({ error: "kinds parameter is required" });
+    return undefined;
+  }
+  for (const kind of requestedKinds) {
+    if (!QUERYABLE_EVENT_KINDS.has(kind)) {
+      reply.code(400).send({
+        error: `kind "${kind}" is not queryable; allowed kinds: ${[...QUERYABLE_EVENT_KINDS].join(", ")}`,
+      });
+      return undefined;
+    }
+  }
+  let sinceMs: number | undefined;
+  if (query.since !== undefined && query.since.trim().length > 0) {
+    const parsed = new Date(query.since);
+    if (isNaN(parsed.getTime())) {
+      reply.code(400).send({ error: "since is not a valid ISO-8601 timestamp" });
+      return undefined;
+    }
+    sinceMs = parsed.getTime();
+  }
+  return { kindSet: new Set(requestedKinds), sinceMs };
+}
+
 export function registerSessionRoutes(
   app: FastifyInstance,
   manager: SessionManager,
@@ -147,51 +247,11 @@ export function registerSessionRoutes(
   }
 
   app.get("/v1/sessions", async (request, reply) => {
-    const query = request.query as
-      | {
-          cwd?: string;
-          includeNonInteractive?: string;
-          status?: string;
-          unread?: string;
-          since?: string;
-        }
-      | undefined;
-    const includeNonInteractive =
-      query?.includeNonInteractive === "1" ||
-      query?.includeNonInteractive === "true";
-    // `since=<cursor>`: a cursor from an earlier response. The answer is
-    // then every warm row plus only the cold rows written at or after the
-    // cursor, with `removed` naming ids deleted since. Same shape either
-    // way; only the contents narrow.
-    let since: number | undefined;
-    if (query?.since !== undefined) {
-      since = Number(query.since);
-      if (!Number.isFinite(since) || since < 0) {
-        return reply.code(400).send({
-          error: `since must be a non-negative number, got ${JSON.stringify(query.since)}`,
-        });
-      }
+    const parsedQuery = parseListQuery(request, reply);
+    if (parsedQuery === undefined) {
+      return reply;
     }
-    // `status=warm` returns only live sessions, served without touching the
-    // session store. Cheap enough to poll: a machine with a thousand cold
-    // records answers it from the in-memory map instead of statting all of
-    // them and serializing half a megabyte the caller will discard.
-    //
-    // An unrecognised value is ignored rather than rejected, so a client
-    // asking for something this daemon doesn't know gets the full list and
-    // can filter for itself — the same way an older daemon behaves for a
-    // client that sends the param at all.
-    const status =
-      query?.status === "warm" || query?.status === "cold"
-        ? query.status
-        : undefined;
-    const unread = parseUnreadFilter(query?.unread);
-    const filter: SessionListFilter = {
-      cwd: query?.cwd,
-      includeNonInteractive,
-      ...(status ? { status: status as "warm" | "cold" } : {}),
-      ...(unread !== undefined ? { unread } : {}),
-    };
+    const { filter, since, status } = parsedQuery;
     // Peer merge applies to any plain (non-cwd-scoped) call, whether
     // incremental or not — `cwd` is a local-filesystem filter that
     // means nothing against a peer's own tree, but `since` gets no
@@ -202,8 +262,11 @@ export function registerSessionRoutes(
     const foreign =
       foreignSessions && !filter.cwd
         ? matchUnread(
-          foreignSessions.list({ includeNonInteractive, ...(status ? { status } : {}) }),
-          unread,
+          foreignSessions.list({
+            includeNonInteractive: filter.includeNonInteractive,
+            ...(status ? { status } : {}),
+          }),
+          filter.unread,
         )
         : [];
     if (since !== undefined) {
@@ -238,38 +301,11 @@ export function registerSessionRoutes(
   // when given); after that only rows whose state moved, and ids that left.
   // Takes the same filters as the plain list.
   app.get("/v1/sessions/stream", async (request, reply) => {
-    const query = request.query as
-      | {
-          cwd?: string;
-          includeNonInteractive?: string;
-          status?: string;
-          unread?: string;
-          since?: string;
-        }
-      | undefined;
-    let since: number | undefined;
-    if (query?.since !== undefined) {
-      since = Number(query.since);
-      if (!Number.isFinite(since) || since < 0) {
-        return reply.code(400).send({
-          error: `since must be a non-negative number, got ${JSON.stringify(query.since)}`,
-        });
-      }
+    const parsedQuery = parseListQuery(request, reply);
+    if (parsedQuery === undefined) {
+      return reply;
     }
-    const includeNonInteractive =
-      query?.includeNonInteractive === "1" ||
-      query?.includeNonInteractive === "true";
-    const status =
-      query?.status === "warm" || query?.status === "cold"
-        ? query.status
-        : undefined;
-    const unread = parseUnreadFilter(query?.unread);
-    const filter: SessionListFilter = {
-      cwd: query?.cwd,
-      includeNonInteractive,
-      ...(status ? { status } : {}),
-      ...(unread !== undefined ? { unread } : {}),
-    };
+    const { filter, since, status } = parsedQuery;
     const diff = new SessionStreamDiff(status === "warm");
     let cursor = since;
     // The first frame is always sent, even empty, so the client learns its
@@ -281,10 +317,10 @@ export function registerSessionRoutes(
         foreignSessions && !filter.cwd
           ? matchUnread(
             foreignSessions.list({
-              includeNonInteractive,
+              includeNonInteractive: filter.includeNonInteractive,
               ...(status ? { status } : {}),
             }),
-            unread,
+            filter.unread,
           )
           : [];
       let entries: SessionRow[];
@@ -1811,37 +1847,11 @@ export function registerSessionRoutes(
     async (request, reply) => {
       const query = request.query as { kinds?: string; since?: string };
 
-      const kindsParam = query.kinds;
-      if (!kindsParam || kindsParam.trim().length === 0) {
-        reply.code(400).send({ error: "kinds parameter is required" });
+      const eventsQuery = parseEventsQuery(query, reply);
+      if (eventsQuery === undefined) {
         return reply;
       }
-
-      const requestedKinds = kindsParam.split(",").map((k) => k.trim());
-      if (requestedKinds.length === 0) {
-        reply.code(400).send({ error: "kinds parameter is required" });
-        return reply;
-      }
-
-      for (const kind of requestedKinds) {
-        if (!QUERYABLE_EVENT_KINDS.has(kind)) {
-          reply.code(400).send({
-            error: `kind "${kind}" is not queryable; allowed kinds: ${[...QUERYABLE_EVENT_KINDS].join(", ")}`,
-          });
-          return reply;
-        }
-      }
-
-      const kindSet = new Set(requestedKinds);
-      let sinceMs: number | undefined;
-      if (query.since !== undefined && query.since.trim().length > 0) {
-        const parsed = new Date(query.since);
-        if (isNaN(parsed.getTime())) {
-          reply.code(400).send({ error: "since is not a valid ISO-8601 timestamp" });
-          return reply;
-        }
-        sinceMs = parsed.getTime();
-      }
+      const { kindSet, sinceMs } = eventsQuery;
 
       // Pre-filter sessions by updatedAt to avoid opening history.jsonl
       // for sessions that definitely have no matching events.
@@ -1946,37 +1956,11 @@ export function registerSessionRoutes(
         }
       }
 
-      const kindsParam = query.kinds;
-      if (!kindsParam || kindsParam.trim().length === 0) {
-        reply.code(400).send({ error: "kinds parameter is required" });
+      const eventsQuery = parseEventsQuery(query, reply);
+      if (eventsQuery === undefined) {
         return reply;
       }
-
-      const requestedKinds = kindsParam.split(",").map((k) => k.trim());
-      if (requestedKinds.length === 0) {
-        reply.code(400).send({ error: "kinds parameter is required" });
-        return reply;
-      }
-
-      for (const kind of requestedKinds) {
-        if (!QUERYABLE_EVENT_KINDS.has(kind)) {
-          reply.code(400).send({
-            error: `kind "${kind}" is not queryable; allowed kinds: ${[...QUERYABLE_EVENT_KINDS].join(", ")}`,
-          });
-          return reply;
-        }
-      }
-
-      const kindSet = new Set(requestedKinds);
-      let sinceMs: number | undefined;
-      if (query.since !== undefined && query.since.trim().length > 0) {
-        const parsed = new Date(query.since);
-        if (isNaN(parsed.getTime())) {
-          reply.code(400).send({ error: "since is not a valid ISO-8601 timestamp" });
-          return reply;
-        }
-        sinceMs = parsed.getTime();
-      }
+      const { kindSet, sinceMs } = eventsQuery;
 
       const historyPath = paths.historyFile(id);
       const fileStream = fs.createReadStream(historyPath);

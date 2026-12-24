@@ -1,4 +1,3 @@
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { paths } from "./paths.js";
@@ -9,6 +8,7 @@ import {
 } from "./config.js";
 import { readJsonSafe, writeJsonAtomic } from "./json-store.js";
 import {
+  fileExists,
   currentPlatformKey,
   ensureBinary,
   pickBinaryTarget,
@@ -603,23 +603,14 @@ function synthesizeLocalAgent(
   };
 }
 
-// Layer `env` / `args` onto whichever distribution kinds the base
-// actually uses, so a derived agent can set an env var without knowing
-// how its base is packaged (and keeps working if the registry later
-// switches that agent from npx to binary). env merges, args replace.
-function mergeIntoDistribution(
+// Apply `overlay` to whichever distribution kinds are actually present,
+// including each per-platform binary target.
+function mapDistribution(
   base: RegistryAgent["distribution"],
-  def: LocalAgentConfig,
-): RegistryAgent["distribution"] {
-  const args = def.args?.map(expandHome);
-  const env = expandEnvHome(def.env);
-  const overlay = <T extends { args?: string[]; env?: Record<string, string> }>(
+  overlay: <T extends { args?: string[]; env?: Record<string, string> }>(
     target: T,
-  ): T => ({
-    ...target,
-    ...(args ? { args } : {}),
-    ...(env ? { env: { ...target.env, ...env } } : {}),
-  });
+  ) => T,
+): RegistryAgent["distribution"] {
   return {
     ...(base.npx ? { npx: overlay(base.npx) } : {}),
     ...(base.uvx ? { uvx: overlay(base.uvx) } : {}),
@@ -638,6 +629,26 @@ function mergeIntoDistribution(
   };
 }
 
+// Layer `env` / `args` onto whichever distribution kinds the base
+// actually uses, so a derived agent can set an env var without knowing
+// how its base is packaged (and keeps working if the registry later
+// switches that agent from npx to binary). env merges, args replace.
+function mergeIntoDistribution(
+  base: RegistryAgent["distribution"],
+  def: LocalAgentConfig,
+): RegistryAgent["distribution"] {
+  const args = def.args?.map(expandHome);
+  const env = expandEnvHome(def.env);
+  const overlay = <T extends { args?: string[]; env?: Record<string, string> }>(
+    target: T,
+  ): T => ({
+    ...target,
+    ...(args ? { args } : {}),
+    ...(env ? { env: { ...target.env, ...env } } : {}),
+  });
+  return mapDistribution(base, overlay);
+}
+
 // Append extraArgs onto whichever distribution kinds are actually present,
 // leaving each distribution's own args in place ahead of them.
 function appendExtraArgsToDistribution(
@@ -648,21 +659,7 @@ function appendExtraArgsToDistribution(
     ...target,
     args: [...(target.args ?? []), ...extraArgs],
   });
-  return {
-    ...(base.npx ? { npx: overlay(base.npx) } : {}),
-    ...(base.uvx ? { uvx: overlay(base.uvx) } : {}),
-    ...(base.exec ? { exec: overlay(base.exec) } : {}),
-    ...(base.binary
-      ? {
-          binary: Object.fromEntries(
-            Object.entries(base.binary).map(([platform, target]) => [
-              platform,
-              target ? overlay(target) : target,
-            ]),
-          ),
-        }
-      : {}),
-  };
+  return mapDistribution(base, overlay);
 }
 
 // Build a derived agent from a config.agents entry and its resolved base.
@@ -849,15 +846,6 @@ export async function agentInstallState(
     return "lazy";
   }
   return "no";
-}
-
-async function fileExists(p: string): Promise<boolean> {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // Caller-supplied args replace the registry's args entirely. When the caller

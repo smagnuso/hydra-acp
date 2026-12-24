@@ -538,13 +538,16 @@ export function extractHydraMeta(
 // Preserves any existing `_meta` and any sibling hydra-namespaced fields, and
 // never overwrites a recordedAt already present (a transformer-injected or
 // re-stamped value wins over ours).
-export function withRecordedAt(
+// Shared body of the stamp helpers: set one numeric field under
+// _meta["hydra-acp"], never overwriting a value already present.
+function withHydraNumber(
   params: unknown,
-  recordedAt: number | undefined,
+  key: string,
+  value: number | undefined,
 ): unknown {
   if (
-    typeof recordedAt !== "number" ||
-    !Number.isFinite(recordedAt) ||
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
     !params ||
     typeof params !== "object" ||
     Array.isArray(params)
@@ -561,13 +564,37 @@ export function withRecordedAt(
     raw && typeof raw === "object" && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {};
-  if (typeof inner.recordedAt === "number") {
+  if (typeof inner[key] === "number") {
     return params;
   }
   return {
     ...p,
-    _meta: { ...meta, [HYDRA_META_KEY]: { ...inner, recordedAt } },
+    _meta: { ...meta, [HYDRA_META_KEY]: { ...inner, [key]: value } },
   };
+}
+
+// Read side of withHydraNumber. Undefined when the stamp is absent.
+function extractHydraNumber(params: unknown, key: string): number | undefined {
+  if (!params || typeof params !== "object") {
+    return undefined;
+  }
+  const meta = (params as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== "object") {
+    return undefined;
+  }
+  const inner = (meta as Record<string, unknown>)[HYDRA_META_KEY];
+  if (!inner || typeof inner !== "object") {
+    return undefined;
+  }
+  const value = (inner as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function withRecordedAt(
+  params: unknown,
+  recordedAt: number | undefined,
+): unknown {
+  return withHydraNumber(params, "recordedAt", recordedAt);
 }
 
 // Stamp notification params with the frame's sequence number, under
@@ -581,69 +608,20 @@ export function withRecordedAt(
 // Never overwrites an existing value, matching withRecordedAt: a replay
 // re-stamping a frame must not renumber it.
 export function withFrameSeq(params: unknown, seq: number | undefined): unknown {
-  if (
-    typeof seq !== "number" ||
-    !Number.isFinite(seq) ||
-    !params ||
-    typeof params !== "object" ||
-    Array.isArray(params)
-  ) {
-    return params;
-  }
-  const p = params as Record<string, unknown>;
-  const meta =
-    p._meta && typeof p._meta === "object" && !Array.isArray(p._meta)
-      ? (p._meta as Record<string, unknown>)
-      : {};
-  const raw = meta[HYDRA_META_KEY];
-  const inner =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : {};
-  if (typeof inner.seq === "number") {
-    return params;
-  }
-  return {
-    ...p,
-    _meta: { ...meta, [HYDRA_META_KEY]: { ...inner, seq } },
-  };
+  return withHydraNumber(params, "seq", seq);
 }
 
 // Read side of withFrameSeq. Undefined when the frame carries no cursor
 // (state kind, or a daemon predating the field).
 export function extractFrameSeq(params: unknown): number | undefined {
-  if (!params || typeof params !== "object") {
-    return undefined;
-  }
-  const meta = (params as { _meta?: unknown })._meta;
-  if (!meta || typeof meta !== "object") {
-    return undefined;
-  }
-  const inner = (meta as Record<string, unknown>)[HYDRA_META_KEY];
-  if (!inner || typeof inner !== "object") {
-    return undefined;
-  }
-  const seq = (inner as { seq?: unknown }).seq;
-  return typeof seq === "number" && Number.isFinite(seq) ? seq : undefined;
+  return extractHydraNumber(params, "seq");
 }
 
 // Read side of withRecordedAt. Returns undefined when the stamp is absent
 // (state-kind update, ephemeral push, or a daemon predating the field), in
 // which case callers should fall back to their local clock.
 export function extractRecordedAt(params: unknown): number | undefined {
-  if (!params || typeof params !== "object") {
-    return undefined;
-  }
-  const meta = (params as { _meta?: unknown })._meta;
-  if (!meta || typeof meta !== "object") {
-    return undefined;
-  }
-  const inner = (meta as Record<string, unknown>)[HYDRA_META_KEY];
-  if (!inner || typeof inner !== "object") {
-    return undefined;
-  }
-  const at = (inner as { recordedAt?: unknown }).recordedAt;
-  return typeof at === "number" && Number.isFinite(at) ? at : undefined;
+  return extractHydraNumber(params, "recordedAt");
 }
 
 export function mergeMeta(

@@ -2755,6 +2755,34 @@ export function registerAcpWsEndpoint(
 // (e.g. client already disconnected mid-download) are swallowed so the
 // install itself isn't disrupted.
 //
+// Resolve which child agent an auth call targets, from the optional
+// _meta["hydra-acp"] disambiguator: the session's own agent when one is
+// named and still alive, else a throwaway bootstrap of the named or
+// default agent kind.
+async function agentForAuth(
+  raw: unknown,
+  deps: Pick<AcpWsDeps, "manager" | "defaultAgent">,
+) {
+  const params = (raw ?? {}) as {
+    _meta?: { "hydra-acp"?: { agentId?: unknown; sessionId?: unknown } };
+  };
+  const hydraMeta = params._meta?.["hydra-acp"];
+  const targetSessionId =
+    typeof hydraMeta?.sessionId === "string" ? hydraMeta.sessionId : undefined;
+  const targetAgentId =
+    typeof hydraMeta?.agentId === "string" ? hydraMeta.agentId : undefined;
+
+  let agent =
+    targetSessionId !== undefined
+      ? deps.manager.getAgentForSession(targetSessionId)
+      : undefined;
+  if (!agent || !agent.isAlive()) {
+    const spawnId = targetAgentId ?? deps.defaultAgent;
+    agent = await deps.manager.bootstrapAgentForAuth(spawnId);
+  }
+  return agent;
+}
+
 // Handle the ACP `authenticate` JSON-RPC request. Resolves a target
 // child agent (by sessionId → agentId → defaultAgent), validates the
 // requested methodId against the child's advertised authMethods, and
@@ -2779,21 +2807,7 @@ export async function handleAuthenticate(
     );
   }
   const methodId = params.methodId;
-  const hydraMeta = params._meta?.["hydra-acp"];
-  const targetSessionId =
-    typeof hydraMeta?.sessionId === "string" ? hydraMeta.sessionId : undefined;
-  const targetAgentId =
-    typeof hydraMeta?.agentId === "string" ? hydraMeta.agentId : undefined;
-
-  let agent =
-    targetSessionId !== undefined
-      ? deps.manager.getAgentForSession(targetSessionId)
-      : undefined;
-  if (!agent || !agent.isAlive()) {
-    const spawnId = targetAgentId ?? deps.defaultAgent;
-    agent = await deps.manager.bootstrapAgentForAuth(spawnId);
-  }
-
+  const agent = await agentForAuth(raw, deps);
   const methods = agent.authMethods ?? [];
   const method = methods.find((m) => m.id === methodId);
   if (!method) {
@@ -2937,24 +2951,7 @@ export async function handleLogout(
   raw: unknown,
   deps: Pick<AcpWsDeps, "manager" | "defaultAgent">,
 ): Promise<unknown> {
-  const params = (raw ?? {}) as {
-    _meta?: { "hydra-acp"?: { agentId?: unknown; sessionId?: unknown } };
-  };
-  const hydraMeta = params._meta?.["hydra-acp"];
-  const targetSessionId =
-    typeof hydraMeta?.sessionId === "string" ? hydraMeta.sessionId : undefined;
-  const targetAgentId =
-    typeof hydraMeta?.agentId === "string" ? hydraMeta.agentId : undefined;
-
-  let agent =
-    targetSessionId !== undefined
-      ? deps.manager.getAgentForSession(targetSessionId)
-      : undefined;
-  if (!agent || !agent.isAlive()) {
-    const spawnId = targetAgentId ?? deps.defaultAgent;
-    agent = await deps.manager.bootstrapAgentForAuth(spawnId);
-  }
-
+  const agent = await agentForAuth(raw, deps);
   // Pass through to the upstream. If the selected agent kind doesn't
   // implement logout (older ACP version), the error surfaces to the
   // client verbatim — hydra advertises auth.logout at the daemon

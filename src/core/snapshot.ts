@@ -105,18 +105,18 @@ export interface SnapshotParseResult {
   synopsis?: SessionSynopsis;
 }
 
-export function tryParseSnapshot(raw: string): SnapshotParseResult | undefined {
+// Shared front half of tryParseSnapshot / tryParseCompaction: lenient
+// JSON recovery, then require an object. Strict parse first; fall back to
+// the first {...} block (greedy, first `{` through last `}`) to handle
+// preambles and trailing prose; then a brace-balanced first object, which
+// recovers from the same object emitted twice concatenated. Synopsis
+// validation differs per caller and stays with each.
+function parseLenientObject(raw: string): Record<string, unknown> | undefined {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return undefined;
   }
-
-  // Strict parse first.
   let parsed: unknown = safeJsonParse(trimmed);
-
-  // Fall back to extracting the first {...} block. Greedy: take the first
-  // `{` through the last `}`. This handles preambles ("Here is your
-  // summary: { ... }") and trailing prose ("{ ... } let me know if...").
   if (parsed === undefined) {
     const start = trimmed.indexOf("{");
     const end = trimmed.lastIndexOf("}");
@@ -124,34 +124,37 @@ export function tryParseSnapshot(raw: string): SnapshotParseResult | undefined {
       parsed = safeJsonParse(trimmed.slice(start, end + 1));
     }
   }
-
-  // Third fallback: brace-balanced first object. Recovers from claude-acp
-  // emitting the same object twice concatenated (`{...}{...}`), which both
-  // earlier strategies fail on.
   if (parsed === undefined) {
     const balanced = extractFirstBalancedObject(trimmed);
     if (balanced !== undefined) {
       parsed = safeJsonParse(balanced);
     }
   }
-
-  if (parsed === undefined) {
-    return undefined;
-  }
-
   if (parsed === null || typeof parsed !== "object") {
     return undefined;
   }
-  const obj = parsed as Record<string, unknown>;
+  return parsed as Record<string, unknown>;
+}
+
+// Validated title, independent of the synopsis: a partial parse is honored.
+function validTitle(obj: Record<string, unknown>): string | undefined {
+  if (typeof obj.title !== "string") {
+    return undefined;
+  }
+  const t = obj.title.trim();
+  return t.length > 0 ? t.slice(0, MAX_TITLE_LEN) : undefined;
+}
+
+export function tryParseSnapshot(raw: string): SnapshotParseResult | undefined {
+  const obj = parseLenientObject(raw);
+  if (obj === undefined) {
+    return undefined;
+  }
 
   const out: SnapshotParseResult = {};
-
-  // Validate title independently of synopsis — a partial parse is honored.
-  if (typeof obj.title === "string") {
-    const t = obj.title.trim();
-    if (t.length > 0) {
-      out.title = t.slice(0, MAX_TITLE_LEN);
-    }
+  const title = validTitle(obj);
+  if (title !== undefined) {
+    out.title = title;
   }
 
   // Validate synopsis independently. Use zod's safeParse so a
@@ -206,48 +209,15 @@ export const COMPACTION_PROMPT =
 // Structurally identical to tryParseSnapshot but validates against the
 // extended schema (all SessionSynopsis fields) on a flat object.
 export function tryParseCompaction(raw: string): SnapshotParseResult | undefined {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
+  const obj = parseLenientObject(raw);
+  if (obj === undefined) {
     return undefined;
   }
-
-  // Strict parse first.
-  let parsed: unknown = safeJsonParse(trimmed);
-
-  // Fall back to extracting the first {...} block, same strategy as
-  // tryParseSnapshot for preamble/postamble handling.
-  if (parsed === undefined) {
-    const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      parsed = safeJsonParse(trimmed.slice(start, end + 1));
-    }
-  }
-
-  if (parsed === undefined) {
-    const balanced = extractFirstBalancedObject(trimmed);
-    if (balanced !== undefined) {
-      parsed = safeJsonParse(balanced);
-    }
-  }
-
-  if (parsed === undefined) {
-    return undefined;
-  }
-
-  if (parsed === null || typeof parsed !== "object") {
-    return undefined;
-  }
-  const obj = parsed as Record<string, unknown>;
 
   const out: SnapshotParseResult = {};
-
-  // Validate title independently — a partial parse is honored.
-  if (typeof obj.title === "string") {
-    const t = obj.title.trim();
-    if (t.length > 0) {
-      out.title = t.slice(0, MAX_TITLE_LEN);
-    }
+  const title = validTitle(obj);
+  if (title !== undefined) {
+    out.title = title;
   }
 
   // Validate synopsis fields individually using zod safeParse so a

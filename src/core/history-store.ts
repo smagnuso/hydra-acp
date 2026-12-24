@@ -93,6 +93,36 @@ export interface HistoryStoreOptions {
   archiveTiers?: number;
 }
 
+// One history.jsonl line to a HistoryEntry, or null for the blank and
+// corrupt lines every reader skips.
+function parseHistoryLine(line: string): HistoryEntry | null {
+  if (line.length === 0) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.method !== "string") {
+    return null;
+  }
+  if (typeof obj.recordedAt !== "number") {
+    return null;
+  }
+  return {
+    method: obj.method,
+    params: obj.params,
+    recordedAt: obj.recordedAt,
+    ...(typeof obj.seq === "number" ? { seq: obj.seq } : {}),
+  };
+}
+
 export class HistoryStore {
   // Serialize writes per session id so appends and rewrites don't
   // interleave JSONL lines on disk. The chain swallows errors so one
@@ -525,31 +555,11 @@ export class HistoryStore {
         throw err;
       }
       for (const line of raw.split("\n")) {
-        if (line.length === 0) {
+        const entry = parseHistoryLine(line);
+        if (entry === null) {
           continue;
         }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          continue;
-        }
-        const obj = parsed as Record<string, unknown>;
-        if (typeof obj.method !== "string") {
-          continue;
-        }
-        if (typeof obj.recordedAt !== "number") {
-          continue;
-        }
-        out.push({
-          method: obj.method,
-          params: obj.params,
-          recordedAt: obj.recordedAt,
-          ...(typeof obj.seq === "number" ? { seq: obj.seq } : {}),
-        });
+        out.push(entry);
       }
     }
     return out;
@@ -606,31 +616,11 @@ export class HistoryStore {
     const rl = createInterface({ input: source, crlfDelay: Infinity });
     try {
       for await (const line of rl) {
-        if (line.length === 0) {
+        const entry = parseHistoryLine(line);
+        if (entry === null) {
           continue;
         }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          continue;
-        }
-        const obj = parsed as Record<string, unknown>;
-        if (typeof obj.method !== "string") {
-          continue;
-        }
-        if (typeof obj.recordedAt !== "number") {
-          continue;
-        }
-        yield {
-          method: obj.method,
-          params: obj.params,
-          recordedAt: obj.recordedAt,
-          ...(typeof obj.seq === "number" ? { seq: obj.seq } : {}),
-        };
+        yield entry;
       }
     } finally {
       rl.close();
@@ -960,31 +950,11 @@ export class HistoryStore {
     }
     const out: HistoryEntry[] = [];
     for (const line of raw.split("\n")) {
-      if (line.length === 0) {
+      const entry = parseHistoryLine(line);
+      if (entry === null) {
         continue;
       }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        continue;
-      }
-      const obj = parsed as Record<string, unknown>;
-      if (typeof obj.method !== "string") {
-        continue;
-      }
-      if (typeof obj.recordedAt !== "number") {
-        continue;
-      }
-      out.push({
-        method: obj.method,
-        params: obj.params,
-        recordedAt: obj.recordedAt,
-        ...(typeof obj.seq === "number" ? { seq: obj.seq } : {}),
-      });
+      out.push(entry);
     }
     const effectiveCap = opts.maxEntries ?? this.maxEntries;
     const kept =

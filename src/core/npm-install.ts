@@ -3,7 +3,12 @@ import * as path from "node:path";
 import { delimiter as pathDelimiter } from "node:path";
 import { spawn } from "node:child_process";
 import { paths } from "./paths.js";
-import { currentPlatformKey } from "./binary-install.js";
+import {
+  currentPlatformKey,
+  fileExists,
+  renameIntoPlace,
+  safeEmit,
+} from "./binary-install.js";
 import { resolveSpawnTarget } from "./windows-command.js";
 
 // Where npm-install routes its human-readable progress lines. Mirrors
@@ -140,30 +145,9 @@ async function installInto(args: {
       cwd: tempDir,
       registry: args.registry,
     });
-    try {
-      await fsp.rename(tempDir, args.installDir);
-    } catch (err) {
-      const e = err as NodeJS.ErrnoException;
-      // Race with another process: the other side already populated
-      // installDir. Discard our copy and let the caller use the
-      // now-existing install.
-      if (
-        (e.code === "EEXIST" || e.code === "ENOTEMPTY") &&
-        (await fileExists(args.installDir))
-      ) {
-        await fsp.rm(tempDir, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-        safeEmit(args.onProgress, {
-          phase: "installed",
-          agentId: args.agentId,
-          version: args.version,
-        });
-        return;
-      }
-      throw err;
+    if (await renameIntoPlace(tempDir, args.installDir)) {
+      logSink(`hydra-acp: installed ${args.agentId} to ${args.installDir}`);
     }
-    logSink(`hydra-acp: installed ${args.agentId} to ${args.installDir}`);
     safeEmit(args.onProgress, {
       phase: "installed",
       agentId: args.agentId,
@@ -174,21 +158,6 @@ async function installInto(args: {
       () => undefined,
     );
     throw err;
-  }
-}
-
-function safeEmit(
-  cb: NpmInstallProgressCallback | undefined,
-  event: NpmInstallProgress,
-): void {
-  if (!cb) {
-    return;
-  }
-  try {
-    cb(event);
-  } catch {
-    // Progress callbacks are observational; a throwing subscriber
-    // (e.g. a WS connection that closed) must not abort the install.
   }
 }
 
@@ -397,13 +366,4 @@ async function resolveBin(args: {
   }
 
   return undefined;
-}
-
-async function fileExists(p: string): Promise<boolean> {
-  try {
-    await fsp.access(p);
-    return true;
-  } catch {
-    return false;
-  }
 }

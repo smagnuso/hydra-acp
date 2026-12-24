@@ -176,29 +176,9 @@ async function downloadAndExtract(args: {
     });
     await extract(archivePath, tempDir);
     await fsp.unlink(archivePath).catch(() => undefined);
-    try {
-      await fsp.rename(tempDir, args.installDir);
-    } catch (err) {
-      const e = err as NodeJS.ErrnoException;
-      // Race with another process: the other side won this install, so
-      // discard our copy and let the caller use the now-existing dir.
-      if (
-        (e.code === "EEXIST" || e.code === "ENOTEMPTY") &&
-        (await fileExists(args.installDir))
-      ) {
-        await fsp.rm(tempDir, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-        safeEmit(args.onProgress, {
-          phase: "installed",
-          agentId: args.agentId,
-          version: args.version,
-        });
-        return;
-      }
-      throw err;
+    if (await renameIntoPlace(tempDir, args.installDir)) {
+      logSink(`hydra-acp: installed ${args.agentId} to ${args.installDir}`);
     }
-    logSink(`hydra-acp: installed ${args.agentId} to ${args.installDir}`);
     safeEmit(args.onProgress, {
       phase: "installed",
       agentId: args.agentId,
@@ -212,10 +192,7 @@ async function downloadAndExtract(args: {
   }
 }
 
-function safeEmit(
-  cb: BinaryInstallProgressCallback | undefined,
-  event: BinaryInstallProgress,
-): void {
+export function safeEmit<E>(cb: ((event: E) => void) | undefined, event: E): void {
   if (!cb) {
     return;
   }
@@ -225,6 +202,32 @@ function safeEmit(
     // Progress callbacks are observational. A throwing subscriber
     // (e.g. a WS connection that closed mid-download) must not abort
     // the install.
+  }
+}
+
+// Move a fully-staged temp dir into place, tolerating the race where
+// another process already populated installDir: the loser discards its
+// copy and reports success. False means the race was lost and the
+// now-existing install should be used.
+export async function renameIntoPlace(
+  tempDir: string,
+  installDir: string,
+): Promise<boolean> {
+  try {
+    await fsp.rename(tempDir, installDir);
+    return true;
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException;
+    if (
+      (e.code === "EEXIST" || e.code === "ENOTEMPTY") &&
+      (await fileExists(installDir))
+    ) {
+      await fsp
+        .rm(tempDir, { recursive: true, force: true })
+        .catch(() => undefined);
+      return false;
+    }
+    throw err;
   }
 }
 
@@ -375,7 +378,7 @@ async function hasCommand(name: string): Promise<boolean> {
   });
 }
 
-async function fileExists(p: string): Promise<boolean> {
+export async function fileExists(p: string): Promise<boolean> {
   try {
     await fsp.access(p);
     return true;

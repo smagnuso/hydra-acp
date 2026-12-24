@@ -130,7 +130,7 @@ function isExpired(entry: RemoteCredential, nowMs: number): boolean {
   return t <= nowMs;
 }
 
-function splitKey(key: string): { host: string; port: number } | null {
+export function splitKey(key: string): { host: string; port: number } | null {
   const colon = key.lastIndexOf(":");
   if (colon < 0) {
     return null;

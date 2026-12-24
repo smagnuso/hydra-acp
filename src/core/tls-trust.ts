@@ -28,7 +28,7 @@ import {
   getGlobalDispatcher,
   setGlobalDispatcher,
 } from "undici";
-import { hostKey, type RemotesStore } from "./remotes-store.js";
+import { hostKey, splitKey, type RemotesStore } from "./remotes-store.js";
 import type { PeerStore } from "./peer-store.js";
 
 // In-memory pin map. Keyed by "host:port" to match RemotesStore. The
@@ -239,19 +239,6 @@ function verifyAgainstPins(
   return new Error(
     `TLS pin mismatch for ${servername} (cert sha256 ${formatFingerprint(fp)})`,
   );
-}
-
-function splitKey(key: string): { host: string; port: number } | null {
-  const colon = key.lastIndexOf(":");
-  if (colon < 0) {
-    return null;
-  }
-  const host = key.slice(0, colon);
-  const port = Number(key.slice(colon + 1));
-  if (!Number.isInteger(port)) {
-    return null;
-  }
-  return { host, port };
 }
 
 // Builds the per-connection tls options to pass to `new WebSocket(url,
