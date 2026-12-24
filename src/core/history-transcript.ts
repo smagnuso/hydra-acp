@@ -25,6 +25,8 @@
 // HEAD until it fits and prepend "[older history truncated]\n". Recent
 // activity carries more synopsis signal than ancient activity.
 
+import { moveSyntheticAfterMessage } from "./synthetic-chunks.js";
+
 type HistoryEntryLike = {
   method?: unknown;
   params?: unknown;
@@ -111,7 +113,7 @@ export function renderTranscript(
     assistantBuf = "";
   };
 
-  for (const entry of history) {
+  for (const entry of moveSyntheticAfterMessage(history)) {
     if (entry.method !== "session/update") {
       continue;
     }

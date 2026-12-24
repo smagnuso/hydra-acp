@@ -3773,6 +3773,42 @@ describe("Session", () => {
       await expect(pending).rejects.toThrow(/unknown \/hydra verb/);
     });
 
+    it("steering a slash command into a closing session is refused", async () => {
+      const { session, mock } = makeSession("hydra_session_IM9", "u_IM9");
+      const { client: alice } = makeClient();
+      await session.attach(alice, "full");
+      const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+      let prompted = false;
+      requestMock.mockImplementation((method: string) => {
+        if (method !== "session/prompt") {
+          return Promise.resolve(undefined);
+        }
+        prompted = true;
+        return new Promise(() => undefined);
+      });
+      session
+        .prompt(alice.clientId, { prompt: [{ type: "text", text: "hello" }] })
+        .catch(() => undefined);
+      while (!prompted) {
+        await new Promise((r) => setImmediate(r));
+      }
+
+      const closed = session.close({ deleteRecord: false });
+      const steers = ["/hydra title late", "/hydra restart"].map((text) =>
+        session.steer(alice.clientId, {
+          sessionId: "hydra_session_IM9",
+          prompt: [{ type: "text", text }],
+        }),
+      );
+      for (const steer of await Promise.allSettled(steers)) {
+        expect(steer).toMatchObject({
+          status: "rejected",
+          reason: { code: JsonRpcErrorCodes.SessionClosing },
+        });
+      }
+      await closed;
+    });
+
     it("steering a flagged built-in mid-turn dispatches it instead of forwarding to the agent", async () => {
       const { session, mock } = makeSession("hydra_session_IM4", "u_IM4");
       const { client: alice, stream: aliceStream } = makeClient();
@@ -8019,6 +8055,105 @@ describe("Session", () => {
 
       turn.release();
       await stuck;
+    });
+
+    it("/model waits behind a queued restart instead of going to the outgoing agent", async () => {
+      const { session, mock } = makeSessionWithRegistry(new ExtensionCommandRegistry());
+      const fresh = makeMockAgent({ agentId: "mock", cwd: "/work" });
+      (fresh.agent.connection.request as ReturnType<typeof vi.fn>).mockResolvedValue({
+        stopReason: "end_turn",
+      });
+      (session as unknown as { spawnReplacementAgent: unknown }).spawnReplacementAgent =
+        vi.fn().mockResolvedValue({
+          agent: fresh.agent,
+          upstreamSessionId: "u_fresh",
+          initialModel: "default-model",
+        });
+      const { client } = makeClient();
+      await session.attach(client, "full");
+      const turn = stickTurn(mock);
+      const say = (text: string) =>
+        session.prompt(client.clientId, { prompt: [{ type: "text", text }] });
+      const stuck = say("hello");
+      await turn.stick();
+      const restarted = say("/hydra restart");
+      const changed = say("/model m1");
+      const tagged = await say("/hydra tag quick");
+      expect(tagged).toMatchObject({ _meta: { "hydra-acp": { immediate: true } } });
+
+      turn.release();
+      await Promise.all([stuck, restarted, changed]);
+
+      const methods = (m: typeof mock) =>
+        (m.agent.connection.request as ReturnType<typeof vi.fn>).mock.calls.map(([x]) => x);
+      const isModelChange = (method: string) => /set_model|set_config_option/.test(method);
+      expect(methods(mock).some(isModelChange)).toBe(false);
+      expect(methods(fresh).some(isModelChange)).toBe(true);
+      expect(session.currentModel).toBe("m1");
+    });
+
+    it("a person's failing command during a scheduled turn gets a reply, not an error", async () => {
+      const registry = new ExtensionCommandRegistry();
+      const { session, mock } = makeSessionWithRegistry(registry);
+      const { connection, request } = makeFakeExtensionConnection();
+      request.mockRejectedValue(new Error("boom"));
+      registry.register("hydra-acp-budgeter", connection, [
+        { verb: "status", dispatch: "immediate" },
+      ]);
+      const { client, stream } = makeClient();
+      await session.attach(client, "full");
+      const turn = stickTurn(mock);
+      const scheduled = session.runScheduledPrompt("nightly", { ancillary: false });
+      await turn.stick();
+
+      for (const [text, reply] of [
+        ["/hydra budgeter status", "boom"],
+        ["/hydra schedule list", "scheduling is not available"],
+      ] as const) {
+        await expect(
+          session.prompt(client.clientId, { prompt: [{ type: "text", text }] }),
+        ).resolves.toMatchObject({ stopReason: "end_turn" });
+        expect(chunkTexts(stream)).toContain(reply);
+      }
+
+      turn.release();
+      await scheduled.done;
+    });
+
+    it("an immediate command failing after the close records nothing", async () => {
+      const { session, mock } = makeSessionWithRegistry(new ExtensionCommandRegistry());
+      const { client } = makeClient();
+      await session.attach(client, "full");
+      let prompted = false;
+      let failModel: ((err: Error) => void) | undefined;
+      (mock.agent.connection.request as ReturnType<typeof vi.fn>).mockImplementation(
+        (method: string) =>
+          new Promise((_, reject) => {
+            if (method === "session/prompt") {
+              prompted = true;
+            } else {
+              failModel = reject;
+            }
+          }),
+      );
+      const say = (text: string) =>
+        session.prompt(client.clientId, { prompt: [{ type: "text", text }] });
+      say("hello").catch(() => undefined);
+      while (!prompted) {
+        await new Promise((r) => setImmediate(r));
+      }
+      const changed = say("/model m1");
+      while (failModel === undefined) {
+        await new Promise((r) => setImmediate(r));
+      }
+      await session.close({ deleteRecord: true });
+      const record = vi.spyOn(
+        session as unknown as { recordAndBroadcast: () => void },
+        "recordAndBroadcast",
+      );
+      failModel(new Error("connection closed"));
+      await expect(changed).rejects.toThrow("connection closed");
+      expect(record).not.toHaveBeenCalled();
     });
 
     it("an extension verb without the opt-in still waits in the queue mid-turn", async () => {

@@ -22,6 +22,11 @@ export interface HydraCommandSpec {
   // path settles the originator via its session/prompt response and
   // renders echo + reply as synthetic chunks, emitting no turn frames.
   immediate?: boolean;
+  // Runs against the agent process itself, so even an immediate verb has
+  // to wait behind anything that is about to replace that process.
+  agentBound?: boolean;
+  // Replaces the agent process while it runs.
+  replacesAgent?: boolean;
 }
 
 export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
@@ -42,6 +47,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "workspace",
+    replacesAgent: true,
     name: "hydra workspace",
     argsHint:
       "<start [name] [--clean] | sync | merge | apply | stop | detach | clean [--deep] | discard | status>",
@@ -50,6 +56,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "cd",
+    replacesAgent: true,
     name: "hydra cd",
     argsHint: "<dir>",
     description:
@@ -64,6 +71,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "restart",
+    replacesAgent: true,
     name: "hydra restart",
     description:
       "Restart the agent with a fresh session/new while preserving conversation history (useful when the proxy has changed available models)",
@@ -77,12 +85,14 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "uncompact",
+    replacesAgent: true,
     name: "hydra uncompact",
     description:
       "Roll back the most recent compaction swap (only available immediately after a swap, before any new turns)",
   },
   {
     verb: "clear",
+    replacesAgent: true,
     name: "hydra clear",
     description:
       "Drop every turn of this conversation, this command included, and restart the agent with no context",
@@ -121,6 +131,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   {
     verb: "config",
     immediate: true,
+    agentBound: true,
     name: "hydra config",
     argsHint: "[<id> [<value>]]",
     description:

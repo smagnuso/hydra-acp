@@ -444,6 +444,13 @@ export interface CatLoopArgs {
   streamClient: StdinStreamClient;
 }
 
+// The daemon's echo of a slash command. cat shows replies, not what was typed.
+function isCommandEcho(update: unknown): boolean {
+  const meta = (update as { _meta?: Record<string, unknown> } | undefined)?._meta;
+  const hydra = meta?.["hydra-acp"] as { commandEcho?: unknown } | undefined;
+  return hydra?.commandEcho === true;
+}
+
 // The orchestration core. Pure-ish: takes injected I/O so a test can
 // drive it with a controlled stream + a fake stdin emitter and observe
 // what got written to stdout. The real runCat() wires it to process.*
@@ -588,6 +595,9 @@ export async function runCatLoop(args: CatLoopArgs): Promise<CatLoopResult> {
       return;
     }
     if (event.kind === "agent-text") {
+      if (isCommandEcho(update)) {
+        return;
+      }
       if (rawMode) {
         writeStdout(event.text);
       } else {
@@ -685,8 +695,9 @@ export async function runCatLoop(args: CatLoopArgs): Promise<CatLoopResult> {
         catPromptParams(sessionId, promptBlocks, opts),
       );
       // The turn's completion isn't our business in this mode, but an
-      // unhandled rejection would still take the process down.
-      response.catch(() => undefined);
+      // unhandled rejection would still take the process down. A command the
+      // daemon runs out-of-band is never queued, so its response is the ack.
+      response.catch(() => undefined).finally(waiter);
       firstChunkSent = true;
     } catch (err) {
       stderr(`hydra-acp cat: prompt failed: ${(err as Error).message}\n`);

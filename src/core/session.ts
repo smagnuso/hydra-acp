@@ -95,6 +95,7 @@ import {
 } from "./stream-buffer.js";
 import {
   HYDRA_COMMANDS,
+  type HydraCommandSpec,
   type AdvertisedCommand,
   type AdvertisedMode,
   type AdvertisedModel,
@@ -897,6 +898,7 @@ interface InternalQueueEntry {
   // emit no queue broadcasts, so without this an internal entry that
   // supersedes an unsolicited turn is unattributable after the fact.
   label: string;
+  replacesAgent: boolean;
   enqueuedAt: number;
   cancelled: boolean;
   task: () => Promise<unknown>;
@@ -1074,6 +1076,8 @@ export class Session {
   // (a slash command and a REST-driven uncompact, say), and the second
   // swap would then rotate the upstream out from under the first.
   private swapInFlight = false;
+  // True while swapInLoadedUpstream is moving onto a freshly loaded agent.
+  private reloadingUpstream = false;
   private readonly opencodeSummary = new OpencodeSummaryDetector();
   // True while applyModeChange / applyModelChange is executing. Guards
   // isQuiescedForSwap so a mode/model change that arrives mid-prompt
@@ -3113,6 +3117,18 @@ export class Session {
   // clients already have every one of those events, so forwarding them
   // would duplicate the conversation.
   private async swapInLoadedUpstream(
+    upstreamSessionId: string,
+    retireReason: string,
+  ): Promise<void> {
+    this.reloadingUpstream = true;
+    try {
+      await this.doSwapInLoadedUpstream(upstreamSessionId, retireReason);
+    } finally {
+      this.reloadingUpstream = false;
+    }
+  }
+
+  private async doSwapInLoadedUpstream(
     upstreamSessionId: string,
     retireReason: string,
   ): Promise<void> {
@@ -5891,6 +5907,12 @@ export class Session {
     if (busyForSlash) {
       const parsed = this.parseSlashPrompt((params.prompt ?? []) as unknown[]);
       if (parsed.intercepted) {
+        if (this.closing) {
+          throw withCode(
+            new Error("session is closing; new prompts cannot be accepted"),
+            JsonRpcErrorCodes.SessionClosing,
+          );
+        }
         const messageId = generateMessageId();
         if (this.isImmediateSlash(parsed)) {
           await this.runImmediateSlashCommand(parsed, messageId);
@@ -8272,11 +8294,27 @@ export class Session {
     isBareAlias: boolean;
   }): boolean {
     const w = parsed.slashFirstWord;
-    if (w === "/model" || w === "/mode" || w === "/sessions" || w === "/help") {
+    if (w === "/sessions" || w === "/help") {
       return true;
     }
+    if (w === "/model" || w === "/mode") {
+      return !this.agentReplacementAhead();
+    }
+    const spec = this.builtinSlashSpec(parsed);
+    if (spec?.immediate === true) {
+      return spec.agentBound !== true || !this.agentReplacementAhead();
+    }
+    return this.immediateExtensionTarget(parsed) !== undefined;
+  }
+
+  private builtinSlashSpec(parsed: {
+    promptText: string;
+    slashFirstWord: string;
+    bareWord: string;
+    isBareAlias: boolean;
+  }): HydraCommandSpec | undefined {
     let verb: string | undefined;
-    if (w === "/hydra") {
+    if (parsed.slashFirstWord === "/hydra") {
       verb = /^\S+/.exec(parsed.promptText.slice("/hydra".length).trim())?.[0];
     } else if (
       parsed.isBareAlias &&
@@ -8284,13 +8322,25 @@ export class Session {
     ) {
       verb = parsed.bareWord;
     }
-    if (
-      verb !== undefined &&
-      HYDRA_COMMANDS.some((c) => c.verb === verb && c.immediate === true)
-    ) {
+    return HYDRA_COMMANDS.find((c) => c.verb === verb);
+  }
+
+  // Whether the agent process is being replaced, or something running or
+  // queued will replace it. A model or mode change sent now would go to the
+  // outgoing process and be lost, or be recorded without the new one having it.
+  private agentReplacementAhead(): boolean {
+    if (this.swapInFlight || this.reloadingUpstream) {
       return true;
     }
-    return this.immediateExtensionTarget(parsed) !== undefined;
+    return [this.currentEntry, ...this.promptQueue].some((entry) => {
+      if (entry === undefined || entry.cancelled) {
+        return false;
+      }
+      if (entry.kind === "internal") {
+        return entry.replacesAgent;
+      }
+      return this.builtinSlashSpec(this.parseSlashPrompt(entry.prompt))?.replacesAgent === true;
+    });
   }
 
   // Resolve the parsed invocation to a registered extension verb that
@@ -8437,9 +8487,7 @@ export class Session {
           // The normal error path inside the dispatch emits its own
           // failure reply; only an uncaught throw lands here.
           dispatch.catch((err) => {
-            this.emitExtensionReply(
-              `${label} failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
+            this.emitDispatchFailure(label, err);
           });
           result = { stopReason: "end_turn" };
         }
@@ -8457,11 +8505,19 @@ export class Session {
     } catch (err) {
       // The originator gets the JSON-RPC error; everyone saw the echo, so
       // give them the outcome too.
-      this.emitExtensionReply(
-        `${parsed.slashFirstWord} failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      this.emitDispatchFailure(parsed.slashFirstWord, err);
       throw err;
     }
+  }
+
+  // Silent once closed: recording would recreate a deleted session's history.
+  private emitDispatchFailure(label: string, err: unknown): void {
+    if (this.closed) {
+      return;
+    }
+    this.emitExtensionReply(
+      `${label} failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 
   // Dispatch a /hydra <verb> [args] slash command typed in any client's
@@ -8525,7 +8581,7 @@ export class Session {
         case "priority":
           return this.runPriorityCommand(remainder);
         case "schedule":
-          return this.runScheduleSlashCommand(remainder);
+          return this.runScheduleSlashCommand(remainder, messageId);
         case "compact":
           return inline ? this.runCompactCommandInline(remainder) : this.runCompactCommand(remainder);
         case "uncompact":
@@ -8604,6 +8660,7 @@ export class Session {
     if (!entry) {
       return this.failExtensionCommand(
         `extension "${name}" is no longer connected`,
+        messageId,
       );
     }
     const m = remainder.match(/^(\S+)(?:\s+([\s\S]*))?$/);
@@ -8617,6 +8674,7 @@ export class Session {
       const verbs = entry.commands.map((c) => c.verb).join(", ");
       return this.failExtensionCommand(
         `/hydra ${name}${verb ? ` ${verb}` : ""}: unknown verb (known: ${verbs || "(none)"})`,
+        messageId,
       );
     }
     const params: Record<string, unknown> = {
@@ -8677,6 +8735,7 @@ export class Session {
     } catch (err) {
       return this.failExtensionCommand(
         `${name} ${verb}: ${(err as Error).message}`,
+        messageId,
       );
     } finally {
       if (messageId !== undefined && !wasCancelled) {
@@ -8736,9 +8795,10 @@ export class Session {
     return true;
   }
 
-  // A person reads the reply; a scheduled run has to record a failure.
-  private failExtensionCommand(text: string): unknown {
-    if (this.scheduledTurn) {
+  // A person reads the reply; a scheduled run has to record a failure. A
+  // command run out-of-band during a scheduled turn is still a person's.
+  private failExtensionCommand(text: string, messageId: string | undefined): unknown {
+    if (this.scheduledTurn && this.currentEntry?.messageId === messageId) {
       throw new Error(text);
     }
     return this.emitExtensionReply(text);
@@ -8756,7 +8816,10 @@ export class Session {
     return { stopReason: "end_turn" };
   }
 
-  private async runScheduleSlashCommand(args: string): Promise<unknown> {
+  private async runScheduleSlashCommand(
+    args: string,
+    messageId: string | undefined,
+  ): Promise<unknown> {
     try {
       if (!this.scheduleCommand) {
         throw new Error("scheduling is not available");
@@ -8768,7 +8831,7 @@ export class Session {
         ),
       );
     } catch (err) {
-      return this.failExtensionCommand((err as Error).message);
+      return this.failExtensionCommand((err as Error).message, messageId);
     }
   }
 
@@ -11465,6 +11528,9 @@ export class Session {
         kind: "internal",
         messageId: generateMessageId(),
         label,
+        replacesAgent:
+          label === "rewind" ||
+          HYDRA_COMMANDS.some((c) => c.verb === label && c.replacesAgent === true),
         enqueuedAt: Date.now(),
         cancelled: false,
         task,

@@ -911,6 +911,48 @@ describe("runCatLoop", () => {
     expect(h.stdout.join("")).toContain("/home/smagnuson");
   });
 
+  it("prints a slash command's reply without the daemon's echo of it", async () => {
+    const h = makeHarness();
+    const loopPromise = runCatLoop({
+      ...h.baseArgs,
+      stdinIsTty: true,
+      opts: { sessionId: "hydra_session_existing", prompt: "/hydra tag" },
+    });
+    await performAttachHandshake(h, "hydra_session_existing");
+    h.fakeStdin.end();
+    await h.waitForRequest("session/prompt");
+    for (const [text, extra] of [
+      ["\n» /hydra tag\n", { commandEcho: true }],
+      ["\nno tags\n", {}],
+    ] as const) {
+      h.emitSessionUpdate("hydra_session_existing", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+        _meta: { "hydra-acp": { synthetic: true, ...extra } },
+      });
+    }
+    h.respondToRequest("session/prompt", { stopReason: "end_turn" });
+    await loopPromise;
+    expect(h.stdout.join("")).toContain("no tags");
+    expect(h.stdout.join("")).not.toContain("»");
+  });
+
+  it("--no-wait takes the response as the ack when nothing is queued", async () => {
+    const h = makeHarness();
+    const started = Date.now();
+    const loopPromise = runCatLoop({
+      ...h.baseArgs,
+      stdinIsTty: true,
+      opts: { sessionId: "hydra_session_existing", prompt: "/hydra tag", noWait: true },
+    });
+    await performAttachHandshake(h, "hydra_session_existing");
+    h.fakeStdin.end();
+    await h.waitForRequest("session/prompt");
+    h.respondToRequest("session/prompt", { stopReason: "end_turn" });
+    await loopPromise;
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   // Peer-driven turn: we attached via --session while a TUI / Slack
   // client was driving the conversation. The daemon DOES broadcast
   // turn_complete to us in that case, and our notification handler

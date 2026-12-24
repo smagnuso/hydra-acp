@@ -5,6 +5,7 @@
 import type { Bundle } from "./bundle.js";
 import { mapUpdate, type RenderEvent } from "./render-update.js";
 import { stripHydraSessionPrefix } from "./session.js";
+import { moveSyntheticAfterMessage } from "./synthetic-chunks.js";
 import { lifetimeCostOf } from "./usage-collapse.js";
 
 export interface TranscriptOptions {
@@ -171,7 +172,7 @@ function applyWindow(
 
 function collectEvents(bundle: Bundle): TimedEvent[] {
   const out: TimedEvent[] = [];
-  for (const entry of bundle.history) {
+  for (const entry of moveSyntheticAfterMessage(bundle.history)) {
     if (entry.method !== "session/update") {
       continue;
     }

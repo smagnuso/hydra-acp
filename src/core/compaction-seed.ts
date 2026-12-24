@@ -15,6 +15,7 @@ import {
   extractContentText,
 } from "./history-transcript.js";
 import { sideNotice } from "./side-context.js";
+import { moveSyntheticAfterMessage } from "./synthetic-chunks.js";
 
 // Shared entry shape so callers that hold full HistoryEntry records can
 // pass them without casts.
@@ -349,10 +350,11 @@ type ClosedTurn = {
 // can render the open turn in its own section. Incomplete turns at the
 // start of the slice (agent activity without a preceding prompt) are
 // dropped.
-function extractTurns(history: HistoryEntryLike[]): {
+function extractTurns(rawHistory: HistoryEntryLike[]): {
   closed: ClosedTurn[];
   open: ClosedTurn | null;
 } {
+  const history = moveSyntheticAfterMessage(rawHistory);
   const closed: ClosedTurn[] = [];
   let currentTurn: ClosedTurn | null = null;
   // Args arrive on tool_call_update events that this walk skips, so the

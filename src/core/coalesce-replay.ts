@@ -1,4 +1,5 @@
 import type { HistoryEntry } from "./history-store.js";
+import { isSyntheticUpdate } from "./synthetic-chunks.js";
 
 // Reduce chatty chunk/update events from a replay buffer into the
 // minimal set that produces identical end state on consuming clients.
@@ -118,7 +119,7 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
       // A daemon line can land mid-message (an out-of-band command's echo
       // and reply). Merged, it would splice into the agent's text, or lend
       // its synthetic marker to the agent text after it.
-      if (isSynthetic(upd)) {
+      if (isSyntheticUpdate(upd)) {
         out.push(entry);
         chunkRun = null;
         continue;
@@ -203,12 +204,6 @@ function readUpdate(entry: HistoryEntry): Record<string, unknown> | undefined {
     return undefined;
   }
   return update as Record<string, unknown>;
-}
-
-function isSynthetic(update: Record<string, unknown>): boolean {
-  const meta = update._meta as Record<string, unknown> | undefined;
-  const hydra = meta?.["hydra-acp"] as { synthetic?: unknown } | undefined;
-  return hydra?.synthetic === true;
 }
 
 function isNonTextBlock(content: unknown): boolean {

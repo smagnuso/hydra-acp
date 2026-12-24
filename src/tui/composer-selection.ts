@@ -123,6 +123,10 @@ export class ComposerSelection {
 
   // False when the press missed the editor, leaving it for other handlers.
   press(cell: Cell): boolean {
+    // The last gesture's release may have gone elsewhere (its box closed).
+    this.anchor = null;
+    this.dragged = false;
+    this.multiClicked = false;
     if (!this.host.enabled()) {
       return false;
     }
@@ -131,8 +135,6 @@ export class ComposerSelection {
       return false;
     }
     this.anchor = anchor;
-    this.dragged = false;
-    this.multiClicked = false;
     this.clickCount = 1;
     this.granularity = "char";
     this.anchorWord = null;

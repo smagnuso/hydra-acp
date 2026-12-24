@@ -115,6 +115,15 @@ describe("ComposerSelection", () => {
     ]);
   });
 
+  it("drops a drag whose release never arrived on the next press elsewhere", () => {
+    const e = editor(LINES);
+    e.selection.press(e.at(0, 0));
+    e.selection.drag(e.at(0, 5));
+    expect(e.selection.press({ x: 3, y: 9 })).toBe(false);
+    expect(e.selection.pressed).toBe(false);
+    expect(e.copied).toEqual([]);
+  });
+
   it("ignores presses when disabled or off the editor", () => {
     expect(editor(LINES, { enabled: false }).selection.press({ x: 3, y: 10 })).toBe(false);
     expect(editor(LINES).selection.press({ x: 3, y: 9 })).toBe(false);
