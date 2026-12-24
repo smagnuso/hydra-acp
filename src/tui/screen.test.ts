@@ -3467,8 +3467,8 @@ describe("Screen block-click routing", () => {
 
   function promptSelectionText(screen: Screen): string {
     return (
-      screen as unknown as { getPromptSelectionText: () => string }
-    ).getPromptSelectionText();
+      screen as unknown as { composerSelection: { text: () => string } }
+    ).composerSelection.text();
   }
 
   it("press-drag-release over the composer selects buffer text", () => {

@@ -137,25 +137,18 @@ import {
   SHOW_CURSOR,
   writeControl,
 } from "./ansi.js";
+import {
+  ASCII_WORD_RE,
+  ComposerSelection,
+  copyAndReport,
+  DOUBLE_CLICK_MAX_DIST,
+  DOUBLE_CLICK_MAX_MS,
+} from "./composer-selection.js";
 
-// Maximum gap, in milliseconds, between two left-button presses on the
-// same cell that still counts as a double-click for word-snap selection.
-const DOUBLE_CLICK_MAX_MS = 500;
-// Same-cell tolerance for double-click: presses within this many cells
-// (Chebyshev distance) of the prior release still qualify. A strict 0
-// would defeat the gesture on terminals that wobble by a single column.
-const DOUBLE_CLICK_MAX_DIST = 1;
 // Grace period between the pointer leaving the composer's bottom rule and
 // the revealed help hints collapsing again. Long enough to cross the row
 // on the way somewhere else without the hints flickering.
 const HINT_HOVER_HIDE_MS = 700;
-// ASCII-word-character regex for double-click word snap. We deliberately
-// restrict to ASCII for this version (per spec), Unicode word boundary
-// expansion would require ICU or per-codepoint category tables. Hyphen
-// and colon are included so hyphenated / colon-joined identifiers
-// ("foo-bar", "state-of-the-art", "std::vector", "namespace:thing")
-// snap as a single word, matching what most terminals and editors do.
-const ASCII_WORD_RE = /[A-Za-z0-9_:\-]/;
 // Trailing / leading connector punctuation that we allow *inside* a word
 // but strip from the boundaries. A double-click on "note:" should still
 // select "note", and "foo-" at end of a sentence shouldn't grab the dash.
@@ -1308,52 +1301,28 @@ export class Screen {
   // Source line captured at triple-click press time; the fixed end that
   // a line-granularity drag always keeps fully selected.
   private selectionAnchorLineId: number | null = null;
-  // Composer-local mirror of the scrollback selection gesture: press,
-  // drag, and release over the prompt's own rows select a run of the
-  // composer's buffer text (see resolveCellToPromptOffset). Supports the
-  // same double-click-word / triple-click-line granularities as the
-  // scrollback (see promptSelectionGranularity), just against buffer
-  // rows/cols instead of source lines — the composer has no blocks to
-  // snap to, so there's no equivalent of the scrollback's link/file/
-  // session double-click dispatch.
-  private promptSelectionAnchor: { row: number; col: number } | null = null;
-  private promptSelectionDragStarted = false;
-  private promptSelection: {
-    startRow: number;
-    startCol: number;
-    endRow: number;
-    endCol: number;
-  } | null = null;
-  // Granularity a held-down composer drag extends by. Set on a double-
-  // click word-snap ("word") or triple-click line-select ("line") press,
-  // reset to "char" at the start of every press. Mirrors
-  // selectionGranularity for the scrollback gesture.
-  private promptSelectionGranularity: "char" | "word" | "line" = "char";
-  // Word bounds on the anchor row captured at double-click press time;
-  // the fixed end a word-granularity drag always keeps fully selected.
-  private promptSelectionAnchorWordBounds:
-    | { row: number; start: number; end: number }
-    | null = null;
-  // Buffer row captured at triple-click press time; the fixed end a
-  // line-granularity drag always keeps fully selected.
-  private promptSelectionAnchorLineRow: number | null = null;
-  // Set when a press is recognised as the second click of a double-click
-  // and the anchor lands on a word character, or as the third click
-  // (whole-line select). Causes release to finalize (copy) without
-  // requiring a drag. Mirrors doubleClickPending for the scrollback
-  // gesture.
-  private promptDoubleClickPending = false;
-  private promptPendingClickCount = 1;
-  // Chain state for the composer's multi-click gestures — mirrors
-  // lastLeftClick for the scrollback gesture, keyed by buffer row
-  // instead of source line id.
-  private promptLastLeftClick: {
-    x: number;
-    y: number;
-    t: number;
-    count: number;
-    row: number | null;
-  } | null = null;
+  private readonly composerSelection = new ComposerSelection({
+    enabled: () => this.inAppSelectionEnabled,
+    buffer: () => this.dispatcher.state().buffer,
+    geometry: () => {
+      const info = this.promptVisualLayout();
+      if (info === null) {
+        return null;
+      }
+      return {
+        top: info.top,
+        rows: info.layout.rendered,
+        width: this.term.width,
+        windowStart: info.layout.windowStart,
+        visualRows: info.visualRows,
+      };
+    },
+    repaint: () => this.syncedPartialRepaint(() => this.drawPrompt()),
+    copy: (text) => {
+      this.focus.noteOwnCopy();
+      copyAndReport(text, this.selectionClipboard, (message) => this.notify(message));
+    },
+  });
   // Timestamp + cell of the most recent left-button release, used to
   // decide whether the next press qualifies as a double-click.
   // Chain state for multi-click gestures. `count` reflects how many
@@ -1488,8 +1457,8 @@ export class Screen {
       if (this.selection !== null && events.length > 0) {
         this.clearSelection();
       }
-      if (this.promptSelection !== null && events.length > 0) {
-        this.clearPromptSelection();
+      if (this.composerSelection.active && events.length > 0) {
+        this.composerSelection.clear();
       }
       hostOnKey(events);
     };
@@ -4564,7 +4533,7 @@ export class Screen {
         return;
       }
       this.pressCell = cell;
-      if (cell !== null && this.handlePromptSelectionPress(cell)) {
+      if (cell !== null && this.composerSelection.press(cell)) {
         // Matches handleSelectionPress's own off-scrollback behavior:
         // a click outside the transcript breaks any pending scrollback
         // double/triple-click chain rather than leaving it to survive
@@ -4593,8 +4562,8 @@ export class Screen {
       }
     }
     if (name === "MOUSE_DRAG" && cell !== null) {
-      if (this.promptSelectionAnchor !== null) {
-        this.handlePromptSelectionDrag(cell);
+      if (this.composerSelection.pressed) {
+        this.composerSelection.drag(cell);
         return;
       }
       this.handleSelectionDrag(cell);
@@ -4630,8 +4599,8 @@ export class Screen {
       }
       const press = this.pressCell;
       this.pressCell = null;
-      if (this.promptSelectionAnchor !== null) {
-        this.handlePromptSelectionRelease(cell);
+      if (this.composerSelection.pressed) {
+        this.composerSelection.release(cell);
         return;
       }
       const selectionFinalize = this.inAppSelectionEnabled &&
@@ -8480,316 +8449,6 @@ export class Screen {
     return { top, layout, visualRows };
   }
 
-  // Map a 1-based terminal cell to a position in the composer's buffer
-  // (bufferIdx + code-unit offset), or null when the cell isn't over a
-  // painted composer row. Unlike resolveCellToSource, composer columns
-  // are plain code-unit indices — computePromptVisualRows itself treats
-  // the buffer as one-column-per-char, so there's no wide-char/ANSI
-  // offset math to redo here.
-  private resolveCellToPromptOffset(
-    x: number,
-    y: number,
-  ): { row: number; col: number } | null {
-    const info = this.promptVisualLayout();
-    if (info === null) {
-      return null;
-    }
-    const { top, layout, visualRows } = info;
-    const rowIdx = y - top;
-    if (rowIdx < 0 || rowIdx >= layout.rendered || x < 1 || x > this.term.width) {
-      return null;
-    }
-    const vr = visualRows[layout.windowStart + rowIdx];
-    if (!vr) {
-      return null;
-    }
-    const gutterWidth = 2; // "> " / "· " / two blank columns
-    const rowText = (this.dispatcher.state().buffer[vr.bufferIdx] ?? "").slice(
-      vr.startCol,
-      vr.endCol,
-    );
-    const colInSlice = columnToOffset(rowText, Math.max(0, x - 1 - gutterWidth));
-    return { row: vr.bufferIdx, col: vr.startCol + colInSlice };
-  }
-
-  private setPromptSelection(
-    a: { row: number; col: number },
-    b: { row: number; col: number },
-  ): void {
-    const before = a.row < b.row || (a.row === b.row && a.col <= b.col);
-    const start = before ? a : b;
-    const end = before ? b : a;
-    if (start.row === end.row && start.col === end.col) {
-      this.clearPromptSelection();
-      return;
-    }
-    const next = {
-      startRow: start.row,
-      startCol: start.col,
-      endRow: end.row,
-      endCol: end.col,
-    };
-    const cur = this.promptSelection;
-    if (
-      cur &&
-      cur.startRow === next.startRow &&
-      cur.startCol === next.startCol &&
-      cur.endRow === next.endRow &&
-      cur.endCol === next.endCol
-    ) {
-      return;
-    }
-    this.promptSelection = next;
-    this.syncedPartialRepaint(() => this.drawPrompt());
-  }
-
-  clearPromptSelection(): void {
-    if (this.promptSelection === null) {
-      return;
-    }
-    this.promptSelection = null;
-    this.syncedPartialRepaint(() => this.drawPrompt());
-  }
-
-  private getPromptSelectionText(): string {
-    if (this.promptSelection === null) {
-      return "";
-    }
-    const { startRow, startCol, endRow, endCol } = this.promptSelection;
-    const buffer = this.dispatcher.state().buffer;
-    if (startRow === endRow) {
-      return (buffer[startRow] ?? "").slice(startCol, endCol);
-    }
-    const parts: string[] = [(buffer[startRow] ?? "").slice(startCol)];
-    for (let r = startRow + 1; r < endRow; r++) {
-      parts.push(buffer[r] ?? "");
-    }
-    parts.push((buffer[endRow] ?? "").slice(0, endCol));
-    return parts.join("\n");
-  }
-
-  // ASCII word-boundary scan around the given buffer position. Walks
-  // left and right while ASCII_WORD_RE matches, returning the half-open
-  // range [start, end). Returns null when the row is empty or the
-  // character at the position isn't a word character — matching the
-  // scrollback's "double-click on whitespace/punctuation does nothing
-  // beyond a normal click" spec. Simpler than the scrollback's
-  // wordBoundsAt: composer text is always plain (no ANSI escapes, no
-  // URL-snap), so there's no clean/raw offset projection to do.
-  private promptWordBoundsAt(
-    pos: { row: number; col: number },
-  ): { start: number; end: number } | null {
-    const line = this.dispatcher.state().buffer[pos.row] ?? "";
-    if (line.length === 0) {
-      return null;
-    }
-    const idx = Math.max(0, Math.min(line.length - 1, pos.col));
-    if (!ASCII_WORD_RE.test(line[idx]!)) {
-      return null;
-    }
-    let start = idx;
-    while (start > 0 && ASCII_WORD_RE.test(line[start - 1]!)) {
-      start--;
-    }
-    let end = idx + 1;
-    while (end < line.length && ASCII_WORD_RE.test(line[end]!)) {
-      end++;
-    }
-    return { start, end };
-  }
-
-  private selectPromptWholeLine(row: number): void {
-    const line = this.dispatcher.state().buffer[row] ?? "";
-    this.setPromptSelection({ row, col: 0 }, { row, col: line.length });
-  }
-
-  // Word-granularity drag extension for a double-click-then-hold
-  // gesture. Mirrors extendWordSelectionToCell against buffer rows/cols.
-  private extendPromptWordSelectionTo(focus: { row: number; col: number }): void {
-    const bounds = this.promptSelectionAnchorWordBounds;
-    if (bounds === null) {
-      return;
-    }
-    const focusBeforeAnchor =
-      focus.row < bounds.row || (focus.row === bounds.row && focus.col < bounds.start);
-    const focusAfterAnchor =
-      focus.row > bounds.row || (focus.row === bounds.row && focus.col > bounds.end);
-    let start: { row: number; col: number } = { row: bounds.row, col: bounds.start };
-    let end: { row: number; col: number } = { row: bounds.row, col: bounds.end };
-    if (focusBeforeAnchor) {
-      const focusWord = this.promptWordBoundsAt(focus);
-      start = focusWord !== null ? { row: focus.row, col: focusWord.start } : focus;
-    } else if (focusAfterAnchor) {
-      const focusWord = this.promptWordBoundsAt(focus);
-      end = focusWord !== null ? { row: focus.row, col: focusWord.end } : focus;
-    }
-    this.setPromptSelection(start, end);
-  }
-
-  // Line-granularity drag extension for a triple-click-then-hold
-  // gesture. Mirrors extendLineSelectionToCell against buffer rows.
-  private extendPromptLineSelectionTo(focus: { row: number; col: number }): void {
-    const anchorRow = this.promptSelectionAnchorLineRow;
-    if (anchorRow === null) {
-      return;
-    }
-    const startRow = Math.min(anchorRow, focus.row);
-    const endRow = Math.max(anchorRow, focus.row);
-    const endLine = this.dispatcher.state().buffer[endRow] ?? "";
-    this.setPromptSelection(
-      { row: startRow, col: 0 },
-      { row: endRow, col: endLine.length },
-    );
-  }
-
-  // Press half of the composer's selection gesture. Returns false when
-  // the press didn't land on a composer row, so the caller falls through
-  // to the scrollback gesture instead. A second same-cell click within
-  // the double-click window snaps to the word under the pointer; a third
-  // selects the whole buffer row — same chain logic as
-  // handleSelectionPress, keyed by buffer row instead of source line id.
-  private handlePromptSelectionPress(cell: { x: number; y: number }): boolean {
-    if (!this.inAppSelectionEnabled) {
-      return false;
-    }
-    const anchor = this.resolveCellToPromptOffset(cell.x, cell.y);
-    if (anchor === null) {
-      return false;
-    }
-    this.promptSelectionAnchor = anchor;
-    this.promptSelectionDragStarted = false;
-    this.promptDoubleClickPending = false;
-    this.promptPendingClickCount = 1;
-    this.promptSelectionGranularity = "char";
-    this.promptSelectionAnchorWordBounds = null;
-    this.promptSelectionAnchorLineRow = null;
-    this.clearPromptSelection();
-    const now = Date.now();
-    const last = this.promptLastLeftClick;
-    const isChainCandidate =
-      last !== null &&
-      now - last.t <= DOUBLE_CLICK_MAX_MS &&
-      Math.abs(cell.x - last.x) <= DOUBLE_CLICK_MAX_DIST &&
-      Math.abs(cell.y - last.y) <= DOUBLE_CLICK_MAX_DIST &&
-      last.row !== null &&
-      last.row === anchor.row;
-    const isTripleClickCandidate =
-      isChainCandidate &&
-      last!.count === 2 &&
-      Math.abs(cell.x - last!.x) <= DOUBLE_CLICK_MAX_DIST &&
-      cell.y === last!.y;
-    if (isTripleClickCandidate) {
-      this.promptPendingClickCount = 3;
-      this.selectPromptWholeLine(anchor.row);
-      this.promptSelectionGranularity = "line";
-      this.promptSelectionAnchorLineRow = anchor.row;
-      this.promptDoubleClickPending = true;
-      return true;
-    }
-    const isDoubleClickCandidate = isChainCandidate && last!.count === 1;
-    if (isDoubleClickCandidate) {
-      this.promptPendingClickCount = 2;
-      const word = this.promptWordBoundsAt(anchor);
-      if (word !== null) {
-        this.setPromptSelection(
-          { row: anchor.row, col: word.start },
-          { row: anchor.row, col: word.end },
-        );
-        this.promptDoubleClickPending = true;
-        this.promptSelectionGranularity = "word";
-        this.promptSelectionAnchorWordBounds = {
-          row: anchor.row,
-          start: word.start,
-          end: word.end,
-        };
-      }
-      // Fall through when the click landed on whitespace/punctuation —
-      // handlePromptSelectionRelease still records count=2 below so a
-      // third same-cell press upgrades to whole-line-select above.
-    }
-    return true;
-  }
-
-  // Drag half of the gesture. Clamps the cell into the composer's own
-  // bounds so a drag that strays into the transcript or off the edge of
-  // the terminal still extends the selection to whichever composer row
-  // is nearest, rather than freezing or resolving to null.
-  private handlePromptSelectionDrag(cell: { x: number; y: number }): void {
-    if (this.promptSelectionAnchor === null) {
-      return;
-    }
-    const info = this.promptVisualLayout();
-    if (info === null) {
-      return;
-    }
-    const clampedX = Math.max(1, Math.min(this.term.width, cell.x));
-    const clampedY = Math.max(
-      info.top,
-      Math.min(info.top + info.layout.rendered - 1, cell.y),
-    );
-    const focus = this.resolveCellToPromptOffset(clampedX, clampedY);
-    if (focus === null) {
-      return;
-    }
-    this.promptSelectionDragStarted = true;
-    if (this.promptSelectionGranularity === "word") {
-      this.extendPromptWordSelectionTo(focus);
-    } else if (this.promptSelectionGranularity === "line") {
-      this.extendPromptLineSelectionTo(focus);
-    } else {
-      this.setPromptSelection(this.promptSelectionAnchor, focus);
-    }
-  }
-
-  private handlePromptSelectionRelease(cell: { x: number; y: number } | null): void {
-    const dragStarted = this.promptSelectionDragStarted;
-    const doubleClick = this.promptDoubleClickPending;
-    this.promptSelectionAnchor = null;
-    this.promptSelectionDragStarted = false;
-    this.promptDoubleClickPending = false;
-    if (cell !== null) {
-      const resolved = this.resolveCellToPromptOffset(cell.x, cell.y);
-      this.promptLastLeftClick = {
-        x: cell.x,
-        y: cell.y,
-        t: Date.now(),
-        count: this.promptPendingClickCount,
-        row: resolved?.row ?? null,
-      };
-    }
-    this.promptPendingClickCount = 1;
-    if (dragStarted || doubleClick) {
-      this.finalizePromptSelection();
-      return;
-    }
-    this.clearPromptSelection();
-  }
-
-  // Copy path for the composer selection — same clipboard target and
-  // notify() feedback as finalizeSelection uses for the transcript.
-  private finalizePromptSelection(): void {
-    const text = this.getPromptSelectionText();
-    if (text.length === 0) {
-      return;
-    }
-    this.focus.noteOwnCopy();
-    void writeClipboard(text, { target: this.selectionClipboard }).then(
-      (result) => {
-        if (result.ok) {
-          const chars = text.length;
-          this.notify(
-            `copied ${chars} char${chars === 1 ? "" : "s"} to clipboard`,
-          );
-        } else {
-          this.notify(`clipboard copy failed: ${result.reason}`);
-        }
-      },
-      (err) => {
-        this.notify(`clipboard copy failed: ${(err as Error).message}`);
-      },
-    );
-  }
-
   private drawPrompt(): void {
     // A modal's click region is only live while it is the modal actually
     // on screen; a higher-precedence one stales it.
@@ -8855,25 +8514,10 @@ export class Screen {
         }
         slice = (state.buffer[vr.bufferIdx] ?? "").slice(vr.startCol, vr.endCol);
       }
-      // Overlap of the active composer selection with this visual row,
-      // as a [selStart, selEnd) range local to `slice`. -1 means no
-      // overlap. Folded into `sig` so toggling/moving the selection
-      // repaints the row even when its text hasn't changed.
-      let selStart = -1;
-      let selEnd = -1;
-      if (vr && this.promptSelection !== null) {
-        const sel = this.promptSelection;
-        if (vr.bufferIdx >= sel.startRow && vr.bufferIdx <= sel.endRow) {
-          const rowSelStart = vr.bufferIdx === sel.startRow ? sel.startCol : vr.startCol;
-          const rowSelEnd = vr.bufferIdx === sel.endRow ? sel.endCol : vr.endCol;
-          const s = Math.max(rowSelStart, vr.startCol);
-          const e = Math.min(rowSelEnd, vr.endCol);
-          if (e > s) {
-            selStart = s - vr.startCol;
-            selEnd = e - vr.startCol;
-          }
-        }
-      }
+      // -1 means unselected. Part of `sig` so a moved selection repaints.
+      const selected = vr ? this.composerSelection.rowRange(vr) : null;
+      const selStart = selected?.start ?? -1;
+      const selEnd = selected?.end ?? -1;
       const sig = vr
         ? `prompt|${this.term.width}|${gutter}|${slice}|${selStart}:${selEnd}`
         : `prompt|${this.term.width}|empty`;

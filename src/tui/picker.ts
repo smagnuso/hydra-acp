@@ -127,7 +127,7 @@ import {
   type InstallStatusSink,
 } from "./install-status.js";
 import { nextGraphemeOffset, padEndWidth, textWidth, truncateEndWidth } from "../core/width.js";
-import { columnToOffset } from "./column-mapping.js";
+import { ComposerSelection, copyAndReport } from "./composer-selection.js";
 
 export type PickerResult =
   | {
@@ -635,12 +635,6 @@ export async function pickSession(
     history: [],
     collapsePastes: false,
   });
-  let findSelection: {
-    startRow: number;
-    startCol: number;
-    endRow: number;
-    endCol: number;
-  } | null = null;
   let findResults: SessionHits[] = [];
   let findTruncated = false;
   let findSelectedIdx = 0;
@@ -790,36 +784,44 @@ export async function pickSession(
   const inAppSelectionEnabled = resolveInAppSelection(opts.config);
   const selectionClipboardTarget: ClipboardTarget =
     opts.config.tui.selectionClipboard;
-  // Press/drag/release state for click-drag text selection over the
-  // composer's own rows, extracted straight from the composer's buffer —
-  // mirrors Screen's promptSelection* fields for the live-session
-  // composer, including double-click-word / triple-click-line
-  // granularity (see promptSelectionGranularity).
-  let promptSelectionAnchor: { row: number; col: number } | null = null;
-  let promptSelectionDragStarted = false;
-  let promptSelection: {
-    startRow: number;
-    startCol: number;
-    endRow: number;
-    endCol: number;
-  } | null = null;
-  let promptSelectionGranularity: "char" | "word" | "line" = "char";
-  let promptSelectionAnchorWordBounds:
-    | { row: number; start: number; end: number }
-    | null = null;
-  let promptSelectionAnchorLineRow: number | null = null;
-  let promptDoubleClickPending = false;
-  let promptPendingClickCount = 1;
-  let promptLastLeftClick: {
-    x: number;
-    y: number;
-    t: number;
-    count: number;
-    row: number | null;
-  } | null = null;
-  const PROMPT_DOUBLE_CLICK_MAX_MS = 500;
-  const PROMPT_DOUBLE_CLICK_MAX_DIST = 1;
-  const PROMPT_ASCII_WORD_RE = /[A-Za-z0-9_:\-]/;
+  const copyToClipboard = (text: string, report: (message: string) => void): void => {
+    focusTracker.noteOwnCopy();
+    copyAndReport(text, selectionClipboardTarget, report);
+  };
+  const composerSelection = new ComposerSelection({
+    enabled: () => inAppSelectionEnabled,
+    buffer: () => composer.state().buffer,
+    geometry: () => ({
+      top: startRow + 1,
+      rows: composerRows,
+      width: termWidth,
+      windowStart: composerWindowStart,
+      visualRows: composerVisualRows,
+    }),
+    repaint: () => repaintComposerBody(),
+    copy: (text) => {
+      copyToClipboard(text, (message) => {
+        composerHint = message;
+        repaintComposerStatus();
+      });
+    },
+  });
+  const findSelection = new ComposerSelection({
+    enabled: () => inAppSelectionEnabled,
+    buffer: () => findComposer.state().buffer,
+    geometry: () => ({
+      top: 2,
+      rows: findBoxRows,
+      width: termWidth,
+      windowStart: findBoxWindowStart,
+      visualRows: findVisualRows,
+    }),
+    repaint: () => repaintFindBoxChrome(),
+    copy: (text) => {
+      focusTracker.noteOwnCopy();
+      void writeClipboard(text, { target: selectionClipboardTarget });
+    },
+  });
 
   // All layout state — recomputed on initial paint AND on every resize.
   let termHeight = readTermHeight(term);
@@ -1182,33 +1184,6 @@ export async function pickSession(
     );
   };
 
-  // Overlap of the active composer selection with visual row `visualIdx`,
-  // as a [start, end) range local to that row's slice. Null when the
-  // selection doesn't touch this row.
-  const composerSelectionRangeFor = (
-    visualIdx: number,
-  ): { start: number; end: number } | null => {
-    if (promptSelection === null) {
-      return null;
-    }
-    const vr = composerVisualRows[visualIdx];
-    if (!vr) {
-      return null;
-    }
-    const sel = promptSelection;
-    if (vr.bufferIdx < sel.startRow || vr.bufferIdx > sel.endRow) {
-      return null;
-    }
-    const rowSelStart = vr.bufferIdx === sel.startRow ? sel.startCol : vr.startCol;
-    const rowSelEnd = vr.bufferIdx === sel.endRow ? sel.endCol : vr.endCol;
-    const s = Math.max(rowSelStart, vr.startCol);
-    const e = Math.min(rowSelEnd, vr.endCol);
-    if (e <= s) {
-      return null;
-    }
-    return { start: s - vr.startCol, end: e - vr.startCol };
-  };
-
   // One visual row of the composer body. Focused: border glyphs in
   // `box-border-focused`, content plain. Unfocused: plain borders.
   const paintComposerBodyRow = (visualIdx: number): void => {
@@ -1216,7 +1191,8 @@ export async function pickSession(
     const slice = composerSliceAt(visualIdx);
     const padWidth = Math.max(0, inner - 1 - textWidth(slice));
     const pad = " ".repeat(padWidth);
-    const selRange = composerSelectionRangeFor(visualIdx);
+    const vr = composerVisualRows[visualIdx];
+    const selRange = vr ? composerSelection.rowRange(vr) : null;
     const paintBody = (): void => {
       if (selRange === null) {
         paint(term, "content", ` ${slice}${pad}`);
@@ -1454,297 +1430,6 @@ export async function pickSession(
     term.moveTo(col, composerBodyRow(visualOffset));
   };
 
-  // Map a 1-based terminal cell to a position in the composer's buffer
-  // (bufferIdx + code-unit offset), or null when the cell isn't over a
-  // painted composer body row. Same "column 1 is border, column 2 is
-  // pad, column 3 is first content column" convention placeComposerCursor
-  // uses; composePromptVisualRows treats the buffer as one-column-per-
-  // char, so there's no wide-char/ANSI offset math to redo here.
-  const resolveCellToComposerOffset = (
-    x: number,
-    y: number,
-  ): { row: number; col: number } | null => {
-    const rowOffset = y - (startRow + 1);
-    if (rowOffset < 0 || rowOffset >= composerRows) {
-      return null;
-    }
-    const vr = composerVisualRows[composerWindowStart + rowOffset];
-    if (!vr) {
-      return null;
-    }
-    const rowText = (composer.state().buffer[vr.bufferIdx] ?? "").slice(
-      vr.startCol,
-      vr.endCol,
-    );
-    const colInSlice = columnToOffset(rowText, Math.max(0, x - 3));
-    return { row: vr.bufferIdx, col: vr.startCol + colInSlice };
-  };
-
-  const clearComposerSelection = (): void => {
-    if (promptSelection === null) {
-      return;
-    }
-    promptSelection = null;
-    repaintComposerBody();
-  };
-
-  const setComposerSelection = (
-    a: { row: number; col: number },
-    b: { row: number; col: number },
-  ): void => {
-    const before = a.row < b.row || (a.row === b.row && a.col <= b.col);
-    const start = before ? a : b;
-    const end = before ? b : a;
-    if (start.row === end.row && start.col === end.col) {
-      clearComposerSelection();
-      return;
-    }
-    const next = {
-      startRow: start.row,
-      startCol: start.col,
-      endRow: end.row,
-      endCol: end.col,
-    };
-    const cur = promptSelection;
-    if (
-      cur &&
-      cur.startRow === next.startRow &&
-      cur.startCol === next.startCol &&
-      cur.endRow === next.endRow &&
-      cur.endCol === next.endCol
-    ) {
-      return;
-    }
-    promptSelection = next;
-    repaintComposerBody();
-  };
-
-  const getComposerSelectionText = (): string => {
-    if (promptSelection === null) {
-      return "";
-    }
-    const { startRow, startCol, endRow, endCol } = promptSelection;
-    const buffer = composer.state().buffer;
-    if (startRow === endRow) {
-      return (buffer[startRow] ?? "").slice(startCol, endCol);
-    }
-    const parts: string[] = [(buffer[startRow] ?? "").slice(startCol)];
-    for (let r = startRow + 1; r < endRow; r++) {
-      parts.push(buffer[r] ?? "");
-    }
-    parts.push((buffer[endRow] ?? "").slice(0, endCol));
-    return parts.join("\n");
-  };
-
-  // Copy path for the composer selection — same clipboard target as the
-  // live-session composer's selection, feedback surfaces through the
-  // same one-line composerHint status row completion hints use (and
-  // clears the same way, on the next composer keystroke).
-  const finalizeComposerSelection = (): void => {
-    const text = getComposerSelectionText();
-    if (text.length === 0) {
-      return;
-    }
-    focusTracker.noteOwnCopy();
-    void writeClipboard(text, { target: selectionClipboardTarget }).then(
-      (result) => {
-        const chars = text.length;
-        composerHint = result.ok
-          ? `copied ${chars} char${chars === 1 ? "" : "s"} to clipboard`
-          : `clipboard copy failed: ${result.reason}`;
-        repaintComposerStatus();
-      },
-      (err) => {
-        composerHint = `clipboard copy failed: ${(err as Error).message}`;
-        repaintComposerStatus();
-      },
-    );
-  };
-
-  // ASCII word-boundary scan around the given buffer position — mirrors
-  // Screen's promptWordBoundsAt. Returns null on an empty row or when the
-  // position isn't over a word character (double-click on whitespace/
-  // punctuation does nothing beyond a normal click).
-  const composerWordBoundsAt = (
-    pos: { row: number; col: number },
-  ): { start: number; end: number } | null => {
-    const line = composer.state().buffer[pos.row] ?? "";
-    if (line.length === 0) {
-      return null;
-    }
-    const idx = Math.max(0, Math.min(line.length - 1, pos.col));
-    if (!PROMPT_ASCII_WORD_RE.test(line[idx]!)) {
-      return null;
-    }
-    let start = idx;
-    while (start > 0 && PROMPT_ASCII_WORD_RE.test(line[start - 1]!)) {
-      start--;
-    }
-    let end = idx + 1;
-    while (end < line.length && PROMPT_ASCII_WORD_RE.test(line[end]!)) {
-      end++;
-    }
-    return { start, end };
-  };
-
-  const selectComposerWholeLine = (row: number): void => {
-    const line = composer.state().buffer[row] ?? "";
-    setComposerSelection({ row, col: 0 }, { row, col: line.length });
-  };
-
-  // Word-granularity drag extension for a double-click-then-hold
-  // gesture — mirrors Screen's extendPromptWordSelectionTo.
-  const extendComposerWordSelectionTo = (focus: { row: number; col: number }): void => {
-    const bounds = promptSelectionAnchorWordBounds;
-    if (bounds === null) {
-      return;
-    }
-    const focusBeforeAnchor =
-      focus.row < bounds.row || (focus.row === bounds.row && focus.col < bounds.start);
-    const focusAfterAnchor =
-      focus.row > bounds.row || (focus.row === bounds.row && focus.col > bounds.end);
-    let start: { row: number; col: number } = { row: bounds.row, col: bounds.start };
-    let end: { row: number; col: number } = { row: bounds.row, col: bounds.end };
-    if (focusBeforeAnchor) {
-      const focusWord = composerWordBoundsAt(focus);
-      start = focusWord !== null ? { row: focus.row, col: focusWord.start } : focus;
-    } else if (focusAfterAnchor) {
-      const focusWord = composerWordBoundsAt(focus);
-      end = focusWord !== null ? { row: focus.row, col: focusWord.end } : focus;
-    }
-    setComposerSelection(start, end);
-  };
-
-  // Line-granularity drag extension for a triple-click-then-hold
-  // gesture — mirrors Screen's extendPromptLineSelectionTo.
-  const extendComposerLineSelectionTo = (focus: { row: number; col: number }): void => {
-    const anchorRow = promptSelectionAnchorLineRow;
-    if (anchorRow === null) {
-      return;
-    }
-    const startRow = Math.min(anchorRow, focus.row);
-    const endRow = Math.max(anchorRow, focus.row);
-    const endLine = composer.state().buffer[endRow] ?? "";
-    setComposerSelection({ row: startRow, col: 0 }, { row: endRow, col: endLine.length });
-  };
-
-  // Press half of the composer's selection gesture. No-op when the
-  // press didn't land on a composer row or the feature is off. A second
-  // same-cell click within the double-click window snaps to the word
-  // under the pointer; a third selects the whole buffer row — mirrors
-  // Screen's handlePromptSelectionPress chain logic.
-  const handleComposerSelectionPress = (cell: { x: number; y: number }): void => {
-    if (!inAppSelectionEnabled) {
-      return;
-    }
-    const anchor = resolveCellToComposerOffset(cell.x, cell.y);
-    if (anchor === null) {
-      return;
-    }
-    promptSelectionAnchor = anchor;
-    promptSelectionDragStarted = false;
-    promptDoubleClickPending = false;
-    promptPendingClickCount = 1;
-    promptSelectionGranularity = "char";
-    promptSelectionAnchorWordBounds = null;
-    promptSelectionAnchorLineRow = null;
-    clearComposerSelection();
-    const now = Date.now();
-    const last = promptLastLeftClick;
-    const isChainCandidate =
-      last !== null &&
-      now - last.t <= PROMPT_DOUBLE_CLICK_MAX_MS &&
-      Math.abs(cell.x - last.x) <= PROMPT_DOUBLE_CLICK_MAX_DIST &&
-      Math.abs(cell.y - last.y) <= PROMPT_DOUBLE_CLICK_MAX_DIST &&
-      last.row !== null &&
-      last.row === anchor.row;
-    const isTripleClickCandidate =
-      isChainCandidate &&
-      last!.count === 2 &&
-      Math.abs(cell.x - last!.x) <= PROMPT_DOUBLE_CLICK_MAX_DIST &&
-      cell.y === last!.y;
-    if (isTripleClickCandidate) {
-      promptPendingClickCount = 3;
-      selectComposerWholeLine(anchor.row);
-      promptSelectionGranularity = "line";
-      promptSelectionAnchorLineRow = anchor.row;
-      promptDoubleClickPending = true;
-      return;
-    }
-    const isDoubleClickCandidate = isChainCandidate && last!.count === 1;
-    if (isDoubleClickCandidate) {
-      promptPendingClickCount = 2;
-      const word = composerWordBoundsAt(anchor);
-      if (word !== null) {
-        setComposerSelection(
-          { row: anchor.row, col: word.start },
-          { row: anchor.row, col: word.end },
-        );
-        promptDoubleClickPending = true;
-        promptSelectionGranularity = "word";
-        promptSelectionAnchorWordBounds = {
-          row: anchor.row,
-          start: word.start,
-          end: word.end,
-        };
-      }
-      // Fall through when the click landed on whitespace/punctuation —
-      // handleComposerSelectionRelease still records count=2 below so a
-      // third same-cell press upgrades to whole-line-select above.
-    }
-  };
-
-  // Drag half of the gesture. Clamps the cell into the composer body's
-  // own row/column bounds so a drag that strays outside the box still
-  // extends the selection to whichever composer row is nearest, rather
-  // than freezing or resolving to null.
-  const handleComposerSelectionDrag = (cell: { x: number; y: number }): void => {
-    if (promptSelectionAnchor === null) {
-      return;
-    }
-    const clampedX = Math.max(1, Math.min(termWidth, cell.x));
-    const clampedY = Math.max(
-      startRow + 1,
-      Math.min(startRow + composerRows, cell.y),
-    );
-    const focus = resolveCellToComposerOffset(clampedX, clampedY);
-    if (focus === null) {
-      return;
-    }
-    promptSelectionDragStarted = true;
-    if (promptSelectionGranularity === "word") {
-      extendComposerWordSelectionTo(focus);
-    } else if (promptSelectionGranularity === "line") {
-      extendComposerLineSelectionTo(focus);
-    } else {
-      setComposerSelection(promptSelectionAnchor, focus);
-    }
-  };
-
-  const handleComposerSelectionRelease = (cell: { x: number; y: number } | null): void => {
-    const dragStarted = promptSelectionDragStarted;
-    const doubleClick = promptDoubleClickPending;
-    promptSelectionAnchor = null;
-    promptSelectionDragStarted = false;
-    promptDoubleClickPending = false;
-    if (cell !== null) {
-      const resolved = resolveCellToComposerOffset(cell.x, cell.y);
-      promptLastLeftClick = {
-        x: cell.x,
-        y: cell.y,
-        t: Date.now(),
-        count: promptPendingClickCount,
-        row: resolved?.row ?? null,
-      };
-    }
-    promptPendingClickCount = 1;
-    if (dragStarted || doubleClick) {
-      finalizeComposerSelection();
-      return;
-    }
-    clearComposerSelection();
-  };
-
   // Sigs for the row-painter cache. Each must include every variable
   // input that affects the row's visible output; identical sig means
   // identical bytes so paintRow can short-circuit.
@@ -1769,7 +1454,8 @@ export async function pickSession(
     return "blank";
   };
   const composerBodySig = (visualIdx: number): string => {
-    const sel = composerSelectionRangeFor(visualIdx);
+    const vr = composerVisualRows[visualIdx];
+    const sel = vr ? composerSelection.rowRange(vr) : null;
     const selSig = sel === null ? "" : `${sel.start}:${sel.end}`;
     return `cbb|${composerFocusFlag()}|${composerBoxInner()}|${composerSliceAt(visualIdx)}|${selSig}`;
   };
@@ -1952,27 +1638,6 @@ export async function pickSession(
     findBoxCursorVisualCol = layout.cursorVisualCol;
   };
 
-  const findSelectionRangeFor = (
-    visualIdx: number,
-  ): { start: number; end: number } | null => {
-    const sel = findSelection;
-    const vr = findVisualRows[visualIdx];
-    if (sel === null || !vr) {
-      return null;
-    }
-    if (vr.bufferIdx < sel.startRow || vr.bufferIdx > sel.endRow) {
-      return null;
-    }
-    const rowSelStart = vr.bufferIdx === sel.startRow ? sel.startCol : vr.startCol;
-    const rowSelEnd = vr.bufferIdx === sel.endRow ? sel.endCol : vr.endCol;
-    const s = Math.max(rowSelStart, vr.startCol);
-    const e = Math.min(rowSelEnd, vr.endCol);
-    if (e <= s) {
-      return null;
-    }
-    return { start: s - vr.startCol, end: e - vr.startCol };
-  };
-
   const paintFindBoxBodyRow = (visualIdx: number, focused: boolean): void => {
     termWidth = readTermWidth(term);
     const inner = Math.max(2, termWidth - 3);
@@ -1986,7 +1651,7 @@ export async function pickSession(
     }
     const padWidth = Math.max(0, inner - 1 - textWidth(slice));
     const pad = " ".repeat(padWidth);
-    const selRange = findSelectionRangeFor(visualIdx);
+    const selRange = vr ? findSelection.rowRange(vr) : null;
     const paintBody = (): void => {
       if (selRange === null) {
         paint(term, "content", ` ${slice}${pad}`);
@@ -2065,14 +1730,6 @@ export async function pickSession(
       term.moveTo(findBoxCursorCol(), findBoxCursorScreenRow());
       term.hideCursor(false);
     });
-  };
-
-  const clearFindSelection = (): void => {
-    if (findSelection === null) {
-      return;
-    }
-    findSelection = null;
-    repaintFindBoxChrome();
   };
 
   // Snippet indent on the result's second row ("    " before the prefix).
@@ -2346,7 +2003,7 @@ export async function pickSession(
   // input box is focused.
   const feedFindPaste = (text: string): void => {
     const prevRows = findBoxRows;
-    findSelection = null;
+    findSelection.discard();
     findComposer.feed({ type: "paste", text });
     computeFindBoxLayout();
     if (findBoxRows !== prevRows) {
@@ -3101,11 +2758,11 @@ export async function pickSession(
       resetAutoRefresh();
       // Spec (matches Screen's live-session composer): any keystroke
       // dismisses a lingering composer selection before it's acted on.
-      if (promptSelection !== null) {
-        clearComposerSelection();
+      if (composerSelection.active) {
+        composerSelection.clear();
       }
-      if (findSelection !== null) {
-        clearFindSelection();
+      if (findSelection.active) {
+        findSelection.clear();
       }
       if (data?.isCharacter && !chordMatcher.completes(name)) {
         // A stray chord prefix must not eat the character typed right
@@ -4389,234 +4046,6 @@ export async function pickSession(
       // on the same cell as the press.
       let findPressCell: { x: number; y: number } | null = null;
 
-      const resolveCellToFindOffset = (
-        x: number,
-        y: number,
-      ): { row: number; col: number } | null => {
-        const rowOffset = y - 2;
-        if (rowOffset < 0 || rowOffset >= findBoxRows) {
-          return null;
-        }
-        const vr = findVisualRows[findBoxWindowStart + rowOffset];
-        if (!vr) {
-          return null;
-        }
-        const rowText = (findComposer.state().buffer[vr.bufferIdx] ?? "").slice(
-          vr.startCol,
-          vr.endCol,
-        );
-        const colInSlice = columnToOffset(rowText, Math.max(0, x - 3));
-        return { row: vr.bufferIdx, col: vr.startCol + colInSlice };
-      };
-
-      const setFindSelection = (
-        a: { row: number; col: number },
-        b: { row: number; col: number },
-      ): void => {
-        const before = a.row < b.row || (a.row === b.row && a.col <= b.col);
-        const start = before ? a : b;
-        const end = before ? b : a;
-        if (start.row === end.row && start.col === end.col) {
-          clearFindSelection();
-          return;
-        }
-        const cur = findSelection;
-        if (
-          cur &&
-          cur.startRow === start.row &&
-          cur.startCol === start.col &&
-          cur.endRow === end.row &&
-          cur.endCol === end.col
-        ) {
-          return;
-        }
-        findSelection = {
-          startRow: start.row,
-          startCol: start.col,
-          endRow: end.row,
-          endCol: end.col,
-        };
-        repaintFindBoxChrome();
-      };
-
-      const findSelectionText = (): string => {
-        const sel = findSelection;
-        if (sel === null) {
-          return "";
-        }
-        const buffer = findComposer.state().buffer;
-        if (sel.startRow === sel.endRow) {
-          return (buffer[sel.startRow] ?? "").slice(sel.startCol, sel.endCol);
-        }
-        const parts: string[] = [(buffer[sel.startRow] ?? "").slice(sel.startCol)];
-        for (let r = sel.startRow + 1; r < sel.endRow; r++) {
-          parts.push(buffer[r] ?? "");
-        }
-        parts.push((buffer[sel.endRow] ?? "").slice(0, sel.endCol));
-        return parts.join("\n");
-      };
-
-      const findWordBoundsAt = (
-        pos: { row: number; col: number },
-      ): { start: number; end: number } | null => {
-        const line = findComposer.state().buffer[pos.row] ?? "";
-        if (line.length === 0) {
-          return null;
-        }
-        const idx = Math.max(0, Math.min(line.length - 1, pos.col));
-        if (!PROMPT_ASCII_WORD_RE.test(line[idx]!)) {
-          return null;
-        }
-        let start = idx;
-        while (start > 0 && PROMPT_ASCII_WORD_RE.test(line[start - 1]!)) {
-          start--;
-        }
-        let end = idx + 1;
-        while (end < line.length && PROMPT_ASCII_WORD_RE.test(line[end]!)) {
-          end++;
-        }
-        return { start, end };
-      };
-
-      const selectFindWholeLine = (row: number): void => {
-        const line = findComposer.state().buffer[row] ?? "";
-        setFindSelection({ row, col: 0 }, { row, col: line.length });
-      };
-
-      const handleFindSelectionPress = (cell: { x: number; y: number }): void => {
-        if (!inAppSelectionEnabled) {
-          return;
-        }
-        const anchor = resolveCellToFindOffset(cell.x, cell.y);
-        if (anchor === null) {
-          return;
-        }
-        promptSelectionAnchor = anchor;
-        promptSelectionDragStarted = false;
-        promptDoubleClickPending = false;
-        promptPendingClickCount = 1;
-        promptSelectionGranularity = "char";
-        promptSelectionAnchorWordBounds = null;
-        promptSelectionAnchorLineRow = null;
-        clearFindSelection();
-        const now = Date.now();
-        const last = promptLastLeftClick;
-        const isChainCandidate =
-          last !== null &&
-          now - last.t <= PROMPT_DOUBLE_CLICK_MAX_MS &&
-          Math.abs(cell.x - last.x) <= PROMPT_DOUBLE_CLICK_MAX_DIST &&
-          Math.abs(cell.y - last.y) <= PROMPT_DOUBLE_CLICK_MAX_DIST &&
-          last.row !== null &&
-          last.row === anchor.row;
-        if (
-          isChainCandidate &&
-          last!.count === 2 &&
-          Math.abs(cell.x - last!.x) <= PROMPT_DOUBLE_CLICK_MAX_DIST &&
-          cell.y === last!.y
-        ) {
-          promptPendingClickCount = 3;
-          selectFindWholeLine(anchor.row);
-          promptSelectionGranularity = "line";
-          promptSelectionAnchorLineRow = anchor.row;
-          promptDoubleClickPending = true;
-          return;
-        }
-        if (isChainCandidate && last!.count === 1) {
-          promptPendingClickCount = 2;
-          const word = findWordBoundsAt(anchor);
-          if (word !== null) {
-            setFindSelection(
-              { row: anchor.row, col: word.start },
-              { row: anchor.row, col: word.end },
-            );
-            promptDoubleClickPending = true;
-            promptSelectionGranularity = "word";
-            promptSelectionAnchorWordBounds = {
-              row: anchor.row,
-              start: word.start,
-              end: word.end,
-            };
-          }
-        }
-      };
-
-      const handleFindSelectionDrag = (cell: { x: number; y: number }): void => {
-        if (promptSelectionAnchor === null) {
-          return;
-        }
-        const focus = resolveCellToFindOffset(
-          Math.max(1, Math.min(termWidth, cell.x)),
-          Math.max(2, Math.min(1 + findBoxRows, cell.y)),
-        );
-        if (focus === null) {
-          return;
-        }
-        promptSelectionDragStarted = true;
-        if (promptSelectionGranularity === "word") {
-          const bounds = promptSelectionAnchorWordBounds;
-          if (bounds === null) {
-            return;
-          }
-          const focusBefore =
-            focus.row < bounds.row ||
-            (focus.row === bounds.row && focus.col < bounds.start);
-          const focusAfter =
-            focus.row > bounds.row ||
-            (focus.row === bounds.row && focus.col > bounds.end);
-          let start = { row: bounds.row, col: bounds.start };
-          let end = { row: bounds.row, col: bounds.end };
-          if (focusBefore) {
-            const w = findWordBoundsAt(focus);
-            start = w !== null ? { row: focus.row, col: w.start } : focus;
-          } else if (focusAfter) {
-            const w = findWordBoundsAt(focus);
-            end = w !== null ? { row: focus.row, col: w.end } : focus;
-          }
-          setFindSelection(start, end);
-        } else if (promptSelectionGranularity === "line") {
-          const anchorRow = promptSelectionAnchorLineRow;
-          if (anchorRow === null) {
-            return;
-          }
-          const endRow = Math.max(anchorRow, focus.row);
-          const endLine = findComposer.state().buffer[endRow] ?? "";
-          setFindSelection(
-            { row: Math.min(anchorRow, focus.row), col: 0 },
-            { row: endRow, col: endLine.length },
-          );
-        } else {
-          setFindSelection(promptSelectionAnchor, focus);
-        }
-      };
-
-      // Returns true when the release completed a selection gesture (not a plain click).
-      const handleFindSelectionRelease = (cell: { x: number; y: number }): boolean => {
-        const dragStarted = promptSelectionDragStarted;
-        const doubleClick = promptDoubleClickPending;
-        promptSelectionAnchor = null;
-        promptSelectionDragStarted = false;
-        promptDoubleClickPending = false;
-        const resolved = resolveCellToFindOffset(cell.x, cell.y);
-        promptLastLeftClick = {
-          x: cell.x,
-          y: cell.y,
-          t: Date.now(),
-          count: promptPendingClickCount,
-          row: resolved?.row ?? null,
-        };
-        promptPendingClickCount = 1;
-        if (!dragStarted && !doubleClick) {
-          clearFindSelection();
-          return false;
-        }
-        const text = findSelectionText();
-        if (text.length > 0) {
-          focusTracker.noteOwnCopy();
-          void writeClipboard(text, { target: selectionClipboardTarget });
-        }
-        return true;
-      };
-
       const findOnMouse = (
         name: string,
         data?: { x?: number; y?: number },
@@ -4652,17 +4081,17 @@ export async function pickSession(
         if (name === "MOUSE_LEFT_BUTTON_PRESSED") {
           findPressCell = { x: data?.x ?? -1, y: data?.y ?? -1 };
           if (typeof data?.x === "number" && typeof data.y === "number") {
-            handleFindSelectionPress({ x: data.x, y: data.y });
+            findSelection.press({ x: data.x, y: data.y });
           }
           return;
         }
         if (name === "MOUSE_DRAG") {
           if (
-            promptSelectionAnchor !== null &&
+            findSelection.pressed &&
             typeof data?.x === "number" &&
             typeof data.y === "number"
           ) {
-            handleFindSelectionDrag({ x: data.x, y: data.y });
+            findSelection.drag({ x: data.x, y: data.y });
           }
           return;
         }
@@ -4688,9 +4117,9 @@ export async function pickSession(
           return;
         }
         if (
-          promptSelectionAnchor !== null &&
+          findSelection.pressed &&
           typeof data?.x === "number" &&
-          handleFindSelectionRelease({ x: data.x, y })
+          findSelection.release({ x: data.x, y })
         ) {
           findPressCell = null;
           return;
@@ -5458,7 +4887,7 @@ export async function pickSession(
           py >= startRow &&
           py <= composerBottomRow()
         ) {
-          handleComposerSelectionPress({ x: px, y: py });
+          composerSelection.press({ x: px, y: py });
         }
         return;
       }
@@ -5467,11 +4896,11 @@ export async function pickSession(
       // drag-tracks (no scrollback to select in), so this only ever
       // extends a composer selection already anchored by the press above.
       if (isDrag) {
-        if (promptSelectionAnchor !== null) {
+        if (composerSelection.pressed) {
           const dx = data?.x;
           const dy = data?.y;
           if (typeof dx === "number" && typeof dy === "number") {
-            handleComposerSelectionDrag({ x: dx, y: dy });
+            composerSelection.drag({ x: dx, y: dy });
           }
         }
         return;
@@ -5495,12 +4924,12 @@ export async function pickSession(
       // click, the drag itself is the completed gesture (mirrors
       // Screen's handleSelectionRelease gating block-click on
       // selectionDragStarted for the same reason).
-      if (isRelease && promptSelectionAnchor !== null) {
+      if (isRelease && composerSelection.pressed) {
         pickerPressCell = null;
         pickerPressUnfocused = false;
         const rx = data?.x;
         const ry = data?.y;
-        handleComposerSelectionRelease(
+        composerSelection.release(
           typeof rx === "number" && typeof ry === "number" ? { x: rx, y: ry } : null,
         );
         return;
