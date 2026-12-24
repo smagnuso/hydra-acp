@@ -57,13 +57,6 @@ function toolCallEntry(toolCallId: string, name = "read_file"): Record<string, u
   return { sessionUpdate: "tool_call", toolCallId, name, title: name };
 }
 
-function toolCallUpdateEntry(
-  toolCallId: string,
-  status: "completed" | "failed" | "in_progress",
-): Record<string, unknown> {
-  return { sessionUpdate: "tool_call_update", toolCallId, status };
-}
-
 // Build a minimal synopsis artifact for compaction seed rendering.
 function makeSynopsis(overrides?: Partial<SessionSynopsis>): SessionSynopsis {
   return {

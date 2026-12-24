@@ -23,9 +23,18 @@
 import { describe, it, expect } from "vitest";
 import {
   columnToOffsetFromSegments,
-  offsetToColumnFromSegments,
 } from "./column-mapping.js";
 import { segmentForWidth, stripEscapes } from "./screen.js";
+
+// Visible column of an offset that lies on a segment boundary.
+function columnAt(segs: { text: string; width: number }[], offset: number): number {
+  let col = 0;
+  for (let i = 0, off = 0; off < offset; i++) {
+    off += segs[i]!.text.length;
+    col += segs[i]!.width;
+  }
+  return col;
+}
 
 describe("inline SGR spans — click-to-offset round trips", () => {
   it("leading bold span: click on the visible chars maps past the escape", () => {
@@ -38,7 +47,7 @@ describe("inline SGR spans — click-to-offset round trips", () => {
     // Full sweep round-trips.
     for (let c = 0; c <= 5; c++) {
       const off = columnToOffsetFromSegments(segs, c);
-      expect(offsetToColumnFromSegments(segs, off)).toBe(c);
+      expect(columnAt(segs, off)).toBe(c);
     }
   });
 
@@ -63,7 +72,7 @@ describe("inline SGR spans — click-to-offset round trips", () => {
       if (acc === off) boundary = true;
       expect(boundary).toBe(true);
       // Round trip preserves the visible column.
-      expect(offsetToColumnFromSegments(segs, off)).toBe(c);
+      expect(columnAt(segs, off)).toBe(c);
     }
   });
 
@@ -147,7 +156,7 @@ describe("CSI SGR — click-to-offset lands on visible-cell boundaries", () => {
     const visible = "const only = 42;";
     for (let c = 0; c <= visible.length; c++) {
       const off = columnToOffsetFromSegments(segs, c);
-      expect(offsetToColumnFromSegments(segs, off)).toBe(c);
+      expect(columnAt(segs, off)).toBe(c);
     }
   });
 

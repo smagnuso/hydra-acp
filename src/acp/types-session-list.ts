@@ -1,7 +1,6 @@
 import { SideInfoSchema } from "./types-side.js";
 import { z } from "zod";
 import { mergeMeta } from "./types-hydra-meta.js";
-import type { CompactionState } from "../core/snapshot.js";
 
 export const SessionDetachParams = z.object({
   sessionId: z.string(),

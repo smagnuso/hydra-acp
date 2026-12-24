@@ -22,21 +22,14 @@ import { shortenHomePath } from "../core/paths.js";
 import type { PatchedFile } from "../core/tool-edit.js";
 import {
   sanitizeSingleLine,
-  sanitizeWireText,
   type EditDiff,
   type PlanEntry,
   type RenderEvent,
 } from "../core/render-update.js";
 
-// Regex for hydra://sessions/<id> URLs that the TUI click handler
-// interprets as "switch to this session". Accepts optional host:port
-// prefix and #turn-<n> fragment; v1 captures the id but ignores those.
 // Characters that continue a filesystem path. Used to reject a candidate
 // match that is only part of a longer path run (see formatToolLine).
 const PATH_BOUNDARY_RE = /[A-Za-z0-9_./\-~+@]/;
-
-const HYDRA_SESSION_URL_RE =
-  /^hydra:\/\/(?:[^/\s]+\/)?sessions\/([A-Za-z0-9_-]+)(?:#turn-(\d+))?$/;
 
 // Resolved once. The one environment read in an otherwise pure module.
 //

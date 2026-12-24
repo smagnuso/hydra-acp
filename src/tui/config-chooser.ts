@@ -32,10 +32,6 @@ export function valueLabel(opt: ConfigOption, value: string): string {
   return hit ? hit.name || hit.value : value;
 }
 
-export function currentValueLabel(opt: ConfigOption): string {
-  return valueLabel(opt, opt.currentValue);
-}
-
 export function buildChooserForm(opt: ConfigOption, filter = ""): FormState {
   const needle = filter.toLowerCase();
   const shown =

@@ -467,8 +467,6 @@ export const FIELDS: Record<string, FieldDef> = {
   },
 };
 
-export const FIELD_IDS = Object.keys(FIELDS);
-
 /**
  * Search progress, compaction/synthesis progress and every notify()
  * message. Deliberately NOT in FIELDS: this is the app's only

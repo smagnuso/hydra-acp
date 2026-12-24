@@ -1,8 +1,6 @@
 import {
   ChildSupervisor,
   type BaseChildContext,
-  type BaseChildInfo,
-  type BaseChildStatus,
   type ChildSupervisorOptions,
   type SupervisorAdapter,
 } from "./child-supervisor.js";
@@ -11,8 +9,6 @@ import { paths } from "./paths.js";
 import type { JsonRpcConnection } from "../acp/connection.js";
 
 export type TransformerContext = BaseChildContext;
-export type TransformerStatus = BaseChildStatus;
-export type TransformerInfo = BaseChildInfo;
 
 // A transformer that has completed hydra-acp/transformer/initialize and is ready to
 // participate in session chains. Held by TransformerManager and handed to

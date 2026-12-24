@@ -21,7 +21,7 @@ import type {
 } from "./bar/layout.js";
 import { SLOT_STYLES, expandBarConfig, resolveSide } from "./bar/slots.js";
 import type { SlotName } from "./bar/slots.js";
-import { formatUsage, transientGroup } from "./bar/fields.js";
+import { transientGroup } from "./bar/fields.js";
 import { DEFAULT_HINT_ITEMS, isRemoteSession } from "./bar/types.js";
 import type {
   BarLayoutConfig,
@@ -45,10 +45,9 @@ import type { SidebarCarry } from "./sidebar/carry.js";
 import { emptySnapshot } from "./sidebar/types.js";
 import type { SidebarBorder, SidebarSnapshot } from "./sidebar/types.js";
 import wrapAnsi from "wrap-ansi";
-import { formatAgentWithModel, formatCost } from "../core/agent-display.js";
 import { splitCommandLine } from "../core/command-line.js";
 import { resolveSpawnTarget } from "../core/windows-command.js";
-import { isPathInside, pathKey, paths, shortenHomePath } from "../core/paths.js";
+import { isPathInside, pathKey, paths } from "../core/paths.js";
 import { HYDRA_SESSION_PREFIX } from "../core/session.js";
 import { formatSize, parseImageDropPaste } from "./attachments.js";
 import {
@@ -2144,12 +2143,6 @@ export class Screen {
   // merely a re-wrap.
   width(): number {
     return this.contentWidth();
-  }
-
-  // Total terminal columns, ignoring the sidebar. Used by the chrome that
-  // spans the full width regardless: both separators and the sessionbar.
-  private termWidth(): number {
-    return this.term.width || 0;
   }
 
   // Column count reserved by the sidebar: gutter + body + the one
@@ -9294,24 +9287,6 @@ export class Screen {
     }
     this.onPermissionClick?.(hit);
     return true;
-  }
-
-  // Plain-text reproduction of everything drawBanner paints before the
-  // hint chunks. Used to derive the start column of the hint so we can
-  // map left-clicks back to the chunk under the pointer. Must stay in
-  // sync with drawBanner's left-side paints — adding a new prefix
-  // element there means appending it here too. Status / elapsed have
-  // moved into the prompt-above separator, so they're no longer part of
-  // the prefix.
-  private computeBannerPrefixText(): string {
-    const parts: string[] = [];
-    if (this.banner.queued > 0) {
-      parts.push(`${this.banner.queued} queued`);
-    }
-    if (this.scrollOffset > 0) {
-      parts.push(`↑ ${this.scrollOffset}`);
-    }
-    return parts.length > 0 ? parts.join(" · ") + " · " : "";
   }
 
   private drawBanner(): void {

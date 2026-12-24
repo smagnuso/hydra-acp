@@ -1,8 +1,6 @@
 import {
   ChildSupervisor,
   type BaseChildContext,
-  type BaseChildInfo,
-  type BaseChildStatus,
   type ChildSupervisorOptions,
   type SupervisorAdapter,
 } from "./child-supervisor.js";
@@ -10,8 +8,6 @@ import type { ExtensionConfig } from "./config.js";
 import { paths } from "./paths.js";
 
 export type ExtensionContext = BaseChildContext;
-export type ExtensionStatus = BaseChildStatus;
-export type ExtensionInfo = BaseChildInfo;
 
 const EXTENSION_ADAPTER: SupervisorAdapter = {
   kind: "extension",

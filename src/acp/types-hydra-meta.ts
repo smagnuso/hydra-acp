@@ -775,38 +775,6 @@ export function extractHydraMeta(
   return out;
 }
 
-// Build a log-safe view of a raw _meta envelope by replacing
-// `_meta["hydra-acp"].env` (if any) with a key-only scaffold so log
-// lines that dump _meta don't leak env values. Returns a shallow clone
-// — the caller's object is not mutated. Non-record `env` values are
-// preserved as-is (already harmless or already redacted upstream).
-export function redactHydraMetaForLog(
-  meta: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  if (!meta) {
-    return meta;
-  }
-  const ns = meta[HYDRA_META_KEY];
-  if (!ns || typeof ns !== "object" || Array.isArray(ns)) {
-    return meta;
-  }
-  const inner = ns as Record<string, unknown>;
-  if (inner.env === undefined) {
-    return meta;
-  }
-  let redactedEnv: unknown;
-  if (inner.env && typeof inner.env === "object" && !Array.isArray(inner.env)) {
-    const keys = Object.keys(inner.env as Record<string, unknown>);
-    redactedEnv = { keys, count: keys.length };
-  } else {
-    redactedEnv = "<redacted>";
-  }
-  return {
-    ...meta,
-    [HYDRA_META_KEY]: { ...inner, env: redactedEnv },
-  };
-}
-
 // Stamp notification params with the daemon-side wall clock at which the
 // entry was recorded, under `_meta["hydra-acp"].recordedAt` (epoch millis).
 // Without it a client has no way to date a replayed event and must fall back

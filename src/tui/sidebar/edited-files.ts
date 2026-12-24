@@ -18,7 +18,6 @@
 
 import { resolve as resolvePath } from "node:path";
 import {
-  extractPatchedFiles,
   firstLocationPath,
   isFileMutatingKind,
 } from "../../core/tool-edit.js";

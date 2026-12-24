@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
-  deletePassword,
   hasPassword,
   setPassword,
   verifyPassword,
@@ -75,15 +74,5 @@ describe("password", () => {
 
   it("setPassword rejects empty input", async () => {
     await expect(setPassword("")).rejects.toThrow();
-  });
-
-  it("deletePassword removes the hash file", async () => {
-    await setPassword("anything");
-    await deletePassword();
-    expect(await hasPassword()).toBe(false);
-  });
-
-  it("deletePassword is a no-op when the file is absent", async () => {
-    await expect(deletePassword()).resolves.toBeUndefined();
   });
 });

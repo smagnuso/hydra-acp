@@ -1438,8 +1438,6 @@ export async function pickSession(
     startRow + 1 + visualOffset;
   const composerBottomRow = (): number => startRow + composerRows + 1;
   const headerRow = (): number => startRow + composerRows + 3;
-  const sessionRow = (sessionIdx: number): number =>
-    headerRow() + 1 + (sessionIdx - scrollOffset);
   const indicatorRow = (): number => headerRow() + 1 + viewportSize;
 
   // Position the visible terminal cursor inside the composer body so the
@@ -2637,19 +2635,6 @@ export async function pickSession(
     composer.setBuffer(edited, composer.state().attachments);
     renderFromScratch();
   };
-  const repaintSessionRow = (sessionIdx: number): void => {
-    if (
-      sessionIdx < scrollOffset ||
-      sessionIdx >= scrollOffset + viewportSize
-    ) {
-      return;
-    }
-    withSync(() => {
-      painter.paintRow(sessionRow(sessionIdx), sessionRowSig(sessionIdx), () => {
-        paintSessionRow(sessionIdx);
-      });
-    });
-  };
   const repaintViewport = (): void => {
     withSync(() => {
       for (let v = 0; v < viewportSize; v++) {
@@ -3840,13 +3825,8 @@ export async function pickSession(
       const old = selectedIdx;
       selectedIdx = next;
       adjustScroll();
-      // Always repaint the whole viewport rather than a targeted two-row
-      // swap. The swap relied on repaintSessionRow for both the old and new
-      // rows, but repaintSessionRow silently no-ops when a row falls outside
-      // the current window — which left the old highlight painted as a
-      // "ghost" alongside the live one. A full viewport paint is atomic
-      // (one DEC 2026 frame) and only writes viewportSize rows, so it's
-      // cheap and always consistent.
+      // Repaint the whole viewport: a targeted two-row swap skips rows
+      // outside the current window and leaves a "ghost" highlight.
       withSync(() => {
         repaintViewport();
         onFocusChange(old, selectedIdx);

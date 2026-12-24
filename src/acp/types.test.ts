@@ -99,27 +99,6 @@ describe("extractHydraMeta", () => {
   });
 });
 
-describe("redactHydraMetaForLog", () => {
-  it("replaces env values with key-only scaffold", async () => {
-    const { redactHydraMetaForLog } = await import("./types-hydra-meta.js");
-    const redacted = redactHydraMetaForLog({
-      [HYDRA_META_KEY]: { env: { SECRET: "shh", OTHER: "v" } },
-    });
-    const stringified = JSON.stringify(redacted);
-    expect(stringified).not.toContain("shh");
-    expect(stringified).not.toContain('"v"');
-    expect(redacted?.[HYDRA_META_KEY]).toMatchObject({
-      env: { keys: ["SECRET", "OTHER"], count: 2 },
-    });
-  });
-
-  it("is a no-op when no env field is present", async () => {
-    const { redactHydraMetaForLog } = await import("./types-hydra-meta.js");
-    const input = { [HYDRA_META_KEY]: { agentId: "x" } };
-    expect(redactHydraMetaForLog(input)).toEqual(input);
-  });
-});
-
 describe("mergeMeta", () => {
   it("preserves passthrough keys and adds hydra namespace", () => {
     const merged = mergeMeta({ "some.other": { foo: 1 } }, { agentId: "x" });

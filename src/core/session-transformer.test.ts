@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Session } from "./session.js";
 import { HistoryStore } from "./history-store.js";
 import { makeMockAgent, makeControlledStream } from "../__tests__/test-utils.js";

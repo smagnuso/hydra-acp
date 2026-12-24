@@ -80,20 +80,3 @@ export function formatCost(amount: number, currency: string | undefined): string
     currency && currency !== "USD" ? ` ${currency}` : ""
   }`;
 }
-
-// Whole-dollar variant for the picker/list rows. Returns null when the
-// amount rounds to zero so the caller can omit the suffix entirely
-// (sub-50¢ sessions render as just `agent•model` without trailing noise).
-export function formatCostCompact(
-  amount: number,
-  currency: string | undefined,
-): string | null {
-  const whole = Math.round(amount);
-  if (whole === 0) {
-    return null;
-  }
-  const sign = currency === "USD" || currency === undefined ? "$" : "";
-  return `${sign}${whole}${
-    currency && currency !== "USD" ? ` ${currency}` : ""
-  }`;
-}

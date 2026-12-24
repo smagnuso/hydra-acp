@@ -11,7 +11,6 @@
 // gadget also costs zero terminal bytes.
 
 import type { SidebarGadgetEntry } from "../../core/config.js";
-import type { FormattedLine } from "../format.js";
 import { BUILTIN_GADGETS } from "./gadgets.js";
 import { sidebarGadgetId } from "./process-gadget.js";
 import { isFramedBorder } from "./types.js";
@@ -61,10 +60,6 @@ const GADGET_ID_ALIASES: Readonly<Record<string, string>> = {
 export function gadgetById(id: string): Gadget | undefined {
   const canonical = GADGET_ID_ALIASES[id] ?? id;
   return BUILTIN_GADGETS.find((g) => g.id === canonical);
-}
-
-export function knownGadgetIds(): string[] {
-  return BUILTIN_GADGETS.map((g) => g.id);
 }
 
 // Stands in for "everything the built-in sidebar puts here" — same

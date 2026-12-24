@@ -23,11 +23,6 @@ export const BRACKETED_PASTE_ON = "\x1b[?2004h";
 export const BRACKETED_PASTE_OFF = "\x1b[?2004l";
 export const PASTE_START = "\x1b[200~";
 export const PASTE_END = "\x1b[201~";
-
-// Alternate screen buffer (DECSET 1049). xterm composite that saves the
-// cursor, switches to the alt buffer, and clears it; the off form
-// reverses all three.
-export const ALT_SCREEN_ENTER = "\x1b[?1049h";
 export const ALT_SCREEN_LEAVE = "\x1b[?1049l";
 
 // Cursor home + erase to end of display: a one-shot clear of whatever

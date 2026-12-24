@@ -5,7 +5,6 @@ import * as path from "node:path";
 import {
   __resetTtyCacheForTests,
   clearActiveHydraSession,
-  listLiveHydraTtys,
   publishActiveHydraSession,
   readStickyHydraSession,
 } from "./terminal-user-var.js";
@@ -66,50 +65,5 @@ describe("terminal-user-var", () => {
     publishActiveHydraSession("hydra_session_abc");
     expect(fs.existsSync(path.join(tmpHome, "tty"))).toBe(false);
     expect(readStickyHydraSession()).toBeNull();
-  });
-
-  // The file-format tests below exercise listLiveHydraTtys /
-  // readStickyHydraSession via files we plant directly, since we can't
-  // portably fake /proc/self/fd/0 to stress writeTtyStickyFile end-to-end.
-  const seedStickyFile = (name: string, contents: string): void => {
-    const dir = path.join(tmpHome, "tty");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, name), contents);
-  };
-
-  it("listLiveHydraTtys reports liveness via kill(pid, 0)", () => {
-    seedStickyFile("42", `${process.pid}:${process.ppid}:hydra_session_alive\n`);
-    // A pid that cannot exist, rather than one that merely looks unlikely.
-    // This was 999999, which is a perfectly ordinary live pid on a machine with
-    // the modern default pid_max of 4194304 — and duly went red the day one
-    // existed. 2^31-1 is above every platform's ceiling, so kill(pid, 0) is
-    // ESRCH by construction instead of by luck.
-    seedStickyFile("99", `2147483647:1:hydra_session_dead\n`);
-    seedStickyFile("legacy", `hydra_session_bare_id\n`);
-    const entries = listLiveHydraTtys().sort((a, b) =>
-      a.ttyBasename.localeCompare(b.ttyBasename),
-    );
-    expect(entries).toHaveLength(3);
-    expect(entries[0]).toMatchObject({
-      ttyBasename: "42",
-      sessionId: "hydra_session_alive",
-      alive: true,
-    });
-    expect(entries[1]).toMatchObject({
-      ttyBasename: "99",
-      sessionId: "hydra_session_dead",
-      alive: false,
-    });
-    expect(entries[2]).toMatchObject({
-      ttyBasename: "legacy",
-      sessionId: "hydra_session_bare_id",
-      alive: false,
-      hydraPid: 0,
-      parentPid: 0,
-    });
-  });
-
-  it("listLiveHydraTtys returns [] when the tty dir doesn't exist", () => {
-    expect(listLiveHydraTtys()).toEqual([]);
   });
 });

@@ -63,9 +63,3 @@ export async function ensureServiceToken(): Promise<string> {
   );
   return token;
 }
-
-export async function rotateServiceToken(): Promise<string> {
-  const token = generateServiceToken();
-  await writeServiceToken(token);
-  return token;
-}

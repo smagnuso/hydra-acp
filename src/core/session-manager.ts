@@ -34,7 +34,6 @@ import {
   parseModelsList,
   parseModesList,
   stripHydraSessionPrefix,
-  type LoadExistingAgentSession,
   type SpawnReplacementAgentResult,
   type UsageSnapshot,
 } from "./session.js";
@@ -94,7 +93,7 @@ import {
   type Tombstone,
 } from "./tombstone-store.js";
 import type { CompactionState, SessionSynopsis } from "./snapshot.js";
-import { SynopsisCoordinator, type HydraCompactionPayload } from "./synopsis-coordinator.js";
+import { SynopsisCoordinator } from "./synopsis-coordinator.js";
 import { generateSynopsis } from "./synopsis-agent.js";
 import { HistoryStore, type HistoryEntry as HistoryStoreEntry } from "./history-store.js";
 import { turnEndIndex, updatesOf } from "./turn-boundary.js";
@@ -4069,7 +4068,7 @@ export class SessionManager {
         );
         return;
       }
-      await this.reclaimAfterLastLeaver(provider, asWorkspace, ws, session.sessionId, opts);
+      await this.reclaimAfterLastLeaver(provider, asWorkspace, ws, opts);
     });
   }
 
@@ -4082,7 +4081,6 @@ export class SessionManager {
     provider: IsolationProvider,
     asWorkspace: Workspace,
     ws: PersistedWorkspace,
-    sessionId: string,
     opts: { exit: "landed" | "detached" | "discarded" },
   ): Promise<void> {
     await provider.unlock(asWorkspace).catch(() => undefined);

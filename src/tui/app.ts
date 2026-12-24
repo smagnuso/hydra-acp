@@ -148,7 +148,6 @@ import { composerAgentForCwd } from "./composer-agent.js";
 import {
   promptAuthRequiredBanner,
   runAuthRetryLoop,
-  type AuthOnboarding,
   type AuthRetryOutcome,
 } from "./auth-required-banner.js";
 import { promptStartupFailureBanner } from "./startup-failure-banner.js";
@@ -338,7 +337,6 @@ import {
   installReplyFilter,
   schemeBackground,
   senseTerminalColors,
-  SCHEME_REPORTS_OFF,
   SCHEME_REPORTS_ON,
   type ColorScheme,
 } from "./theme/sense.js";
@@ -1142,32 +1140,6 @@ export function toggleToolExpansion(
   } else {
     perToolExpanded.add(toolCallId);
   }
-}
-
-// Pure function: resolves what a tools-click should do based on rowOffset.
-// Returns null when the click has no effect (no rowOwners entry or null id).
-// Exported for unit testing without wiring through runSession.
-export function resolveToolsClick(
-  key: string,
-  rowOffset: number,
-  rowOwners: Map<string, (string | null)[]>,
-): { toolCallId: string } | null {
-  if (!key.startsWith("tools:")) {
-    return null;
-  }
-  if (rowOffset === 0) {
-    // Header click — not a per-tool action.
-    return null;
-  }
-  const owners = rowOwners.get(key);
-  if (!owners) {
-    return null;
-  }
-  const toolCallId = owners[rowOffset];
-  if (!toolCallId) {
-    return null;
-  }
-  return { toolCallId };
 }
 
 // Stable identity for a plan snapshot, used to tell "the agent re-sent the

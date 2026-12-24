@@ -5,7 +5,6 @@ import {
   generateServiceToken,
   loadServiceToken,
   readServiceToken,
-  rotateServiceToken,
   writeServiceToken,
 } from "./service-token.js";
 import { paths } from "./paths.js";
@@ -90,15 +89,5 @@ describe("ensureServiceToken", () => {
     expect(await ensureServiceToken()).toBe(existing);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
-  });
-});
-
-describe("rotateServiceToken", () => {
-  it("overwrites the on-disk token with a fresh one", async () => {
-    const original = generateServiceToken();
-    await writeServiceToken(original);
-    const rotated = await rotateServiceToken();
-    expect(rotated).not.toBe(original);
-    expect((await fs.readFile(paths.authToken(), "utf8")).trim()).toBe(rotated);
   });
 });

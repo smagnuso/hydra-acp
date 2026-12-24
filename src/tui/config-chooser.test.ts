@@ -3,7 +3,6 @@ import type { ConfigOption } from "../core/hydra-commands.js";
 import {
   buildChooserForm,
   buildConfigIndexForm,
-  currentValueLabel,
   cycleConfigValue,
 } from "./config-chooser.js";
 
@@ -95,10 +94,6 @@ describe("buildConfigIndexForm", () => {
     ]);
     expect(hints.find((h) => h.action === "commit")?.label).toBe("Enter apply");
     expect(hints.find((h) => h.action === "cancel")?.label).toBe("Esc cancel");
-  });
-
-  it("reports an unlisted current value verbatim", () => {
-    expect(currentValueLabel({ ...model, currentValue: "ghost" })).toBe("ghost");
   });
 });
 

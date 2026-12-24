@@ -571,7 +571,6 @@ export function stackTakesFg(layers: Layer[]): boolean {
 
 /** Every role name, inferred from the builder so the two cannot drift. */
 type Roles = ReturnType<typeof buildRoles>;
-export type RoleName = keyof Roles;
 
 let roleOverrides: Partial<Record<string, ColorOverride>> = {};
 let elementOverrides: Partial<Record<string, ColorOverride>> = {};

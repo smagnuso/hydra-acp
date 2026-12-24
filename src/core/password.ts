@@ -101,14 +101,3 @@ export async function verifyPassword(plaintext: string): Promise<boolean> {
   }
   return timingSafeEqual(actual, expected);
 }
-
-export async function deletePassword(): Promise<void> {
-  try {
-    await fs.unlink(passwordHashPath());
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    if (e.code !== "ENOENT") {
-      throw err;
-    }
-  }
-}

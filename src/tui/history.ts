@@ -7,10 +7,6 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 
 export const HISTORY_CAP = 500;
-// Global tier is much larger — it's the only thing carrying state
-// across session boundaries, so it has to absorb the long tail of
-// prompts a user might want to recall weeks later.
-export const GLOBAL_HISTORY_CAP = 2000;
 
 export async function loadHistory(file: string): Promise<string[]> {
   let text: string;

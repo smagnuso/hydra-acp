@@ -117,12 +117,6 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
 ];
 
-const VERB_INDEX = new Map(HYDRA_COMMANDS.map((c) => [c.verb, c]));
-
-export function getHydraCommand(verb: string): HydraCommandSpec | undefined {
-  return VERB_INDEX.get(verb);
-}
-
 // Shape used by the agent-commands protocol channel (session/update
 // kind=available_commands_update). The TUI's mapAvailableCommands accepts
 // either {name, description} or bare strings; we send the richer form.
@@ -171,11 +165,4 @@ export interface ConfigOption {
   type: "select";
   currentValue: string;
   options: ConfigOptionValue[];
-}
-
-export function hydraCommandsAsAdvertised(): AdvertisedCommand[] {
-  return HYDRA_COMMANDS.map((c) => ({
-    name: c.argsHint ? `${c.name} ${c.argsHint}` : c.name,
-    description: c.description,
-  }));
 }

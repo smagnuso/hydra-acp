@@ -16,7 +16,6 @@ import type {
   Gadget,
   SidebarContext,
   SidebarLine,
-  SidebarLiveSession,
   SidebarSnapshot,
 } from "./types.js";
 

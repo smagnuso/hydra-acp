@@ -9,7 +9,7 @@ import type {
   ElicitationValue,
   ParsedElicitation,
 } from "../acp/elicitation.js";
-import { fieldLabel, oneLine, validateTextInput } from "../acp/elicitation.js";
+import { fieldLabel, validateTextInput } from "../acp/elicitation.js";
 import { LineEditor } from "./line-editor.js";
 import {
   handleFormKey,

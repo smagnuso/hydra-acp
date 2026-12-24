@@ -7912,18 +7912,6 @@ describe("Session", () => {
       });
     }
 
-    function findConfigBroadcast(stream: { sent: unknown[] }): JsonRpcNotification | undefined {
-      return stream.sent.find(
-        (m) =>
-          !!m &&
-          typeof m === "object" &&
-          "method" in m &&
-          (m as { method?: string }).method === "session/update" &&
-          (m as { params?: { update?: { sessionUpdate?: string } } }).params
-            ?.update?.sessionUpdate === "config_option_update",
-      ) as JsonRpcNotification | undefined;
-    }
-
     function extractTextMessage(stream: { sent: unknown[] }): string | undefined {
       const chunk = stream.sent.find(
         (m) =>

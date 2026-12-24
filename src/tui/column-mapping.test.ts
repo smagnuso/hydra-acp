@@ -5,7 +5,6 @@ import {
   displayWidth,
   segmentGraphemes,
   columnToOffsetFromSegments,
-  offsetToColumnFromSegments,
   type WidthSegment,
 } from "./column-mapping.js";
 
@@ -242,37 +241,6 @@ describe("segment-aware mapping — zero-width inline markup", () => {
     for (let c = 0; c <= 4; c++) {
       const off = columnToOffsetFromSegments(fakeSegment(s), c);
       expect(off > markupStart && off < markupEnd).toBe(false);
-    }
-  });
-
-  it("offset round-trips back to the correct visible column", () => {
-    const cases: Array<[string, number, number]> = [
-      // [string, code-unit offset of a visible char, expected column]
-      ["<b>hello", "<b>".length, 0],          // before 'h'
-      ["<b>hello", "<b>h".length, 1],         // after  'h'
-      ["a<b>bc", "a".length, 1],              // before markup, after 'a'
-      ["a<b>bc", "a<b>".length, 1],           // after markup, before 'b'
-      ["a<b>bc", "a<b>b".length, 2],          // after 'b'
-      ["xy<r><b>z", "xy<r><b>".length, 2],    // after a run of markup
-    ];
-    for (const [s, off, col] of cases) {
-      const segs = fakeSegment(s);
-      expect(offsetToColumnFromSegments(segs, off)).toBe(col);
-      // Round trip: column → offset must also land at this boundary
-      // (or at the equivalent boundary after any trailing zero-width
-      // markup that visually shares the column).
-      const back = columnToOffsetFromSegments(segs, col);
-      expect(offsetToColumnFromSegments(segs, back)).toBe(col);
-    }
-  });
-
-  it("full sweep round-trips: every visible column maps to itself", () => {
-    const s = "<a>foo<b>bar<c>";
-    const segs = fakeSegment(s);
-    // Visible width = "foobar".length = 6 (markup contributes 0).
-    for (let c = 0; c <= 6; c++) {
-      const off = columnToOffsetFromSegments(segs, c);
-      expect(offsetToColumnFromSegments(segs, off)).toBe(c);
     }
   });
 });

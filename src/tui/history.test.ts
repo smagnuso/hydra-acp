@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  GLOBAL_HISTORY_CAP,
   HISTORY_CAP,
   appendEntry,
   appendHistoryLine,
@@ -44,11 +43,11 @@ describe("appendEntry", () => {
 
   it("honors a custom cap (global tier)", () => {
     const big = Array.from(
-      { length: GLOBAL_HISTORY_CAP },
+      { length: 2000 },
       (_, i) => `g${i}`,
     );
-    const out = appendEntry(big, "new", GLOBAL_HISTORY_CAP);
-    expect(out.length).toBe(GLOBAL_HISTORY_CAP);
+    const out = appendEntry(big, "new", 2000);
+    expect(out.length).toBe(2000);
     expect(out[out.length - 1]).toBe("new");
     expect(out[0]).toBe("g1");
   });

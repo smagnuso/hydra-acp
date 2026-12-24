@@ -178,10 +178,6 @@ export function setLauncherMode(on: boolean, optedOut = false): void {
   launcherOptOut = optedOut;
 }
 
-export function launcherModeActive(): boolean {
-  return launcherMode;
-}
-
 export function __resetLauncherModeForTests(): void {
   launcherMode = false;
   launcherOptOut = false;

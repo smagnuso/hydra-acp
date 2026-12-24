@@ -65,11 +65,11 @@ If you extend the protocol, update `PROTOCOL.md` in the same change.
 ## Build & test
 
 ```
-pnpm install
-pnpm build        # tsup → dist/
-pnpm typecheck
-pnpm test         # vitest
-pnpm dev          # watch
+npm ci
+npm run build    # tsup → dist/
+npm run typecheck
+npm test           # vitest
+npm run dev        # watch
 ```
 
 Ships two bins: `hydra-acp` and `hydra` (both dispatch to `dist/cli.js`).

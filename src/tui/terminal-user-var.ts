@@ -186,62 +186,6 @@ function readTtyStickyFile(): string | null {
   return rec.sessionId;
 }
 
-// Enumerate every recorded (pty-basename, session-id, is-live) tuple
-// so consumers (e.g. `hydra ttys`) can render "which TUIs are
-// currently attached" without touching the daemon. `alive` is true
-// when the recorded hydra pid still exists (checked via kill(pid,
-// 0)); it doesn't verify that the pid is *hydra* specifically, only
-// that the process is still around — good enough for a status
-// display where the alternative is "definitely dead". Legacy files
-// without a pid always return alive=false.
-export interface LiveTtyEntry {
-  ttyBasename: string;
-  sessionId: string;
-  hydraPid: number;
-  parentPid: number;
-  alive: boolean;
-}
-
-export function listLiveHydraTtys(): LiveTtyEntry[] {
-  const dir = paths.ttySessionDir();
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out: LiveTtyEntry[] = [];
-  for (const name of names) {
-    let raw: string;
-    try {
-      raw = fs.readFileSync(path.join(dir, name), "utf8");
-    } catch {
-      continue;
-    }
-    const rec = parseStickyLine(raw);
-    if (!rec) {
-      continue;
-    }
-    let alive = false;
-    if (rec.hydraPid > 0) {
-      try {
-        process.kill(rec.hydraPid, 0);
-        alive = true;
-      } catch {
-        alive = false;
-      }
-    }
-    out.push({
-      ttyBasename: name,
-      sessionId: rec.sessionId,
-      hydraPid: rec.hydraPid,
-      parentPid: rec.parentPid,
-      alive,
-    });
-  }
-  return out;
-}
-
 // Report a working directory to the host terminal via OSC 7.
 //
 // Deliberately unconditional, like the OSC 2 window title: OSC 7 is a

@@ -1,6 +1,5 @@
 import os from "node:os";
 import { spawn } from "node:child_process";
-import type { SpawnOptionsWithoutStdio } from "node:child_process";
 
 import { openWs } from "../../shim/open-ws.js";
 import { wsToMessageStream } from "../../acp/ws-stream.js";
@@ -15,7 +14,6 @@ import { JsonRpcErrorCodes } from "../../acp/types-jsonrpc.js";
 import {
   handleAuthMethodSelection,
   type TerminalAuthPlan,
-  type MethodSelectionOutcome,
 } from "../../tui/auth-required-banner.js";
 
 // ---- Core logic (testable) -----------------------------------------------

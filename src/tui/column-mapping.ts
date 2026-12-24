@@ -143,31 +143,3 @@ export function columnToOffsetFromSegments(
   }
   return offset;
 }
-
-/**
- * Segment-aware variant of {@link offsetToColumn}. Snaps the offset
- * left to the nearest segment boundary and returns the visible column
- * at that boundary. Mutually consistent with
- * {@link columnToOffsetFromSegments}: for any offset that lies on a
- * segment boundary, columnToOffsetFromSegments(segments, that_col) ===
- * offset (modulo trailing zero-width segments).
- */
-export function offsetToColumnFromSegments(
-  segments: Iterable<WidthSegment>,
-  offset: number,
-): number {
-  if (offset <= 0)
-    return 0;
-  let col = 0;
-  let off = 0;
-  for (const s of segments) {
-    const end = off + s.text.length;
-    if (offset < end)
-      return col;
-    col += s.width;
-    off = end;
-    if (offset === end)
-      return col;
-  }
-  return col;
-}

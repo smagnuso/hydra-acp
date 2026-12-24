@@ -118,7 +118,7 @@ import {
   rewriteSourcePaths,
 } from "./workspace/path-identity.js";
 import type { JsonRpcConnection } from "../acp/connection.js";
-import { AttentionFlag, AttentionFlagSchema } from "../acp/types-attention.js";
+import { AttentionFlag } from "../acp/types-attention.js";
 import {
   deleteQueue,
   rewriteQueue,
