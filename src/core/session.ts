@@ -36,6 +36,23 @@ const FORK_TAIL_FLOOR = 5;
 // cares, the same way it would if it raced past RECENTLY_TERMINAL_LIMIT.
 const TURN_NOTIFY_LIMIT = 32;
 
+// Notify every handler of an event, isolating the session from a
+// throwing listener. Iterates the live array, matching the loops it
+// replaced. Handlers that must propagate, log, or debounce (close,
+// agent-change, idle) keep their own loops.
+function fireAll<A extends unknown[]>(
+  handlers: ReadonlyArray<(...args: A) => void>,
+  ...args: A
+): void {
+  for (const handler of handlers) {
+    try {
+      handler(...args);
+    } catch {
+      void 0;
+    }
+  }
+}
+
 export const HYDRA_SESSION_PREFIX = "hydra_session_";
 
 // Stable id stamped onto prompt_received / turn_complete updates per
@@ -3352,13 +3369,7 @@ export class Session {
       sessionId: this.upstreamSessionId,
       update: { sessionUpdate: "_hydra_compaction", ...update },
     });
-    for (const handler of this.broadcastHandlers) {
-      try {
-        handler({ method: "session/update", params, recordedAt: Date.now() });
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.broadcastHandlers, { method: "session/update", params, recordedAt: Date.now() });
     for (const client of this.clients.values()) {
       void client.connection.notify("session/update", params).catch(() => undefined);
     }
@@ -3393,13 +3404,7 @@ export class Session {
       sessionId: this.upstreamSessionId,
       update: { sessionUpdate: "_hydra_workspace", ...update },
     });
-    for (const handler of this.broadcastHandlers) {
-      try {
-        handler({ method: "session/update", params, recordedAt: Date.now() });
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.broadcastHandlers, { method: "session/update", params, recordedAt: Date.now() });
     for (const client of this.clients.values()) {
       void client.connection.notify("session/update", params).catch(() => undefined);
     }
@@ -4030,13 +4035,7 @@ export class Session {
     }
     this._interactive = true;
     this.cancelOrphanTimer();
-    for (const handler of this.interactiveHandlers) {
-      try {
-        handler(true);
-      } catch {
-        // Persistence is best-effort; never break the prompt path.
-      }
-    }
+    fireAll(this.interactiveHandlers, true);
   }
 
   // A prompt the daemon sends on its own behalf, with no client attached.
@@ -6790,13 +6789,7 @@ export class Session {
         updatedAt: new Date().toISOString(),
       },
     });
-    for (const handler of this.titleHandlers) {
-      try {
-        handler(trimmed);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.titleHandlers, trimmed);
   }
 
   // First-prompt heuristic: derive a session title from the first
@@ -6893,13 +6886,7 @@ export class Session {
       `live current_model_update: sessionId=${this.sessionId} ${JSON.stringify(this.currentModel)} → ${JSON.stringify(trimmed)}`,
     );
     this.currentModel = trimmed;
-    for (const handler of this.modelHandlers) {
-      try {
-        handler(trimmed);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.modelHandlers, trimmed);
     this.broadcastConfigOptions();
     return true;
   }
@@ -7151,13 +7138,7 @@ export class Session {
       `current_mode_update: sessionId=${this.sessionId} ${JSON.stringify(this.currentMode)} → ${JSON.stringify(trimmed)}`,
     );
     this.currentMode = trimmed;
-    for (const handler of this.modeHandlers) {
-      try {
-        handler(trimmed);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.modeHandlers, trimmed);
     this.broadcastConfigOptions();
     return true;
   }
@@ -7225,13 +7206,7 @@ export class Session {
     // fields kept apart — see persistableUsage. A daemon restart reconstructs
     // the lifetime total by summing them.
     const snapshot = this.persistableUsage ?? next;
-    for (const handler of this.usageHandlers) {
-      try {
-        handler(snapshot);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.usageHandlers, snapshot);
     return true;
   }
 
@@ -7386,13 +7361,7 @@ export class Session {
         : {}),
     };
     this._currentUsage = next;
-    for (const handler of this.usageHandlers) {
-      try {
-        handler(next);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.usageHandlers, next);
     // Broadcast a usage_update so already-attached clients (the TUI's
     // status bar in particular) drop the OLD agent's used/size figures
     // immediately rather than wait for the new agent's first turn to
@@ -7478,13 +7447,7 @@ export class Session {
       return;
     }
     this.agentAdvertisedCommands = commands;
-    for (const handler of this.agentCommandsHandlers) {
-      try {
-        handler(commands);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.agentCommandsHandlers, commands);
     this.broadcastMergedCommands();
   }
 
@@ -7494,13 +7457,7 @@ export class Session {
       return;
     }
     this.agentAdvertisedModes = modes;
-    for (const handler of this.agentModesHandlers) {
-      try {
-        handler(modes);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.agentModesHandlers, modes);
     this.broadcastAvailableModes();
   }
 
@@ -7516,13 +7473,7 @@ export class Session {
       return;
     }
     this.agentAdvertisedModels = models;
-    for (const handler of this.agentModelsHandlers) {
-      try {
-        handler(models);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.agentModelsHandlers, models);
     this.broadcastAvailableModels();
   }
 
@@ -7750,13 +7701,7 @@ export class Session {
       lastTurnEndedAt: this._lastTurnEndedAt,
       readAt: this._readAt,
     };
-    for (const handler of this.readStateHandlers) {
-      try {
-        handler(state);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.readStateHandlers, state);
   }
 
   // Update the user-set sort weight. Passing 0 or undefined returns the
@@ -7771,13 +7716,7 @@ export class Session {
     }
     this._priority = next;
     this.updatedAt = Date.now();
-    for (const handler of this.priorityHandlers) {
-      try {
-        handler(next);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.priorityHandlers, next);
   }
 
   // Replaces the tag set (normalized, deduped); empty clears. Notifies
@@ -7797,13 +7736,7 @@ export class Session {
         _meta: { "hydra-acp": { synthetic: true, tags: next ?? [] } },
       },
     });
-    for (const handler of this.tagsHandlers) {
-      try {
-        handler(next);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.tagsHandlers, next);
   }
 
   // Apply a model change initiated by a client request (session/set_model)
@@ -7832,13 +7765,7 @@ export class Session {
           `applyModelChange: sessionId=${this.sessionId} ${JSON.stringify(this.currentModel)} → ${JSON.stringify(trimmed)}`,
         );
         this.currentModel = trimmed;
-        for (const handler of this.modelHandlers) {
-          try {
-            handler(trimmed);
-          } catch {
-            void 0;
-          }
-        }
+        fireAll(this.modelHandlers, trimmed);
       }
       const update: Record<string, unknown> = {
         sessionUpdate: "_hydra_current_model_update",
@@ -7876,13 +7803,7 @@ export class Session {
           `applyModeChange: sessionId=${this.sessionId} ${JSON.stringify(this.currentMode)} → ${JSON.stringify(trimmed)}`,
         );
         this.currentMode = trimmed;
-        for (const handler of this.modeHandlers) {
-          try {
-            handler(trimmed);
-          } catch {
-            void 0;
-          }
-        }
+        fireAll(this.modeHandlers, trimmed);
       }
       const update: Record<string, unknown> = {
         sessionUpdate: "current_mode_update",
@@ -8003,13 +7924,7 @@ export class Session {
   }
 
   private fireConfigOptionsHandlers(): void {
-    for (const handler of this.configOptionsHandlers) {
-      try {
-        handler(this.agentAdvertisedConfigOptions);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.configOptionsHandlers, this.agentAdvertisedConfigOptions);
   }
 
   // Return a shallow clone of an agent-emitted config_option_update
@@ -8268,13 +8183,7 @@ export class Session {
     // keep the record rather than delete it as never-prompted.
     this._firstPromptSeeded = true;
     this._titleSeedPending = false;
-    for (const handler of this.titleHandlers) {
-      try {
-        handler(trimmed);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.titleHandlers, trimmed);
   }
 
   // Dispatch a /hydra <verb> [args] slash command typed in any client's
@@ -8604,15 +8513,7 @@ export class Session {
         text = `Sessions (${sessions.length}):\n${lines.join("\n")}`;
       }
     }
-    this.recordAndBroadcast("session/update", {
-      sessionId: this.upstreamSessionId,
-      update: {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: `\n${text}\n` },
-        _meta: { "hydra-acp": { synthetic: true } },
-      },
-    });
-    return { stopReason: "end_turn" };
+    return this.emitExtensionReply(text);
   }
 
   private handleHelpCommand(): Promise<unknown> {
@@ -8624,15 +8525,7 @@ export class Session {
     const text = lines.length > 0
       ? `Available commands:\n${lines.join("\n")}`
       : "_(no commands advertised)_";
-    this.recordAndBroadcast("session/update", {
-      sessionId: this.upstreamSessionId,
-      update: {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: `\n${text}\n` },
-        _meta: { "hydra-acp": { synthetic: true } },
-      },
-    });
-    return Promise.resolve({ stopReason: "end_turn" });
+    return Promise.resolve(this.emitExtensionReply(text));
   }
 
   private async handleModelCommand(text: string): Promise<unknown> {
@@ -8659,15 +8552,7 @@ export class Session {
         }
         body = lines.join("\n");
       }
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n${body}\n` },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(body);
     }
     // Resolve the requested id against the advertised list so a bare
     // "claude-opus-4-7" maps to the agent's "anthropic/claude-opus-4-7",
@@ -8699,15 +8584,7 @@ export class Session {
         resolution.kind === "ambiguous" || filtered.length === 0
           ? "Available models"
           : "Matching models";
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n${reason}.\n${heading}:\n  ${shown.join("\n  ")}\n` },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(`${reason}.\n${heading}:\n  ${shown.join("\n  ")}`);
     }
     const reply = await this.forwardModelChange(modelId);
     // Refresh the agent's other dimensions from the reply BEFORE
@@ -8753,15 +8630,7 @@ export class Session {
         }
         body = lines.join("\n");
       }
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n${body}\n` },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(body);
     }
     // Validate against the advertised list when the agent supplied one,
     // so a fat-fingered id from Slack gets a helpful error instead of a
@@ -8795,26 +8664,10 @@ export class Session {
       // No arg: list all config options with current values marked.
       const options = this.buildConfigOptions();
       if (options.length === 0) {
-        this.recordAndBroadcast("session/update", {
-          sessionId: this.upstreamSessionId,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "\n_(no config options advertised yet)_\n" },
-            _meta: { "hydra-acp": { synthetic: true } },
-          },
-        });
-        return { stopReason: "end_turn" };
+        return this.emitExtensionReply("_(no config options advertised yet)_");
       }
       const blocks = options.map((o) => renderConfigOptionBlock(o));
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n${blocks.join("\n\n")}\n` },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(blocks.join("\n\n"));
     }
 
     // One arg (id): look up the option and display its current value + choices.
@@ -8822,31 +8675,12 @@ export class Session {
     const option = options.find((o) => o.id === id);
     if (!option) {
       const known = options.map((o) => o.id).join("\n  ");
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n"${id}" is not a known config option.\nAvailable options:\n  ${known}\n` },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(`"${id}" is not a known config option.\nAvailable options:\n  ${known}`);
     }
 
     if (!value) {
       // One arg: render just this option's block.
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: {
-            type: "text",
-            text: `\n${renderConfigOptionBlock(option)}\n`,
-          },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(renderConfigOptionBlock(option));
     }
 
     // Run the value through the same fuzzy resolver the /model slash
@@ -8877,15 +8711,7 @@ export class Session {
         resolution.kind === "ambiguous" || filtered.length === 0
           ? "Valid values"
           : "Matching values";
-      this.recordAndBroadcast("session/update", {
-        sessionId: this.upstreamSessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\n${reason}.\n${heading}:\n  ${shown.join("\n  ")}\n` },
-          _meta: { "hydra-acp": { synthetic: true } },
-        },
-      });
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(`${reason}.\n${heading}:\n  ${shown.join("\n  ")}`);
     }
 
     // hydra synthesizes three config ids that the underlying agent
@@ -9031,33 +8857,29 @@ export class Session {
       );
     }
     if (!this.scheduleCompactionHook) {
-      this.emitExtensionReply(
+      return this.emitExtensionReply(
         "agent switching not configured for this session",
       );
-      return { stopReason: "end_turn" };
     }
     this.scheduleCompactionHook({ targetAgentId: newAgentId });
     // agentTurnInFlight, not promptInFlight: the latter is held by this
     // command's own queue entry, which would always read as a turn.
     const busy = this.agentTurnInFlight || this.unsolicitedTurn !== undefined;
-    this.emitExtensionReply(
+    return this.emitExtensionReply(
       busy
         ? `Agent switch to ${newAgentId} scheduled. A turn is still in flight — the rotation lands on the next idle edge; cancel the turn to make that happen now.`
         : `Agent switch to ${newAgentId} scheduled. The session will rotate to ${newAgentId} once synthesis completes.`,
     );
-    return { stopReason: "end_turn" };
   }
 
   private async runAgentStatusCommandInline(): Promise<unknown> {
     const target = await this.getPendingAgentSwapHook?.();
     if (!target) {
-      this.emitExtensionReply("No agent switch pending.");
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply("No agent switch pending.");
     }
-    this.emitExtensionReply(
+    return this.emitExtensionReply(
       `Agent switch to ${target} pending — will rotate on the next idle edge.`,
     );
-    return { stopReason: "end_turn" };
   }
 
   // Close this session in-place. Bypasses enqueuePrompt deliberately so a
@@ -9110,16 +8932,14 @@ export class Session {
       return this.runCompactStatusCommandInline();
     }
     if (!this.scheduleCompactionHook) {
-      this.emitExtensionReply(
+      return this.emitExtensionReply(
         "compaction scheduling not configured for this session",
       );
-      return { stopReason: "end_turn" };
     }
     this.scheduleCompactionHook();
-    this.emitExtensionReply(
+    return this.emitExtensionReply(
       "Compaction scheduled. The session will rotate to a fresh upstream once summarization completes.",
     );
-    return { stopReason: "end_turn" };
   }
 
   private async runCompactStatusCommandInline(): Promise<unknown> {
@@ -9135,8 +8955,7 @@ export class Session {
     // a compaction predating the watermark — and reporting a blank slate
     // over a non-empty chain is the one wrong answer here.
     if (state == null && summarized == null && historyLines.length === 0) {
-      this.emitExtensionReply("This session has never been compacted.");
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply("This session has never been compacted.");
     }
 
     const lines: string[] = [];
@@ -9161,8 +8980,7 @@ export class Session {
     if (historyLines.length > 0) {
       lines.push("", ...historyLines);
     }
-    this.emitExtensionReply(lines.join("\n"));
-    return { stopReason: "end_turn" };
+    return this.emitExtensionReply(lines.join("\n"));
   }
 
   private runUncompactCommand(): Promise<unknown> {
@@ -9179,17 +8997,15 @@ export class Session {
    */
   private async runWorkspaceCommand(remainder: string): Promise<unknown> {
     if (!this.workspaceHook) {
-      this.emitExtensionReply(
+      return this.emitExtensionReply(
         "Workspaces are not available on this session (no workspace hook configured).",
       );
-      return { stopReason: "end_turn" };
     }
     const [verb = "status", ...rest] = remainder.split(/\s+/).filter((s) => s.length > 0);
     if (!(WORKSPACE_VERBS as readonly string[]).includes(verb)) {
-      this.emitExtensionReply(
+      return this.emitExtensionReply(
         `Unknown workspace verb "${verb}". Use one of: ${WORKSPACE_VERBS.join(", ")}.`,
       );
-      return { stopReason: "end_turn" };
     }
     // Flags split out of the name rather than parsed positionally, because
     // a label is free-form and may legitimately be several words. An
@@ -9199,10 +9015,9 @@ export class Session {
     const flags = rest.filter((token) => token.startsWith("--"));
     const unknown = flags.filter((f) => f !== "--clean" && f !== "--deep");
     if (unknown.length > 0) {
-      this.emitExtensionReply(
+      return this.emitExtensionReply(
         `Unknown workspace flag(s) ${unknown.join(", ")}. Supported: --clean (start), --deep (clean).`,
       );
-      return { stopReason: "end_turn" };
     }
     const opts = {
       clean: flags.includes("--clean"),
@@ -9211,12 +9026,10 @@ export class Session {
     // Refused rather than ignored, for the same reason: a flag that reads
     // as accepted and does nothing is worse than one that is rejected.
     if (opts.clean && verb !== "start") {
-      this.emitExtensionReply(`--clean applies to \`start\`, not to \`${verb}\`.`);
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(`--clean applies to \`start\`, not to \`${verb}\`.`);
     }
     if (opts.deep && verb !== "clean") {
-      this.emitExtensionReply(`--deep applies to \`clean\`, not to \`${verb}\`.`);
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(`--deep applies to \`clean\`, not to \`${verb}\`.`);
     }
     const name = rest
       .filter((token) => !token.startsWith("--"))
@@ -9242,12 +9055,10 @@ export class Session {
   private async runCdCommand(remainder: string): Promise<unknown> {
     const target = remainder.trim();
     if (target === "") {
-      this.emitExtensionReply(`Working in ${shortenHomePath(this.cwd)}. Usage: /hydra cd <dir>`);
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply(`Working in ${shortenHomePath(this.cwd)}. Usage: /hydra cd <dir>`);
     }
     if (!this.cdHook) {
-      this.emitExtensionReply("Changing directory is not available on this session.");
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply("Changing directory is not available on this session.");
     }
     try {
       this.emitExtensionReply(await this.cdHook(target));
@@ -9259,10 +9070,9 @@ export class Session {
 
   private async runUncompactCommandInline(): Promise<unknown> {
     if (!this.uncompactHook) {
-      this.emitExtensionReply(
+      return this.emitExtensionReply(
         "Rollback not available: uncompact hook not configured for this session.",
       );
-      return { stopReason: "end_turn" };
     }
     try {
       await this.uncompactHook();
@@ -9319,8 +9129,7 @@ export class Session {
     messageId: string | undefined,
   ): Promise<unknown> {
     if (!this.forkHook) {
-      this.emitExtensionReply("Fork not configured for this session.");
-      return { stopReason: "end_turn" };
+      return this.emitExtensionReply("Fork not configured for this session.");
     }
     const raw = (arg ?? "").trim();
     const verbatimMatch = raw.match(/^--verbatim(?:\s+([\s\S]*))?$/);
@@ -10266,24 +10075,12 @@ export class Session {
   }
 
   private fireListStateChange(): void {
-    for (const handler of this.listStateChangeHandlers) {
-      try {
-        handler();
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.listStateChangeHandlers);
   }
 
   private fireAttentionFlagsChange(): void {
     const flags = this.listAttentionFlags();
-    for (const handler of this.attentionFlagsChangeHandlers) {
-      try {
-        handler(flags);
-      } catch {
-        void 0;
-      }
-    }
+    fireAll(this.attentionFlagsChangeHandlers, flags);
   }
 
   private broadcastAttentionUpdated(): void {
@@ -10965,13 +10762,7 @@ export class Session {
       // (currently the HTTP /history?follow=1 stream). Synchronous
       // dispatch so a subscriber sees the entry in order; handlers
       // own their own error handling.
-      for (const handler of this.broadcastHandlers) {
-        try {
-          handler(entry);
-        } catch {
-          void 0;
-        }
-      }
+      fireAll(this.broadcastHandlers, entry);
       this.scheduleIdleCheck();
       this.dispatchIdle();
     }
@@ -11387,14 +11178,7 @@ export class Session {
 
   // A daemon-written line in the transcript, recorded and sent to everyone.
   private recordElicitationText(text: string): void {
-    this.recordAndBroadcast("session/update", {
-      sessionId: this.upstreamSessionId,
-      update: {
-        sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: `\n${text}\n` },
-        _meta: { "hydra-acp": { synthetic: true } },
-      },
-    });
+    this.emitExtensionReply(text);
   }
 
   // Schedule an internal task (title regen, agent swap transcript
