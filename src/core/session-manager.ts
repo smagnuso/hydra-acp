@@ -19,6 +19,7 @@ import {
   planSpawn,
   type AgentChainRef,
   type AgentInstallProgressCallback,
+  type ResolvedAgent,
   type SpawnPlan,
 } from "./registry.js";
 import { resolveMcpServers, type McpConfigView } from "./mcp-config.js";
@@ -37,6 +38,7 @@ import {
   stripHydraSessionPrefix,
   type SpawnReplacementAgentResult,
   type UsageSnapshot,
+  withCode,
 } from "./session.js";
 import {
   SessionStore,
@@ -1467,11 +1469,10 @@ export class SessionManager {
     const existing = this.sessions.get(params.hydraSessionId);
     if (existing) {
       if (existing.upstreamSessionId !== params.upstreamSessionId) {
-        const err = new Error(
-          `session ${params.hydraSessionId} already exists with a different upstream id`,
-        ) as Error & { code: number };
-        err.code = JsonRpcErrorCodes.AlreadyAttached;
-        throw err;
+        throw withCode(
+          new Error(`session ${params.hydraSessionId} already exists with a different upstream id`),
+          JsonRpcErrorCodes.AlreadyAttached,
+        );
       }
       return existing;
     }
@@ -1496,14 +1497,7 @@ export class SessionManager {
       return existing;
     }
 
-    const agentDef = await this.registry.getAgent(params.agentId);
-    if (!agentDef) {
-      const err = new Error(
-        `agent ${params.agentId} not found in registry; cannot resurrect`,
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.AgentNotInstalled;
-      throw err;
-    }
+    const agentDef = await this.requireAgent(params.agentId, "; cannot resurrect");
 
     // Import-reseed path: meta.json was written by import() with an
     // empty upstreamSessionId, signaling we should bootstrap a fresh
@@ -2592,16 +2586,7 @@ export class SessionManager {
     workspace: PersistedWorkspace,
     sessionId?: string,
   ): Promise<void> {
-    const asWorkspace = {
-      path: workspace.path,
-      sourceCwd: workspace.sourceCwd,
-      label: workspace.label,
-      provider: workspace.provider,
-      ...(workspace.snapshot !== undefined
-        ? { snapshot: asSnapshotId(workspace.snapshot) }
-        : {}),
-      ...(workspace.vcs !== undefined ? { vcs: workspace.vcs } : {}),
-    };
+    const asWorkspace = this.asWorkspace(workspace);
 
     // Run the repo's teardown BEFORE touching the directory: setup may
     // have created state outside it (a database, a container, a volume)
@@ -2795,16 +2780,7 @@ export class SessionManager {
     if (provider === undefined || !provider.capabilities().supports.captureWorkingState) {
       return;
     }
-    const asWorkspace = {
-      path: workspace.path,
-      sourceCwd: workspace.sourceCwd,
-      label: workspace.label,
-      provider: workspace.provider,
-      ...(workspace.snapshot !== undefined
-        ? { snapshot: asSnapshotId(workspace.snapshot) }
-        : {}),
-      ...(workspace.vcs !== undefined ? { vcs: workspace.vcs } : {}),
-    };
+    const asWorkspace = this.asWorkspace(workspace);
 
     // Ahead of the change probe, and not behind the snapshot switch:
     // drift is about the SOURCE moving, which has nothing to do with
@@ -4913,16 +4889,7 @@ export class SessionManager {
     if (provider === undefined) {
       return undefined;
     }
-    const asWorkspace = {
-      path: workspace.path,
-      sourceCwd: workspace.sourceCwd,
-      label: workspace.label,
-      provider: workspace.provider,
-      ...(workspace.snapshot !== undefined
-        ? { snapshot: asSnapshotId(workspace.snapshot) }
-        : {}),
-      ...(workspace.vcs !== undefined ? { vcs: workspace.vcs } : {}),
-    };
+    const asWorkspace = this.asWorkspace(workspace);
 
     if (provider.capabilities().supports.rematerialize) {
       const restored = await provider
@@ -4972,17 +4939,26 @@ export class SessionManager {
   // with pendingHistorySync:true so the first resurrect records the
   // agent's session/load replay into history.jsonl rather than dropping
   // it.
+  // Registry lookup that raises the coded error every spawn path uses
+  // for a missing agent.
+  private async requireAgent(
+    agentId: string,
+    suffix = "",
+  ): Promise<ResolvedAgent> {
+    const agentDef = await this.registry.getAgent(agentId);
+    if (!agentDef) {
+      throw withCode(
+        new Error(`agent ${agentId} not found in registry${suffix}`),
+        JsonRpcErrorCodes.AgentNotInstalled,
+      );
+    }
+    return agentDef;
+  }
+
   async syncFromAgent(
     agentId: string,
   ): Promise<{ synced: SessionRecord[]; skipped: number }> {
-    const agentDef = await this.registry.getAgent(agentId);
-    if (!agentDef) {
-      const err = new Error(
-        `agent ${agentId} not found in registry`,
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.AgentNotInstalled;
-      throw err;
-    }
+    const agentDef = await this.requireAgent(agentId);
     const plan = await planSpawn(agentDef, [], {
       npmRegistry: this.npmRegistry,
     });
@@ -5519,14 +5495,7 @@ export class SessionManager {
     modelVerb?: ModelVerb;
   }> {
     const timer = params.timer;
-    const agentDef = await this.registry.getAgent(params.agentId);
-    if (!agentDef) {
-      const err = new Error(
-        `agent ${params.agentId} not found in registry`,
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.AgentNotInstalled;
-      throw err;
-    }
+    const agentDef = await this.requireAgent(params.agentId);
     timer?.mark("boot.resolve-agent");
     const plan = await planSpawn(agentDef, params.agentArgs ?? [], {
       npmRegistry: this.npmRegistry,
@@ -5826,14 +5795,7 @@ export class SessionManager {
       selfSessionId?: string;
     },
   ): Promise<SpawnReplacementAgentResult> {
-    const agentDef = await this.registry.getAgent(params.agentId);
-    if (!agentDef) {
-      const err = new Error(
-        `agent ${params.agentId} not found in registry`,
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.AgentNotInstalled;
-      throw err;
-    }
+    const agentDef = await this.requireAgent(params.agentId);
     const plan = await planSpawn(agentDef, params.agentArgs ?? [], {
       npmRegistry: this.npmRegistry,
     });
@@ -5919,26 +5881,25 @@ export class SessionManager {
   ): Promise<{ sessionId: string; removed: number }> {
     const record = await this.store.read(sessionId);
     if (!record) {
-      const err = new Error(`session not found: ${sessionId}`) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.SessionNotFound;
-      throw err;
+      throw withCode(
+        new Error(`session not found: ${sessionId}`),
+        JsonRpcErrorCodes.SessionNotFound,
+      );
     }
     if (this.rollbackLocks.has(sessionId) || record.compactionState != null) {
-      const err = new Error(
-        "the session is being compacted or rolled back; try again when that finishes",
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.InvalidRequest;
-      throw err;
+      throw withCode(
+        new Error("the session is being compacted or rolled back; try again when that finishes"),
+        JsonRpcErrorCodes.InvalidRequest,
+      );
     }
     let removed = 0;
     const cut = async (): Promise<boolean> => {
       const outcome = await this.histories.truncateAfterTurn(sessionId, keepThrough);
       if (!outcome) {
-        const err = new Error(
-          `keepThrough messageId not found in the session's recent history: ${keepThrough}`,
-        ) as Error & { code: number };
-        err.code = JsonRpcErrorCodes.InvalidParams;
-        throw err;
+        throw withCode(
+          new Error(`keepThrough messageId not found in the session's recent history: ${keepThrough}`),
+          JsonRpcErrorCodes.InvalidParams,
+        );
       }
       removed = outcome.removed;
       if (removed === 0) {
@@ -6047,14 +6008,7 @@ export class SessionManager {
     if (existing && existing.isAlive()) {
       return existing;
     }
-    const agentDef = await this.registry.getAgent(agentId);
-    if (!agentDef) {
-      const err = new Error(
-        `agent ${agentId} not found in registry`,
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.AgentNotInstalled;
-      throw err;
-    }
+    const agentDef = await this.requireAgent(agentId);
     const plan = await planSpawn(agentDef, [], {
       npmRegistry: this.npmRegistry,
     });
@@ -6093,14 +6047,7 @@ export class SessionManager {
   // create/load/respawn and bootstrapAgentForAuth, so terminal-auth can
   // surface the exact same command/args/env the daemon would launch.
   async planSpawnForAgent(agentId: string): Promise<SpawnPlan> {
-    const agentDef = await this.registry.getAgent(agentId);
-    if (!agentDef) {
-      const err = new Error(
-        `agent ${agentId} not found in registry`,
-      ) as Error & { code: number };
-      err.code = JsonRpcErrorCodes.AgentNotInstalled;
-      throw err;
-    }
+    const agentDef = await this.requireAgent(agentId);
     return planSpawn(agentDef, [], { npmRegistry: this.npmRegistry });
   }
 
@@ -6275,28 +6222,17 @@ export class SessionManager {
     });
     session.onAgentCommandsChange((commands) => {
       void this.persistSnapshot(session.sessionId, {
-        agentCommands: commands.map((c) => ({
-          name: c.name,
-          ...(c.description !== undefined ? { description: c.description } : {}),
-        })),
+        agentCommands: commands.map(persistAgentCommand),
       }).catch(() => undefined);
     });
     session.onAgentModesChange((modes) => {
       void this.persistSnapshot(session.sessionId, {
-        agentModes: modes.map((m) => ({
-          id: m.id,
-          ...(m.name !== undefined ? { name: m.name } : {}),
-          ...(m.description !== undefined ? { description: m.description } : {}),
-        })),
+        agentModes: modes.map(persistAgentMode),
       }).catch(() => undefined);
     });
     session.onAgentModelsChange((models) => {
       void this.persistSnapshot(session.sessionId, {
-        agentModels: models.map((m) => ({
-          modelId: m.modelId,
-          ...(m.name !== undefined ? { name: m.name } : {}),
-          ...(m.description !== undefined ? { description: m.description } : {}),
-        })),
+        agentModels: models.map(persistAgentModel),
       }).catch(() => undefined);
     });
     session.onConfigOptionsChange((options) => {
@@ -6640,11 +6576,10 @@ export class SessionManager {
   require(sessionId: string): Session {
     const session = this.sessions.get(sessionId);
     if (!session) {
-      const err = new Error(`session ${sessionId} not found`) as Error & {
-        code: number;
-      };
-      err.code = JsonRpcErrorCodes.SessionNotFound;
-      throw err;
+      throw withCode(
+        new Error(`session ${sessionId} not found`),
+        JsonRpcErrorCodes.SessionNotFound,
+      );
     }
     return session;
   }
@@ -7077,24 +7012,16 @@ export class SessionManager {
   }> {
     const sourceRecord = await this.store.read(sourceSessionId);
     if (!sourceRecord) {
-      const err = new Error(`source session not found: ${sourceSessionId}`) as Error & {
-        code: number;
-      };
-      err.code = JsonRpcErrorCodes.SessionNotFound;
-      throw err;
+      throw withCode(
+        new Error(`source session not found: ${sourceSessionId}`),
+        JsonRpcErrorCodes.SessionNotFound,
+      );
     }
 
     const targetAgentId = opts.agentId ?? sourceRecord.agentId;
     const crossAgent = targetAgentId !== sourceRecord.agentId;
     if (crossAgent) {
-      const def = await this.registry.getAgent(targetAgentId);
-      if (!def) {
-        const err = new Error(
-          `agent ${targetAgentId} not found in registry`,
-        ) as Error & { code: number };
-        err.code = JsonRpcErrorCodes.AgentNotInstalled;
-        throw err;
-      }
+      await this.requireAgent(targetAgentId);
     }
 
     const sourceHistory = await this.histories.load(sourceSessionId).catch(() => []);
@@ -7119,11 +7046,10 @@ export class SessionManager {
       if (opts.forkAt !== undefined) {
         const ci = turnEndIndex(updatesOf(sourceHistory), opts.forkAt);
         if (ci < 0) {
-          const err = new Error(
-            `forkAt messageId not found in source history: ${opts.forkAt}`,
-          ) as Error & { code: number };
-          err.code = JsonRpcErrorCodes.InvalidParams;
-          throw err;
+          throw withCode(
+            new Error(`forkAt messageId not found in source history: ${opts.forkAt}`),
+            JsonRpcErrorCodes.InvalidParams,
+          );
         }
         forkedAt = opts.forkAt;
         slicedHistory = sourceHistory.slice(0, ci + 1);
@@ -7158,11 +7084,10 @@ export class SessionManager {
       if (opts.forkAt !== undefined && opts.forkAt !== "") {
         const ci = turnEndIndex(updatesOf(sourceHistory), opts.forkAt);
         if (ci < 0) {
-          const err = new Error(
-            `forkAt messageId not found in source history: ${opts.forkAt}`,
-          ) as Error & { code: number };
-          err.code = JsonRpcErrorCodes.InvalidParams;
-          throw err;
+          throw withCode(
+            new Error(`forkAt messageId not found in source history: ${opts.forkAt}`),
+            JsonRpcErrorCodes.InvalidParams,
+          );
         }
         forkedAt = opts.forkAt;
         slicedHistory = sourceHistory.slice(0, ci + 1);
@@ -7175,14 +7100,7 @@ export class SessionManager {
       // expensive part — planSpawn / npm-prefetch — is deferred to phase 2
       // so the HTTP response returns quickly and the TUI picker can
       // navigate to the new session without waiting on a network install.
-      const targetAgentDef = await this.registry.getAgent(targetAgentId);
-      if (!targetAgentDef) {
-        const err = new Error(
-          `agent ${targetAgentId} not found in registry`,
-        ) as Error & { code: number };
-        err.code = JsonRpcErrorCodes.AgentNotInstalled;
-        throw err;
-      }
+      const targetAgentDef = await this.requireAgent(targetAgentId);
       // Stash for phase 2.
       pendingSynthAgentDef = targetAgentDef;
 
@@ -8870,50 +8788,59 @@ export function forkMoveNote(
   );
 }
 
+function persistAgentCommand(c: {
+  name: string;
+  description?: string;
+}): PersistedAgentCommand {
+  return {
+    name: c.name,
+    ...(c.description !== undefined ? { description: c.description } : {}),
+  };
+}
+
+function persistAgentMode(m: {
+  id: string;
+  name?: string;
+  description?: string;
+}): PersistedAgentMode {
+  return {
+    id: m.id,
+    ...(m.name !== undefined ? { name: m.name } : {}),
+    ...(m.description !== undefined ? { description: m.description } : {}),
+  };
+}
+
+function persistAgentModel(m: {
+  modelId: string;
+  name?: string;
+  description?: string;
+}): PersistedAgentModel {
+  return {
+    modelId: m.modelId,
+    ...(m.name !== undefined ? { name: m.name } : {}),
+    ...(m.description !== undefined ? { description: m.description } : {}),
+  };
+}
+
 export function mergeForPersistence(
   session: Session,
   existing: SessionRecord | undefined,
 ): Omit<SessionRecord, "version"> {
   const persistedCommands =
     session.mergedAvailableCommands().length > 0
-      ? session
-          .agentOnlyAdvertisedCommands()
-          .map((c): PersistedAgentCommand => {
-            if (c.description !== undefined) {
-              return { name: c.name, description: c.description };
-            }
-            return { name: c.name };
-          })
+      ? session.agentOnlyAdvertisedCommands().map(persistAgentCommand)
       : undefined;
   const agentCommands = persistedCommands ?? existing?.agentCommands;
   const sessionModes = session.availableModes();
   const persistedModes =
     sessionModes.length > 0
-      ? sessionModes.map((m): PersistedAgentMode => {
-          const out: PersistedAgentMode = { id: m.id };
-          if (m.name !== undefined) {
-            out.name = m.name;
-          }
-          if (m.description !== undefined) {
-            out.description = m.description;
-          }
-          return out;
-        })
+      ? sessionModes.map(persistAgentMode)
       : undefined;
   const agentModes = persistedModes ?? existing?.agentModes;
   const sessionModels = session.availableModels();
   const persistedModels =
     sessionModels.length > 0
-      ? sessionModels.map((m): PersistedAgentModel => {
-          const out: PersistedAgentModel = { modelId: m.modelId };
-          if (m.name !== undefined) {
-            out.name = m.name;
-          }
-          if (m.description !== undefined) {
-            out.description = m.description;
-          }
-          return out;
-        })
+      ? sessionModels.map(persistAgentModel)
       : undefined;
   const agentModels = persistedModels ?? existing?.agentModels;
   const extraConfigOptionValues = session.extraConfigOptionValues();

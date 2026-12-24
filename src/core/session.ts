@@ -11859,7 +11859,7 @@ export function isTransientAuthFailure(err: unknown): boolean {
   );
 }
 
-function withCode(err: Error, code: number): Error & { code: number } {
+export function withCode(err: Error, code: number): Error & { code: number } {
   (err as Error & { code: number }).code = code;
   return err as Error & { code: number };
 }
