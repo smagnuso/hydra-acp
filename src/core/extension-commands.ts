@@ -7,6 +7,13 @@ export interface ExtensionCommandSpec {
   verb: string;
   argsHint?: string;
   description?: string;
+  // "immediate" opts this verb into out-of-band dispatch when the
+  // session is busy, like the immediate-flagged built-ins. Only for
+  // verbs that answer fast and need no turn semantics: the daemon
+  // bounds the invoke with a timeout instead of a cancellable queue
+  // chip. Absent means queue dispatch, which is also what an older
+  // daemon does with the field it never parsed.
+  dispatch?: "immediate";
 }
 
 interface Entry {

@@ -7886,6 +7886,168 @@ describe("Session", () => {
       expect(names).toContain("hydra my-custom-tool go");
       expect(names).not.toContain("hydra go");
     });
+
+    function stickTurn(mock: ReturnType<typeof makeMockAgent>): {
+      stick: () => Promise<void>;
+      release: () => void;
+    } {
+      const agentRequest = mock.agent.connection.request as ReturnType<
+        typeof vi.fn
+      >;
+      let releaseTurn: (() => void) | undefined;
+      agentRequest.mockImplementation(async (method: string) => {
+        if (method !== "session/prompt") {
+          return undefined;
+        }
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve;
+        });
+        return { stopReason: "end_turn" };
+      });
+      return {
+        async stick() {
+          while (releaseTurn === undefined) {
+            await new Promise((r) => setImmediate(r));
+          }
+        },
+        release() {
+          releaseTurn?.();
+        },
+      };
+    }
+
+    const chunkTexts = (stream: { sent: unknown[] }): string =>
+      stream.sent
+        .map(
+          (m) =>
+            ((m as { params?: { update?: { sessionUpdate?: string; content?: { text?: string } } } })
+              .params?.update?.sessionUpdate === "agent_message_chunk"
+              ? ((m as { params: { update: { content?: { text?: string } } } })
+                  .params.update.content?.text ?? "")
+              : ""),
+        )
+        .join("");
+
+    it("an extension verb registered dispatch:'immediate' runs out-of-band mid-turn", async () => {
+      const registry = new ExtensionCommandRegistry();
+      const { session, mock } = makeSessionWithRegistry(registry);
+      const { connection, request } = makeFakeExtensionConnection();
+      request.mockResolvedValue({ text: "spend: $1.23 of $5" });
+      registry.register("hydra-acp-budgeter", connection, [
+        { verb: "status", dispatch: "immediate" },
+        { verb: "reset" },
+      ]);
+      const { client, stream } = makeClient();
+      await session.attach(client, "full");
+      const turn = stickTurn(mock);
+      const stuck = session.prompt(client.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      await turn.stick();
+
+      // The elided "budgeter" form resolves through the prefixed-name
+      // fallback; would hang until the turn ended on the queue path.
+      const result = await session.prompt(client.clientId, {
+        prompt: [{ type: "text", text: "/hydra budgeter status" }],
+      });
+      expect(result).toMatchObject({
+        stopReason: "end_turn",
+        _meta: { "hydra-acp": { immediate: true } },
+      });
+      expect(request).toHaveBeenCalledWith(
+        "hydra-acp/commands/invoke",
+        expect.objectContaining({ verb: "status", args: "" }),
+      );
+      const text = chunkTexts(stream);
+      expect(text).toContain("» /hydra budgeter status");
+      expect(text).toContain("spend: $1.23 of $5");
+
+      turn.release();
+      await stuck;
+    });
+
+    it("an extension verb without the opt-in still waits in the queue mid-turn", async () => {
+      const registry = new ExtensionCommandRegistry();
+      const { session, mock } = makeSessionWithRegistry(registry);
+      const { connection, request } = makeFakeExtensionConnection();
+      request.mockResolvedValue({ text: "reset done" });
+      registry.register("hydra-acp-budgeter", connection, [
+        { verb: "status", dispatch: "immediate" },
+        { verb: "reset" },
+      ]);
+      const { client } = makeClient();
+      await session.attach(client, "full");
+      const turn = stickTurn(mock);
+      const stuck = session.prompt(client.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      await turn.stick();
+
+      const pending = session.prompt(client.clientId, {
+        prompt: [{ type: "text", text: "/hydra budgeter reset" }],
+      });
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(settled).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+
+      turn.release();
+      await stuck;
+      await pending;
+      expect(request).toHaveBeenCalledWith(
+        "hydra-acp/commands/invoke",
+        expect.objectContaining({ verb: "reset" }),
+      );
+    });
+
+    it("a stalled immediate extension invoke is bounded by the dispatch timeout", async () => {
+      const registry = new ExtensionCommandRegistry();
+      const { session, mock } = makeSessionWithRegistry(registry);
+      const { connection, request, notifications } =
+        makeFakeExtensionConnection();
+      request.mockImplementation(() => new Promise(() => undefined));
+      registry.register("hydra-acp-budgeter", connection, [
+        { verb: "status", dispatch: "immediate" },
+      ]);
+      const { client, stream } = makeClient();
+      await session.attach(client, "full");
+      const turn = stickTurn(mock);
+      const stuck = session.prompt(client.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      await turn.stick();
+
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const pending = session.prompt(client.clientId, {
+          prompt: [{ type: "text", text: "/hydra budgeter status" }],
+        });
+        for (let i = 0; i < 4; i += 1) {
+          await new Promise((r) => setImmediate(r));
+        }
+        expect(request).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10_000);
+        const result = await pending;
+        expect(result).toMatchObject({
+          stopReason: "cancelled",
+          _meta: { "hydra-acp": { immediate: true } },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(
+        notifications.some((n) => n.method === "hydra-acp/commands/cancel"),
+      ).toBe(true);
+      expect(chunkTexts(stream)).toContain("no reply after 10s");
+
+      turn.release();
+      await stuck;
+    });
   });
 
   describe("applyModelChange / applyModeChange broadcast", () => {

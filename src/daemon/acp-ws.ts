@@ -512,6 +512,7 @@ export function registerAcpWsEndpoint(
                   verb?: unknown;
                   argsHint?: unknown;
                   description?: unknown;
+                  dispatch?: unknown;
                 };
                 // An empty `verb` is allowed: it lets an extension opt
                 // into bare `/hydra <name>` invocation (no following
@@ -527,6 +528,9 @@ export function registerAcpWsEndpoint(
                 }
                 if (typeof obj.description === "string") {
                   spec.description = obj.description;
+                }
+                if (obj.dispatch === "immediate") {
+                  spec.dispatch = "immediate";
                 }
                 return spec;
               })

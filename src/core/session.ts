@@ -22,6 +22,12 @@ const generateChainToken = customAlphabet(HYDRA_ID_ALPHABET, 16);
 // Maximum number of history entries scanned when checking for open tool-call
 // chains before a swap. Bounds I/O cost.
 const AGENT_SESSION_CLOSE_TIMEOUT_MS = 2000;
+// Bound on an immediate-dispatched extension verb's commands/invoke.
+// Out-of-band dispatch has no queue chip to cancel from, so a stalled
+// extension would otherwise wedge the originator's session/prompt
+// response. Verbs opting into immediate dispatch are expected to
+// answer well inside this.
+const IMMEDIATE_EXTENSION_DISPATCH_TIMEOUT_MS = 10_000;
 const QUIESCE_TAIL_SCAN_ENTRIES = 20;
 
 // Default number of recent turns to include in compaction seeds and fork
@@ -8251,10 +8257,10 @@ export class Session {
 
   // True when the parsed invocation names a built-in verb flagged
   // `immediate` in HYDRA_COMMANDS (or one of the always-immediate
-  // top-level reads). A bare alias only counts when it resolves to a
-  // built-in: an elided extension name keeps queue dispatch, since the
-  // daemon cannot know whether an extension verb tolerates running
-  // mid-turn.
+  // top-level reads), or an extension verb whose registration opted
+  // into immediate dispatch. Built-in verbs shadow extension names, so
+  // the extension check only runs when the first word is not a
+  // built-in.
   private isImmediateSlash(parsed: {
     promptText: string;
     slashFirstWord: string;
@@ -8274,10 +8280,70 @@ export class Session {
     ) {
       verb = parsed.bareWord;
     }
-    if (verb === undefined) {
-      return false;
+    if (
+      verb !== undefined &&
+      HYDRA_COMMANDS.some((c) => c.verb === verb && c.immediate === true)
+    ) {
+      return true;
     }
-    return HYDRA_COMMANDS.some((c) => c.verb === verb && c.immediate === true);
+    return this.immediateExtensionTarget(parsed) !== undefined;
+  }
+
+  // Resolve the parsed invocation to a registered extension verb that
+  // opted into immediate dispatch (`dispatch: "immediate"` on
+  // hydra-acp/commands/register). Handles both the explicit
+  // "/hydra <name> <verb>" form (exact name or the elided
+  // hydra-/hydra-acp- prefix forms) and a bare alias that
+  // aliasableBareVerbs resolved to an extension. Undefined means the
+  // invocation is not an extension verb, or that verb keeps queue
+  // dispatch.
+  private immediateExtensionTarget(parsed: {
+    promptText: string;
+    slashFirstWord: string;
+    bareWord: string;
+    isBareAlias: boolean;
+  }): { name: string; verb: string } | undefined {
+    const registry = this.extensionCommands;
+    if (!registry) {
+      return undefined;
+    }
+    let name: string;
+    let verb: string;
+    if (parsed.slashFirstWord === "/hydra") {
+      const rest = parsed.promptText.slice("/hydra".length).trim();
+      const m = /^(\S+)(?:\s+(\S+))?/.exec(rest);
+      const first = m?.[1];
+      if (first === undefined || HYDRA_COMMANDS.some((c) => c.verb === first)) {
+        return undefined;
+      }
+      name = first;
+      verb = m?.[2] ?? "";
+    } else if (parsed.isBareAlias) {
+      const owner = this.aliasableBareVerbs().get(parsed.bareWord);
+      if (owner === undefined || owner === "__hydra__") {
+        return undefined;
+      }
+      name = owner;
+      const rest = parsed.promptText
+        .slice(parsed.slashFirstWord.length)
+        .trim();
+      verb = /^\S+/.exec(rest)?.[0] ?? "";
+    } else {
+      return undefined;
+    }
+    const resolved = registry.has(name)
+      ? name
+      : prefixedExtensionNames(name).find((candidate) => registry.has(candidate));
+    if (resolved === undefined) {
+      return undefined;
+    }
+    const spec = registry
+      .get(resolved)
+      ?.commands.find((c) => c.verb === verb);
+    if (spec?.dispatch !== "immediate") {
+      return undefined;
+    }
+    return { name: resolved, verb };
   }
 
   // An immediate-flagged built-in typed while the session is busy runs
@@ -8336,7 +8402,37 @@ export class Session {
       },
     });
     try {
-      const result = await this.dispatchBuiltinSlash(parsed, messageId);
+      const dispatch = this.dispatchBuiltinSlash(parsed, messageId);
+      // An extension invoke dispatched out-of-band has no queue chip to
+      // cancel from, so bound it: fire the registry's cancel race and
+      // tell the user. The extension may still finish on its own; only
+      // the daemon-side await is abandoned.
+      const ext = this.immediateExtensionTarget(parsed);
+      let timedOut = false;
+      let timer: NodeJS.Timeout | undefined;
+      if (ext !== undefined) {
+        timer = setTimeout(() => {
+          if (!this.inFlightExtensionDispatches.has(messageId)) {
+            return;
+          }
+          timedOut = true;
+          this.cancelExtensionDispatch(messageId, "abandoned");
+        }, IMMEDIATE_EXTENSION_DISPATCH_TIMEOUT_MS);
+        timer.unref?.();
+      }
+      let result: unknown;
+      try {
+        result = await dispatch;
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      }
+      if (timedOut && ext !== undefined) {
+        this.emitExtensionReply(
+          `/hydra ${ext.name}${ext.verb ? ` ${ext.verb}` : ""}: no reply after ${IMMEDIATE_EXTENSION_DISPATCH_TIMEOUT_MS / 1000}s; the extension may still be working`,
+        );
+      }
       const base =
         typeof result === "object" && result !== null
           ? (result as Record<string, unknown>)
