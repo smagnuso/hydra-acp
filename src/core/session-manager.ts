@@ -1289,6 +1289,163 @@ export class SessionManager {
     return this.scheduleCommand(session, args);
   };
 
+  // The Session constructor wiring that is the same however the session
+  // came to be (create, cold resurrect, import reseed): manager-owned
+  // limits and services, plus the per-session hook closures. `getSession`
+  // is lazy because the hooks capture the Session being constructed.
+  // `fallbackMcpServers` backs the respawn paths on sessions that carry
+  // their own server list (resurrect/import); create passes none.
+  private sessionWiring(
+    sessionId: string,
+    getSession: () => Session,
+    fallbackMcpServers?: CreateSessionParams["mcpServers"],
+  ): Pick<
+    SessionInit,
+    | "idleTimeoutMs"
+    | "backgroundTaskTracking"
+    | "orphanTimeoutMs"
+    | "idleEventTimeoutMs"
+    | "logger"
+    | "spawnReplacementAgent"
+    | "loadExistingAgentSession"
+    | "listSessions"
+    | "scheduleCommand"
+    | "availableAgents"
+    | "historyStore"
+    | "historyMaxEntries"
+    | "extensionCommands"
+    | "scheduleSynopsis"
+    | "autoTitle"
+    | "scheduleWorkspaceSnapshot"
+    | "scheduleCompaction"
+    | "resolveAgentId"
+    | "getCompactionState"
+    | "getUpstreamGenerations"
+    | "getPendingAgentSwap"
+    | "uncompactHook"
+    | "forkHook"
+    | "workspaceHook"
+    | "cdHook"
+    | "onCompactionSwapHook"
+    | "persistWatermarkHook"
+    | "clearRollbackBreadcrumbHook"
+  > {
+    return {
+      idleTimeoutMs: this.idleTimeoutMs,
+      ...(this.backgroundTaskTracking !== undefined
+        ? { backgroundTaskTracking: this.backgroundTaskTracking }
+        : {}),
+      orphanTimeoutMs: this.orphanTimeoutMs,
+      idleEventTimeoutMs: this.idleEventTimeoutMs,
+      logger: this.logger,
+      spawnReplacementAgent: (p) =>
+        this.bootstrapAgent({
+          ...p,
+          mcpServers: p.mcpServers ?? fallbackMcpServers ?? [],
+          selfSessionId: sessionId,
+        }),
+      loadExistingAgentSession: (upstreamId, p) =>
+        this.bootstrapAgentLoad(upstreamId, {
+          ...p,
+          mcpServers: p.mcpServers ?? fallbackMcpServers ?? [],
+          selfSessionId: sessionId,
+        }),
+      listSessions: () => this.list(),
+      scheduleCommand: this.runScheduleCommand,
+      availableAgents: () => this.agentCatalog,
+      historyStore: this.histories,
+      historyMaxEntries: this.sessionHistoryMaxEntries,
+      extensionCommands: this.extensionCommands,
+      scheduleSynopsis: () => this.synopsisCoordinator.schedule(sessionId),
+      autoTitle: this.autoTitle,
+      scheduleWorkspaceSnapshot: () =>
+        this.scheduleWorkspaceSnapshot(getSession()),
+      scheduleCompaction: (opts) => this.scheduleCompaction(sessionId, opts),
+      resolveAgentId: async (id) => (await this.registry.getAgent(id))?.id,
+      getCompactionState: () => this.getCompactionState(sessionId),
+      getUpstreamGenerations: () => this.getUpstreamGenerations(sessionId),
+      getPendingAgentSwap: () => this.getPendingAgentSwap(sessionId),
+      uncompactHook: () => this.performUncompact(sessionId),
+      forkHook: (opts) => this.forkSession(sessionId, opts ?? {}),
+      workspaceHook: (action, name, opts) =>
+        this.runWorkspaceAction(sessionId, action, name, opts),
+      cdHook: (target) => this.changeDirectory(sessionId, target),
+      onCompactionSwapHook: (breadcrumb) =>
+        void this.persistRollbackBreadcrumb(sessionId, breadcrumb).catch(
+          () => undefined,
+        ),
+      persistWatermarkHook: (summarizedThroughEntry) =>
+        void this.mutateRecord(sessionId, { summarizedThroughEntry }).catch(
+          () => undefined,
+        ),
+      clearRollbackBreadcrumbHook: () =>
+        void this.mutateRecord(sessionId, {}, ["rollbackBreadcrumb"]).catch(
+          () => undefined,
+        ),
+    };
+  }
+
+  // SessionInit fields recovered verbatim from the persisted record,
+  // common to the cold-resurrect and import-reseed paths.
+  private recordFieldsForResurrect(
+    params: ResurrectParams,
+  ): Pick<
+    SessionInit,
+    | "currentUsage"
+    | "agentCommands"
+    | "summarizedThroughEntry"
+    | "firstPromptSeeded"
+    | "upstreamRespawned"
+    | "createdAt"
+    | "originatingClient"
+    | "scheduledBy"
+    | "interactive"
+    | "priority"
+    | "tags"
+    | "lastTurnEndedAt"
+    | "readAt"
+    | "forkedFromSessionId"
+    | "forkedFromMessageId"
+    | "side"
+    | "forwardedEnv"
+    | "elicitationForms"
+    | "mcpServers"
+    | "attentionFlags"
+  > {
+    return {
+      currentUsage: params.currentUsage,
+      agentCommands: params.agentCommands,
+      summarizedThroughEntry: params.summarizedThroughEntry,
+      // Only gate the first-prompt title heuristic when we actually have
+      // a title to preserve. A title-less session (lost to a write race
+      // or never seeded) should re-derive from the next prompt rather
+      // than stay stuck.
+      firstPromptSeeded: !!params.title,
+      // This agent process is freshly spawned for a session that already
+      // exists: the same gate a live in-process respawn gets via
+      // wireAgent's { respawn: true }, needed here too since both paths
+      // construct a brand-new Session instance instead of reusing one.
+      upstreamRespawned: true,
+      createdAt: params.createdAt
+        ? new Date(params.createdAt).getTime()
+        : undefined,
+      originatingClient: params.originatingClient,
+      scheduledBy: params.scheduledBy,
+      interactive: params.interactive,
+      priority: params.priority,
+      tags: params.tags,
+      lastTurnEndedAt: params.lastTurnEndedAt,
+      readAt: params.readAt,
+      forkedFromSessionId: params.forkedFromSessionId,
+      forkedFromMessageId: params.forkedFromMessageId,
+      side: params.side,
+      forwardedEnv: params.forwardedEnv,
+      elicitationForms: params.elicitationForms,
+      mcpServers: params.mcpServers ?? [],
+      attentionFlags: params.attentionFlags,
+    };
+  }
+
   async create(params: CreateSessionParams): Promise<Session> {
     params = { ...params, cwd: nativeCwd(expandHome(params.cwd)) };
     // Canonicalize the caller-supplied agentId to the registry's id
@@ -1375,33 +1532,10 @@ export class SessionManager {
       ...(fresh.modelVerb ? { modelVerb: fresh.modelVerb } : {}),
       title: params.title,
       agentArgs: params.agentArgs,
-      idleTimeoutMs: this.idleTimeoutMs,
-      ...(this.backgroundTaskTracking !== undefined
-        ? { backgroundTaskTracking: this.backgroundTaskTracking }
-        : {}),
-      orphanTimeoutMs: this.orphanTimeoutMs,
-      idleEventTimeoutMs: this.idleEventTimeoutMs,
-      logger: this.logger,
-      spawnReplacementAgent: (p) =>
-        this.bootstrapAgent({
-          ...p,
-          mcpServers: p.mcpServers ?? [],
-          selfSessionId: sessionId,
-        }),
-      loadExistingAgentSession: (upstreamId, p) =>
-        this.bootstrapAgentLoad(upstreamId, {
-          ...p,
-          mcpServers: p.mcpServers ?? [],
-          selfSessionId: sessionId,
-        }),
+      ...this.sessionWiring(sessionId, () => session),
       ...(params.mintMcpServersForSwap
         ? { mintMcpServersForSwap: params.mintMcpServersForSwap }
         : {}),
-      listSessions: () => this.list(),
-      scheduleCommand: this.runScheduleCommand,
-      availableAgents: () => this.agentCatalog,
-      historyStore: this.histories,
-      historyMaxEntries: this.sessionHistoryMaxEntries,
       currentModel: fresh.initialModel,
       currentMode: fresh.initialMode,
       agentModes: fresh.initialModes,
@@ -1415,26 +1549,6 @@ export class SessionManager {
       forwardedEnv: params.forwardedEnv,
       elicitationForms: params.elicitationForms,
       mcpServers: params.mcpServers ?? [],
-      extensionCommands: this.extensionCommands,
-      scheduleSynopsis: () => this.synopsisCoordinator.schedule(session.sessionId),
-      autoTitle: this.autoTitle,
-      scheduleWorkspaceSnapshot: () => this.scheduleWorkspaceSnapshot(session),
-      scheduleCompaction: (opts) => this.scheduleCompaction(session.sessionId, opts),
-      resolveAgentId: async (id) => (await this.registry.getAgent(id))?.id,
-      getCompactionState: () => this.getCompactionState(session.sessionId),
-      getUpstreamGenerations: () => this.getUpstreamGenerations(session.sessionId),
-      getPendingAgentSwap: () => this.getPendingAgentSwap(session.sessionId),
-      uncompactHook: () => this.performUncompact(session.sessionId),
-      forkHook: (opts) => this.forkSession(session.sessionId, opts ?? {}),
-      workspaceHook: (action, name, opts) =>
-        this.runWorkspaceAction(session.sessionId, action, name, opts),
-      cdHook: (target) => this.changeDirectory(session.sessionId, target),
-      onCompactionSwapHook: (breadcrumb) =>
-        void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
-      persistWatermarkHook: (summarizedThroughEntry) =>
-        void this.mutateRecord(session.sessionId, { summarizedThroughEntry }).catch(() => undefined),
-      clearRollbackBreadcrumbHook: () =>
-        void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });
     timer.mark("create.session-ctor");
     // Ask the provider what is odd about this particular workspace and
@@ -1718,42 +1832,22 @@ export class SessionManager {
       title: params.title,
       agentArgs: params.agentArgs,
       lastActivityAt: params.lastActivityAt,
-      idleTimeoutMs: this.idleTimeoutMs,
-      ...(this.backgroundTaskTracking !== undefined
-        ? { backgroundTaskTracking: this.backgroundTaskTracking }
-        : {}),
-      orphanTimeoutMs: this.orphanTimeoutMs,
-      idleEventTimeoutMs: this.idleEventTimeoutMs,
-      logger: this.logger,
-      spawnReplacementAgent: (p) =>
-        this.bootstrapAgent({
-          ...p,
-          mcpServers: p.mcpServers ?? params.mcpServers ?? [],
-          selfSessionId: params.hydraSessionId,
-        }),
-      loadExistingAgentSession: (upstreamId, p) =>
-        this.bootstrapAgentLoad(upstreamId, {
-          ...p,
-          mcpServers: p.mcpServers ?? params.mcpServers ?? [],
-          selfSessionId: params.hydraSessionId,
-        }),
+      ...this.sessionWiring(
+        params.hydraSessionId,
+        () => session,
+        params.mcpServers,
+      ),
       ...(params.mintMcpServersForSwap
         ? { mintMcpServersForSwap: params.mintMcpServersForSwap }
         : {}),
-      listSessions: () => this.list(),
-      scheduleCommand: this.runScheduleCommand,
-      availableAgents: () => this.agentCatalog,
-      historyStore: this.histories,
-      historyMaxEntries: this.sessionHistoryMaxEntries,
       currentModel: effectiveModel,
       currentMode: effectiveMode,
 
-      currentUsage: params.currentUsage,
+      ...this.recordFieldsForResurrect(params),
       // This path reached the agent via session/load on the SAME upstream
       // session id, so an agent that scopes its cost ledger to the session
       // will re-report the total loadFromDisk just banked.
       reloadsUpstreamLedger: true,
-      agentCommands: params.agentCommands,
       agentModes: advertisedModes,
       // Always prefer the fresh list from session/load over the persisted
       // snapshot — the proxy's available models can change between daemon
@@ -1761,55 +1855,7 @@ export class SessionManager {
       // treated as a cold fallback here, not the authoritative source.
       agentModels: advertisedModels,
       agentConfigOptions: advertisedConfigOptions,
-      summarizedThroughEntry: params.summarizedThroughEntry,
       compactionState: params.compactionState,
-      // Only gate the first-prompt title heuristic when we actually have
-      // a title to preserve. A title-less session (lost to a write race
-      // or never seeded) should re-derive from the next prompt rather
-      // than stay stuck.
-      firstPromptSeeded: !!params.title,
-      // This agent process is freshly spawned for a session that already
-      // exists — same gate a live in-process respawn gets via wireAgent's
-      // { respawn: true }, needed here too since resurrect constructs a
-      // brand-new Session instance instead of reusing one.
-      upstreamRespawned: true,
-      createdAt: params.createdAt
-        ? new Date(params.createdAt).getTime()
-        : undefined,
-      originatingClient: params.originatingClient,
-      scheduledBy: params.scheduledBy,
-      interactive: params.interactive,
-      priority: params.priority,
-      tags: params.tags,
-      lastTurnEndedAt: params.lastTurnEndedAt,
-      readAt: params.readAt,
-      forkedFromSessionId: params.forkedFromSessionId,
-      forkedFromMessageId: params.forkedFromMessageId,
-      side: params.side,
-      forwardedEnv: params.forwardedEnv,
-      elicitationForms: params.elicitationForms,
-      mcpServers: params.mcpServers ?? [],
-      extensionCommands: this.extensionCommands,
-      attentionFlags: params.attentionFlags,
-      scheduleSynopsis: () => this.synopsisCoordinator.schedule(session.sessionId),
-      autoTitle: this.autoTitle,
-      scheduleWorkspaceSnapshot: () => this.scheduleWorkspaceSnapshot(session),
-      scheduleCompaction: (opts) => this.scheduleCompaction(session.sessionId, opts),
-      resolveAgentId: async (id) => (await this.registry.getAgent(id))?.id,
-      getCompactionState: () => this.getCompactionState(session.sessionId),
-      getUpstreamGenerations: () => this.getUpstreamGenerations(session.sessionId),
-      getPendingAgentSwap: () => this.getPendingAgentSwap(session.sessionId),
-      uncompactHook: () => this.performUncompact(session.sessionId),
-      forkHook: (opts) => this.forkSession(session.sessionId, opts ?? {}),
-      workspaceHook: (action, name, opts) =>
-        this.runWorkspaceAction(session.sessionId, action, name, opts),
-      cdHook: (target) => this.changeDirectory(session.sessionId, target),
-      onCompactionSwapHook: (breadcrumb) =>
-        void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
-      persistWatermarkHook: (summarizedThroughEntry) =>
-        void this.mutateRecord(session.sessionId, { summarizedThroughEntry }).catch(() => undefined),
-      clearRollbackBreadcrumbHook: () =>
-        void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });
     await this.attachManagerHooks(session);
     await this.holdWorkspaceLock(session);
@@ -1900,91 +1946,27 @@ export class SessionManager {
       ...(fresh.modelVerb ? { modelVerb: fresh.modelVerb } : {}),
       title: params.title,
       agentArgs: params.agentArgs,
-      idleTimeoutMs: this.idleTimeoutMs,
-      ...(this.backgroundTaskTracking !== undefined
-        ? { backgroundTaskTracking: this.backgroundTaskTracking }
-        : {}),
-      orphanTimeoutMs: this.orphanTimeoutMs,
-      idleEventTimeoutMs: this.idleEventTimeoutMs,
-      logger: this.logger,
-      spawnReplacementAgent: (p) =>
-        this.bootstrapAgent({
-          ...p,
-          mcpServers: p.mcpServers ?? params.mcpServers ?? [],
-          selfSessionId: params.hydraSessionId,
-        }),
-      loadExistingAgentSession: (upstreamId, p) =>
-        this.bootstrapAgentLoad(upstreamId, {
-          ...p,
-          mcpServers: p.mcpServers ?? params.mcpServers ?? [],
-          selfSessionId: params.hydraSessionId,
-        }),
+      ...this.sessionWiring(
+        params.hydraSessionId,
+        () => session,
+        params.mcpServers,
+      ),
       ...(params.mintMcpServersForSwap
         ? { mintMcpServersForSwap: params.mintMcpServersForSwap }
         : {}),
-      listSessions: () => this.list(),
-      scheduleCommand: this.runScheduleCommand,
-      availableAgents: () => this.agentCatalog,
-      historyStore: this.histories,
-      historyMaxEntries: this.sessionHistoryMaxEntries,
       currentModel: effectiveModel,
       currentMode: effectiveMode,
 
-      currentUsage: params.currentUsage,
-      agentCommands: params.agentCommands,
+      ...this.recordFieldsForResurrect(params),
       agentModes: advertisedModes,
       agentModels: advertisedModels,
       agentConfigOptions: restoredConfigOptions ?? fresh.initialConfigOptions,
-      summarizedThroughEntry: params.summarizedThroughEntry,
-      firstPromptSeeded: !!params.title,
-      // Import-reseed mints a brand-new upstream via session/new and
-      // replays history into it as a takeover transcript — the freshest
-      // possible upstream, and the one most likely to guess its own title
-      // off that replay. See doResurrect's identical flag for why.
-      upstreamRespawned: true,
-      createdAt: params.createdAt
-        ? new Date(params.createdAt).getTime()
-        : undefined,
-      originatingClient: params.originatingClient,
-      scheduledBy: params.scheduledBy,
-      interactive: params.interactive,
-      priority: params.priority,
-      tags: params.tags,
-      lastTurnEndedAt: params.lastTurnEndedAt,
-      readAt: params.readAt,
-      forkedFromSessionId: params.forkedFromSessionId,
-      forkedFromMessageId: params.forkedFromMessageId,
       // Only this first spawn says it; a later resurrect finds the agent
       // already told.
       situationNote:
         params.forkedFromCwd !== undefined
           ? forkMoveNote(params.forkedFromCwd, cwd, resolvedTarget.workspace)
           : undefined,
-      side: params.side,
-      forwardedEnv: params.forwardedEnv,
-      elicitationForms: params.elicitationForms,
-      mcpServers: params.mcpServers ?? [],
-      extensionCommands: this.extensionCommands,
-      attentionFlags: params.attentionFlags,
-      scheduleSynopsis: () => this.synopsisCoordinator.schedule(session.sessionId),
-      autoTitle: this.autoTitle,
-      scheduleWorkspaceSnapshot: () => this.scheduleWorkspaceSnapshot(session),
-      scheduleCompaction: (opts) => this.scheduleCompaction(session.sessionId, opts),
-      resolveAgentId: async (id) => (await this.registry.getAgent(id))?.id,
-      getCompactionState: () => this.getCompactionState(session.sessionId),
-      getUpstreamGenerations: () => this.getUpstreamGenerations(session.sessionId),
-      getPendingAgentSwap: () => this.getPendingAgentSwap(session.sessionId),
-      uncompactHook: () => this.performUncompact(session.sessionId),
-      forkHook: (opts) => this.forkSession(session.sessionId, opts ?? {}),
-      workspaceHook: (action, name, opts) =>
-        this.runWorkspaceAction(session.sessionId, action, name, opts),
-      cdHook: (target) => this.changeDirectory(session.sessionId, target),
-      onCompactionSwapHook: (breadcrumb) =>
-        void this.persistRollbackBreadcrumb(session.sessionId, breadcrumb).catch(() => undefined),
-      persistWatermarkHook: (summarizedThroughEntry) =>
-        void this.mutateRecord(session.sessionId, { summarizedThroughEntry }).catch(() => undefined),
-      clearRollbackBreadcrumbHook: () =>
-        void this.mutateRecord(session.sessionId, {}, ["rollbackBreadcrumb"]).catch(() => undefined),
     });
     await this.attachManagerHooks(session);
     await this.holdWorkspaceLock(session);
@@ -2721,6 +2703,28 @@ export class SessionManager {
     return workspaceAnchorRefs(label).start;
   }
 
+  // Re-baseline the source after workspace content lands in it, so the
+  // next `stop` measures divergence from this state rather than from
+  // `start` (which would report the workspace's own work as the user's).
+  // Best-effort on both steps: a failure costs a stale warning on the
+  // next landing, never the landing that already succeeded.
+  private async rebaselineSource(
+    provider: NonNullable<ReturnType<typeof getWorkspaceProvider>>,
+    asWs: ReturnType<SessionManager["asWorkspace"]>,
+    source: string,
+    label: string,
+    verb: "landing" | "applying",
+  ): Promise<void> {
+    const after = await provider
+      .captureWorkingState(source, `hydra: source state after ${verb} ${label}`)
+      .catch(() => undefined);
+    if (after !== undefined) {
+      await provider
+        .retainSnapshot({ ...asWs, path: source }, this.baselineRefFor(label), after)
+        .catch(() => undefined);
+    }
+  }
+
   /**
    * How the source tree was left by the most recent successful landing.
    *
@@ -2968,46 +2972,45 @@ export class SessionManager {
     if (action === "clean") {
       return await this.cleanWorkspace(session, ws, { deep: opts?.deep === true });
     }
-    if (action === "merge") {
-      session.broadcastWorkspacePhase({ phase: "landing" });
-      let landed: { merged: string; warnings: string[] };
+    // Announce a long-running workspace phase, run it, and flag failure.
+    const runPhase = async <T>(
+      phase: "landing" | "applying",
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      session.broadcastWorkspacePhase({ phase });
       try {
-        landed = await this.mergeWorkspaceIntoSource(ws, session.sessionId);
+        return await run();
       } catch (err) {
         const base = err instanceof Error ? err.message : String(err);
         session.broadcastWorkspacePhase({ phase: "failed", error: base });
         throw err;
       }
-      // Staying put, so clear the indicator rather than leaving it lit.
+    };
+    // merge/apply stay put: nothing relocated, so the indicator is
+    // cleared rather than left lit.
+    const clearPhaseIndicator = (): void => {
       session.broadcastWorkspacePhase({
         phase: "entered",
         cwd: session.cwd,
         sourceCwd: ws.sourceCwd,
         label: ws.label,
       });
+    };
+    if (action === "merge") {
+      const landed = await runPhase("landing", () =>
+        this.mergeWorkspaceIntoSource(ws, session.sessionId),
+      );
+      clearPhaseIndicator();
       return [
         `${landed.merged}; still working in ${shortenHomePath(ws.path)}.`,
         ...landed.warnings,
       ].join("\n");
     }
     if (action === "apply") {
-      session.broadcastWorkspacePhase({ phase: "applying" });
-      let staged: { applied: string; warnings: string[] };
-      try {
-        staged = await this.applyWorkspaceToSource(ws, session.sessionId);
-      } catch (err) {
-        const base = err instanceof Error ? err.message : String(err);
-        session.broadcastWorkspacePhase({ phase: "failed", error: base });
-        throw err;
-      }
-      // Staying put, like `merge`: nothing relocated, so the indicator is
-      // cleared rather than left lit.
-      session.broadcastWorkspacePhase({
-        phase: "entered",
-        cwd: session.cwd,
-        sourceCwd: ws.sourceCwd,
-        label: ws.label,
-      });
+      const staged = await runPhase("applying", () =>
+        this.applyWorkspaceToSource(ws, session.sessionId),
+      );
+      clearPhaseIndicator();
       return [staged.applied, ...staged.warnings].join("\n");
     }
     if (action === "stop") {
@@ -3046,15 +3049,9 @@ export class SessionManager {
       // Progress phases, matching what `start` reports. The merge walks
       // two trees and the swap respawns an agent, so an `stop` on a real
       // repository is long enough that silence reads as a hang.
-      session.broadcastWorkspacePhase({ phase: "landing" });
-      let landed: { merged: string; warnings: string[] };
-      try {
-        landed = await this.mergeWorkspaceIntoSource(ws, session.sessionId);
-      } catch (err) {
-        const base = err instanceof Error ? err.message : String(err);
-        session.broadcastWorkspacePhase({ phase: "failed", error: base });
-        throw err;
-      }
+      const landed = await runPhase("landing", () =>
+        this.mergeWorkspaceIntoSource(ws, session.sessionId),
+      );
       // One message, at the end. The merge used to be streamed here
       // because the swap that follows announced itself, and a command's
       // result text waits for the turn to end — so returning the merge
@@ -3592,17 +3589,10 @@ export class SessionManager {
     // Best-effort: a failure here costs a stale warning on the next
     // landing, which is not worth failing a landing that has already
     // succeeded over.
-    const after = await provider
-      .captureWorkingState(source, `hydra: source state after landing ${ws.label}`)
-      .catch(() => undefined);
-    if (after !== undefined) {
-      // Retained like the others: this one moves on every landing, so the
-      // provider's history of it is the record of where each landing left
-      // the source.
-      await provider
-        .retainSnapshot({ ...asWs, path: source }, this.baselineRefFor(ws.label), after)
-        .catch(() => undefined);
-    }
+    // Retained like the others: the baseline moves on every landing, so
+    // the provider's history of it is the record of where each landing
+    // left the source.
+    await this.rebaselineSource(provider, asWs, source, ws.label, "landing");
 
     const warnings: string[] = [];
     if (!replayed) {
@@ -3851,14 +3841,7 @@ export class SessionManager {
     // `stop` measures divergence from `start`, finds the changeset this
     // just staged, and reports the workspace's own work as the user's,
     // then replays it on top of the same content arriving from the branch.
-    const after = await provider
-      .captureWorkingState(source, `hydra: source state after applying ${ws.label}`)
-      .catch(() => undefined);
-    if (after !== undefined) {
-      await provider
-        .retainSnapshot({ ...asWs, path: source }, this.baselineRefFor(ws.label), after)
-        .catch(() => undefined);
-    }
+    await this.rebaselineSource(provider, asWs, source, ws.label, "applying");
 
     const warnings: string[] = [];
     if (outcome.alreadyPresent === true) {
@@ -5452,6 +5435,46 @@ export class SessionManager {
   // Bootstrap a fresh agent process: registry resolve → spawn → initialize
   // → session/new. Shared by create() and the /hydra agent path so both
   // go through the same env / capabilities / error-handling.
+  // The initialize handshake every fresh-spawn bootstrap performs:
+  // advertise our capabilities, record the agent's auth methods and
+  // steering support, return its advertised capabilities.
+  private async initializeSpawnedAgent(
+    agent: AgentInstance,
+    elicitationForms: boolean | undefined,
+  ): Promise<AgentCapabilities | undefined> {
+    const initResult = await agent.connection.request<Record<string, unknown>>(
+      "initialize",
+      {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        clientCapabilities: this.clientCaps(elicitationForms),
+        clientInfo: { name: "hydra", version: HYDRA_VERSION },
+      },
+    );
+    agent.authMethods = parseAuthMethods(initResult.authMethods);
+    agent.steeringSupported = parseSteeringSupported(initResult);
+    return initResult.agentCapabilities as AgentCapabilities | undefined;
+  }
+
+  // Kill the half-started agent and rethrow with bring-up context.
+  // Promise<never>, so a catch block can `return this.failBringup(...)`.
+  private async failBringup(
+    err: unknown,
+    agent: AgentInstance,
+    agentId: string,
+    plan: { command: string; args: string[] },
+    cwd: string,
+  ): Promise<never> {
+    await agent.kill().catch(() => undefined);
+    throw enrichAuthRequired(
+      enrichBringupFailure(err, agent, agentId, {
+        command: plan.command,
+        args: plan.args,
+        cwd,
+      }),
+      agent,
+    );
+  }
+
   private async bootstrapAgent(params: {
     agentId: string;
     cwd: string;
@@ -5514,19 +5537,10 @@ export class SessionManager {
     });
     timer?.mark("boot.spawn");
     try {
-      const initResult = await agent.connection.request<Record<string, unknown>>(
-        "initialize",
-        {
-          protocolVersion: ACP_PROTOCOL_VERSION,
-          clientCapabilities: this.clientCaps(params.elicitationForms),
-          clientInfo: { name: "hydra", version: HYDRA_VERSION },
-        },
+      const agentCapabilities = await this.initializeSpawnedAgent(
+        agent,
+        params.elicitationForms,
       );
-      const agentCapabilities = initResult.agentCapabilities as
-        | AgentCapabilities
-        | undefined;
-      agent.authMethods = parseAuthMethods(initResult.authMethods);
-      agent.steeringSupported = parseSteeringSupported(initResult);
       timer?.mark("boot.initialize");
       const newMeta = buildAgentSessionMeta(agentDef);
       const newResult = await agent.connection.request<Record<string, unknown>>(
@@ -5768,15 +5782,7 @@ export class SessionManager {
         modelVerb,
       };
     } catch (err) {
-      await agent.kill().catch(() => undefined);
-      throw enrichAuthRequired(
-        enrichBringupFailure(err, agent, params.agentId, {
-          command: plan.command,
-          args: plan.args,
-          cwd: params.cwd,
-        }),
-        agent,
-      );
+      return this.failBringup(err, agent, params.agentId, plan, params.cwd);
     }
   }
 
@@ -5810,19 +5816,10 @@ export class SessionManager {
       ...(loadEnv ? { extraEnv: loadEnv } : {}),
     });
     try {
-      const initResult = await agent.connection.request<Record<string, unknown>>(
-        "initialize",
-        {
-          protocolVersion: ACP_PROTOCOL_VERSION,
-          clientCapabilities: this.clientCaps(params.elicitationForms),
-          clientInfo: { name: "hydra", version: HYDRA_VERSION },
-        },
+      const agentCapabilities = await this.initializeSpawnedAgent(
+        agent,
+        params.elicitationForms,
       );
-      const agentCapabilities = initResult.agentCapabilities as
-        | AgentCapabilities
-        | undefined;
-      agent.authMethods = parseAuthMethods(initResult.authMethods);
-      agent.steeringSupported = parseSteeringSupported(initResult);
       const loadMeta = buildAgentSessionMeta(agentDef);
       const loadResult = await agent.connection.request<Record<string, unknown>>(
         "session/load",
@@ -5853,15 +5850,7 @@ export class SessionManager {
         modelVerb: inferModelVerbFromResult(loadResult),
       };
     } catch (err) {
-      await agent.kill().catch(() => undefined);
-      throw enrichAuthRequired(
-        enrichBringupFailure(err, agent, params.agentId, {
-          command: plan.command,
-          args: plan.args,
-          cwd: params.cwd,
-        }),
-        agent,
-      );
+      return this.failBringup(err, agent, params.agentId, plan, params.cwd);
     }
   }
 
@@ -7041,18 +7030,24 @@ export class SessionManager {
     // phase 2 (background).  Same default as synopsis-agent.ts (120 s).
     const SYNOPSIS_TIMEOUT_MS = 120_000;
 
+    // Slice the copied history at a caller-named turn boundary; both
+    // modes resolve opts.forkAt the same way.
+    const sliceAtForkAt = (forkAt: string): typeof sourceHistory => {
+      const ci = turnEndIndex(updatesOf(sourceHistory), forkAt);
+      if (ci < 0) {
+        throw withCode(
+          new Error(`forkAt messageId not found in source history: ${forkAt}`),
+          JsonRpcErrorCodes.InvalidParams,
+        );
+      }
+      return sourceHistory.slice(0, ci + 1);
+    };
+
     if (mode === "verbatim") {
       // Legacy path — slice via forkAt or last completed turn.
       if (opts.forkAt !== undefined) {
-        const ci = turnEndIndex(updatesOf(sourceHistory), opts.forkAt);
-        if (ci < 0) {
-          throw withCode(
-            new Error(`forkAt messageId not found in source history: ${opts.forkAt}`),
-            JsonRpcErrorCodes.InvalidParams,
-          );
-        }
         forkedAt = opts.forkAt;
-        slicedHistory = sourceHistory.slice(0, ci + 1);
+        slicedHistory = sliceAtForkAt(opts.forkAt);
       } else {
         const found = findLastTurnComplete(sourceHistory);
         if (found && opts.side) {
@@ -7082,15 +7077,8 @@ export class SessionManager {
       // so callers mid-turn (e.g. /hydra fork excluding its own trigger
       // message) don't carry an in-flight turn into the fork.
       if (opts.forkAt !== undefined && opts.forkAt !== "") {
-        const ci = turnEndIndex(updatesOf(sourceHistory), opts.forkAt);
-        if (ci < 0) {
-          throw withCode(
-            new Error(`forkAt messageId not found in source history: ${opts.forkAt}`),
-            JsonRpcErrorCodes.InvalidParams,
-          );
-        }
         forkedAt = opts.forkAt;
-        slicedHistory = sourceHistory.slice(0, ci + 1);
+        slicedHistory = sliceAtForkAt(opts.forkAt);
       } else {
         forkedAt = "";
         slicedHistory = sourceHistory; // full copy

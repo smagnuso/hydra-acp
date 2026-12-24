@@ -946,6 +946,29 @@ export async function pickSession(
     adjustScroll();
   };
 
+  // Re-run the filters after `mutate` changes their inputs, keeping the
+  // cursor on the previously selected session when it survives.
+  const applyFilterChange = (mutate: () => void): void => {
+    const keepId =
+      selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : null;
+    mutate();
+    applyFilter();
+    restoreCursorAfterFilter(keepId);
+    renderFromScratch();
+  };
+
+  // Cycle the host filter, shared by the `h` key and the indicator-row
+  // "host:" segment click.
+  const cycleHostFilter = (): void => {
+    applyFilterChange(() => {
+      prefs.filters.hostFilter = nextHostFilter(
+        prefs.filters.hostFilter,
+        allSessions,
+      );
+      prefs.pendingDefaultHost = undefined;
+    });
+  };
+
   const adjustScroll = (): void => {
     if (selectedIdx === 0) {
       return;
@@ -1166,18 +1189,18 @@ export async function pickSession(
 
   // One visual row of the composer body. Focused: border glyphs in
   // `box-border-focused`, content plain. Unfocused: plain borders.
-  const paintComposerBodyRow = (visualIdx: number): void => {
-    const inner = composerBoxInner();
-    const slice = composerSliceAt(visualIdx);
-    const padWidth = Math.max(0, inner - 1 - textWidth(slice));
-    const pad = " ".repeat(padWidth);
-    const vr = composerVisualRows[visualIdx];
-    const selRange = vr ? composerSelection.rowRange(vr) : null;
-    const paintBody = (): void => {
-      if (selRange === null) {
-        paint(term, "content", ` ${slice}${pad}`);
-        return;
-      }
+  // One boxed body row: border, a leading space, the slice with its
+  // selection highlighted, padding to the box edge, border.
+  const paintBoxedBodyRow = (
+    slice: string,
+    pad: string,
+    selRange: { start: number; end: number } | null,
+    border: "box-border" | "box-border-focused",
+  ): void => {
+    paint(term, border, "│");
+    if (selRange === null) {
+      paint(term, "content", ` ${slice}${pad}`);
+    } else {
       paint(term, "content", " ");
       if (selRange.start > 0) {
         paint(term, "content", slice.slice(0, selRange.start));
@@ -1187,16 +1210,21 @@ export async function pickSession(
         paint(term, "content", slice.slice(selRange.end));
       }
       paint(term, "content", pad);
-    };
-    if ((selectedIdx === 0 || composerHover) && focusTracker.focused) {
-      paint(term, "box-border-focused", "│");
-      paintBody();
-      paint(term, "box-border-focused", "│");
-    } else {
-      paint(term, "box-border", "│");
-      paintBody();
-      paint(term, "box-border", "│");
     }
+    paint(term, border, "│");
+  };
+
+  const paintComposerBodyRow = (visualIdx: number): void => {
+    const slice = composerSliceAt(visualIdx);
+    const padWidth = Math.max(0, composerBoxInner() - 1 - textWidth(slice));
+    const vr = composerVisualRows[visualIdx];
+    const focused = (selectedIdx === 0 || composerHover) && focusTracker.focused;
+    paintBoxedBodyRow(
+      slice,
+      " ".repeat(padWidth),
+      vr ? composerSelection.rowRange(vr) : null,
+      focused ? "box-border-focused" : "box-border",
+    );
   };
 
   const paintSessionRow = (sessionIdx: number): void => {
@@ -1630,27 +1658,12 @@ export async function pickSession(
       );
     }
     const padWidth = Math.max(0, inner - 1 - textWidth(slice));
-    const pad = " ".repeat(padWidth);
-    const selRange = vr ? findSelection.rowRange(vr) : null;
-    const paintBody = (): void => {
-      if (selRange === null) {
-        paint(term, "content", ` ${slice}${pad}`);
-        return;
-      }
-      paint(term, "content", " ");
-      if (selRange.start > 0) {
-        paint(term, "content", slice.slice(0, selRange.start));
-      }
-      paint(term, "selection-highlight", slice.slice(selRange.start, selRange.end));
-      if (selRange.end < slice.length) {
-        paint(term, "content", slice.slice(selRange.end));
-      }
-      paint(term, "content", pad);
-    };
-    const border = focused ? "box-border-focused" : "box-border";
-    paint(term, border, "│");
-    paintBody();
-    paint(term, border, "│");
+    paintBoxedBodyRow(
+      slice,
+      " ".repeat(padWidth),
+      vr ? findSelection.rowRange(vr) : null,
+      focused ? "box-border-focused" : "box-border",
+    );
     term.styleReset();
   };
 
@@ -1897,25 +1910,7 @@ export async function pickSession(
         adjustFindScroll();
         term.moveTo(1, findHeaderRow());
         paintFindHeader();
-        const v = findViewportSize();
-        const listFocused = findSubMode !== "input";
-        for (let i = 0; i < v; i++) {
-          const idx = findScrollOffset + i;
-          term.moveTo(1, findResultsStartRow() + i * 2);
-          if (idx < sCount) {
-            paintFindResultA(idx, listFocused && idx === findSelectedIdx);
-          } else {
-            term.eraseLineAfter();
-          }
-          term.moveTo(1, findResultsStartRow() + i * 2 + 1);
-          if (idx < sCount) {
-            paintFindResultB(idx, listFocused && idx === findSelectedIdx);
-          } else {
-            term.eraseLineAfter();
-          }
-        }
-        term.moveTo(1, findResultsStartRow() + v * 2);
-        paintFindIndicator();
+        paintFindViewportRows();
       }
       // Place real cursor in box body when focused; hide it otherwise.
       if (focused) {
@@ -1927,6 +1922,31 @@ export async function pickSession(
 
   // Targeted repaint helpers — used for incremental updates within
   // the same deep mode so the full eraseDisplayBelow is avoided.
+
+  // Paint every row of the results viewport plus the indicator row.
+  // Shared by the full renderFind pass and the scroll repaint.
+  const paintFindViewportRows = (): void => {
+    const v = findViewportSize();
+    const sCount = findResults.length;
+    const listFocused = findSubMode !== "input";
+    for (let i = 0; i < v; i++) {
+      const idx = findScrollOffset + i;
+      term.moveTo(1, findResultsStartRow() + i * 2);
+      if (idx < sCount) {
+        paintFindResultA(idx, listFocused && idx === findSelectedIdx);
+      } else {
+        term.eraseLineAfter();
+      }
+      term.moveTo(1, findResultsStartRow() + i * 2 + 1);
+      if (idx < sCount) {
+        paintFindResultB(idx, listFocused && idx === findSelectedIdx);
+      } else {
+        term.eraseLineAfter();
+      }
+    }
+    term.moveTo(1, findResultsStartRow() + v * 2);
+    paintFindIndicator();
+  };
 
   // Repaint both rows of one result in place (no layout shift).
   const repaintFindResult = (idx: number, focused: boolean): void => {
@@ -1953,26 +1973,7 @@ export async function pickSession(
   // Repaint the entire results viewport + indicator (scroll changed).
   const repaintFindViewport = (): void => {
     withSync(() => {
-      const v = findViewportSize();
-      const sCount = findResults.length;
-      const listFocused = findSubMode !== "input";
-      for (let i = 0; i < v; i++) {
-        const idx = findScrollOffset + i;
-        term.moveTo(1, findResultsStartRow() + i * 2);
-        if (idx < sCount) {
-          paintFindResultA(idx, listFocused && idx === findSelectedIdx);
-        } else {
-          term.eraseLineAfter();
-        }
-        term.moveTo(1, findResultsStartRow() + i * 2 + 1);
-        if (idx < sCount) {
-          paintFindResultB(idx, listFocused && idx === findSelectedIdx);
-        } else {
-          term.eraseLineAfter();
-        }
-      }
-      term.moveTo(1, findResultsStartRow() + v * 2);
-      paintFindIndicator();
+      paintFindViewportRows();
     });
   };
 
@@ -2064,28 +2065,41 @@ export async function pickSession(
   // a full picker redraw. Borders + body rows are written full-width
   // (border + pad + slice + pad + border = termWidth) so we skip the
   // eraseLineAfter call that previously caused a blank-flash frame.
+  // Hide the cursor while painting, then restore it onto the composer
+  // when the composer owns it (selectedIdx === 0) so each repaint doesn't
+  // visibly walk the cursor across the rows being written.
+  const withComposerCursor = (paintRows: () => void): void => {
+    const showCursor = selectedIdx === 0;
+    if (showCursor) {
+      term.hideCursor();
+    }
+    paintRows();
+    if (showCursor) {
+      placeComposerCursor();
+      term.hideCursor(false);
+    }
+  };
+
+  const paintComposerBodyRows = (): void => {
+    for (let v = 0; v < composerRows; v++) {
+      const visualIdx = composerWindowStart + v;
+      painter.paintRow(composerBodyRow(v), composerBodySig(visualIdx), () => {
+        paintComposerBodyRow(visualIdx);
+      });
+    }
+  };
+
   const repaintComposerChrome = (): void => {
     withSync(() => {
-      const showCursor = selectedIdx === 0;
-      if (showCursor) {
-        term.hideCursor();
-      }
-      painter.paintRow(startRow, composerTopSig(), () => {
-        paintComposerTopBorder();
-      });
-      painter.paintRow(composerBottomRow(), composerBotSig(), () => {
-        paintComposerBottomBorder();
-      });
-      for (let v = 0; v < composerRows; v++) {
-        const visualIdx = composerWindowStart + v;
-        painter.paintRow(composerBodyRow(v), composerBodySig(visualIdx), () => {
-          paintComposerBodyRow(visualIdx);
+      withComposerCursor(() => {
+        painter.paintRow(startRow, composerTopSig(), () => {
+          paintComposerTopBorder();
         });
-      }
-      if (showCursor) {
-        placeComposerCursor();
-        term.hideCursor(false);
-      }
+        painter.paintRow(composerBottomRow(), composerBotSig(), () => {
+          paintComposerBottomBorder();
+        });
+        paintComposerBodyRows();
+      });
     });
   };
   // Redraw every composer body row without disturbing layout above or
@@ -2184,20 +2198,7 @@ export async function pickSession(
       composerWindowStart = layout.windowStart;
       composerCursorRow = layout.cursorVisualRow;
       composerCursorCol = layout.cursorVisualCol;
-      const showCursor = selectedIdx === 0;
-      if (showCursor) {
-        term.hideCursor();
-      }
-      for (let v = 0; v < composerRows; v++) {
-        const visualIdx = composerWindowStart + v;
-        painter.paintRow(composerBodyRow(v), composerBodySig(visualIdx), () => {
-          paintComposerBodyRow(visualIdx);
-        });
-      }
-      if (showCursor) {
-        placeComposerCursor();
-        term.hideCursor(false);
-      }
+      withComposerCursor(paintComposerBodyRows);
     });
   };
 
@@ -2272,22 +2273,27 @@ export async function pickSession(
     composer.setBuffer(edited, composer.state().attachments);
     renderFromScratch();
   };
+  // Paint the session-row viewport plus the indicator. Rows past the end
+  // of the visible list are written blank so a stale row from a prior
+  // frame doesn't linger.
+  const paintViewportRows = (): void => {
+    for (let v = 0; v < viewportSize; v++) {
+      const row = headerRow() + 1 + v;
+      const sessionIdx = scrollOffset + v;
+      if (sessionIdx < visible.length) {
+        painter.paintRow(row, sessionRowSig(sessionIdx), () => {
+          paintSessionRow(sessionIdx);
+        });
+      } else {
+        painter.paintRow(row, "blank", () => {});
+      }
+    }
+    paintIndicator();
+  };
+
   const repaintViewport = (): void => {
     withSync(() => {
-      for (let v = 0; v < viewportSize; v++) {
-        const row = headerRow() + 1 + v;
-        const sessionIdx = scrollOffset + v;
-        if (sessionIdx < visible.length) {
-          painter.paintRow(row, sessionRowSig(sessionIdx), () => {
-            paintSessionRow(sessionIdx);
-          });
-        } else {
-          // Past the end of the visible list — emit a blank row so a
-          // stale row from a prior frame doesn't linger.
-          painter.paintRow(row, "blank", () => {});
-        }
-      }
-      paintIndicator();
+      paintViewportRows();
     });
   };
 
@@ -2300,18 +2306,7 @@ export async function pickSession(
       painter.paintRow(headerRow(), headerSig(), () => {
         paint(term, "list-header", `  ${headerLine}`);
       });
-      for (let v = 0; v < viewportSize; v++) {
-        const row = headerRow() + 1 + v;
-        const sessionIdx = scrollOffset + v;
-        if (sessionIdx < visible.length) {
-          painter.paintRow(row, sessionRowSig(sessionIdx), () => {
-            paintSessionRow(sessionIdx);
-          });
-        } else {
-          painter.paintRow(row, "blank", () => {});
-        }
-      }
-      paintIndicator();
+      paintViewportRows();
       if (selectedIdx === 0) {
         placeComposerCursor();
         term.hideCursor(false);
@@ -2476,6 +2471,13 @@ export async function pickSession(
     // teardown (cleanup) and a fresh keystroke-driven refresh to cancel
     // a stuck listSessions before starting a new one.
     let autoRefreshAbort: AbortController | null = null;
+    const abortAutoRefresh = (): void => {
+      if (autoRefreshAbort) {
+        autoRefreshAbort.abort();
+        autoRefreshAbort = null;
+        autoRefreshInFlight = false;
+      }
+    };
     // Guards the on-demand agent sync (`s`). Sync spawns a fresh process
     // per installed agent and can run for several seconds; the guard
     // keeps repeated `s` presses from launching overlapping syncs.
@@ -2800,11 +2802,7 @@ export async function pickSession(
         autoRefreshTimer = null;
       }
       stopSessionStream();
-      if (autoRefreshAbort) {
-        autoRefreshAbort.abort();
-        autoRefreshAbort = null;
-        autoRefreshInFlight = false;
-      }
+      abortAutoRefresh();
       term.off("key", dispatch);
       term.off("mouse", onMouse);
       term.off("resize", dispatchResize);
@@ -2858,13 +2856,9 @@ export async function pickSession(
       if (streamHealthy && ++backstopTicks % STREAM_BACKSTOP_TICKS !== 0) {
         return;
       }
-      if (autoRefreshInFlight && autoRefreshAbort) {
-        // A prior refresh is stuck — cancel it before issuing a new one
-        // so an unresponsive daemon can't latch the in-flight flag.
-        autoRefreshAbort.abort();
-        autoRefreshAbort = null;
-        autoRefreshInFlight = false;
-      }
+      // A stuck prior refresh is cancelled before issuing a new one so an
+      // unresponsive daemon can't latch the in-flight flag.
+      abortAutoRefresh();
       const currentId =
         selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : undefined;
       autoRefreshInFlight = true;
@@ -4527,13 +4521,10 @@ export async function pickSession(
           // snaps to the first match whenever searchActive, which would
           // otherwise jerk the selection to the top row before the user
           // has typed a single character.
-          const keepId =
-            selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : null;
-          searchActive = true;
-          searchTerm = "";
-          applyFilter();
-          restoreCursorAfterFilter(keepId);
-          renderFromScratch();
+          applyFilterChange(() => {
+            searchActive = true;
+            searchTerm = "";
+          });
           return;
         }
         if (name === "n" || name === "N") {
@@ -4555,25 +4546,13 @@ export async function pickSession(
           return;
         }
         if (name === "o" || name === "O") {
-          const keepId =
-            selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : null;
-          prefs.filters.cwdOnly = !prefs.filters.cwdOnly;
-          applyFilter();
-          restoreCursorAfterFilter(keepId);
-          renderFromScratch();
+          applyFilterChange(() => {
+            prefs.filters.cwdOnly = !prefs.filters.cwdOnly;
+          });
           return;
         }
         if (name === "h" || name === "H") {
-          const keepId =
-            selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : null;
-          prefs.filters.hostFilter = nextHostFilter(
-            prefs.filters.hostFilter,
-            allSessions,
-          );
-          prefs.pendingDefaultHost = undefined;
-          applyFilter();
-          restoreCursorAfterFilter(keepId);
-          renderFromScratch();
+          cycleHostFilter();
           return;
         }
         if (name === "i" && selectedIdx > 0) {
@@ -4585,13 +4564,10 @@ export async function pickSession(
           return;
         }
         if (name === "I") {
-          const keepId =
-            selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : null;
-          prefs.filters.includeNonInteractive =
-            !prefs.filters.includeNonInteractive;
-          applyFilter();
-          restoreCursorAfterFilter(keepId);
-          renderFromScratch();
+          applyFilterChange(() => {
+            prefs.filters.includeNonInteractive =
+              !prefs.filters.includeNonInteractive;
+          });
           return;
         }
         if (name === "r" || name === "R") {
@@ -4997,16 +4973,7 @@ export async function pickSession(
           x >= hostHitCols.start &&
           x <= hostHitCols.end
         ) {
-          const keepId =
-            selectedIdx > 0 ? visible[selectedIdx - 1]?.sessionId : null;
-          prefs.filters.hostFilter = nextHostFilter(
-            prefs.filters.hostFilter,
-            allSessions,
-          );
-          prefs.pendingDefaultHost = undefined;
-          applyFilter();
-          restoreCursorAfterFilter(keepId);
-          renderFromScratch();
+          cycleHostFilter();
           return;
         }
       }
@@ -5222,11 +5189,7 @@ export async function pickSession(
       // after the tty has been handed to the child — same corruption
       // the terminalWithdrawnForChild guard on autoRefreshTick prevents
       // for refreshes that haven't started yet.
-      if (autoRefreshAbort) {
-        autoRefreshAbort.abort();
-        autoRefreshAbort = null;
-        autoRefreshInFlight = false;
-      }
+      abortAutoRefresh();
       uninstallGrab();
       term.fullscreen(false);
       writeControl(`${AUTOWRAP_ON}${SHOW_CURSOR}`);

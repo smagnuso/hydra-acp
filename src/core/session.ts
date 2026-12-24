@@ -897,6 +897,57 @@ interface InternalQueueEntry {
 
 type QueueEntry = UserPromptQueueEntry | InternalQueueEntry;
 
+// Options shared by swapUpstream (the public, quiescence-gated entry)
+// and doSwapUpstream (the worker it serializes).
+interface SwapUpstreamOptions {
+  // Optional, mirroring seedFromFork: when synthesis is unavailable
+  // (agent down, model overloaded, unparseable artifact) the swap must
+  // still happen, seeded from the verbatim tail alone with recall armed.
+  // A switch that depends on an LLM call cannot be an escape hatch from
+  // a broken LLM.
+  artifact?: SessionSynopsis;
+  title?: string;
+  tailK: number;
+  // Minimum closed turns to include verbatim even when the synopsis
+  // covers everything. Compaction passes 0 (lean); /hydra agent
+  // passes a small floor for continuity. Defaults to 0.
+  tailFloor?: number;
+  summarizedThroughEntry?: number;
+  // When set, swap to a different agent (the /hydra agent path). When
+  // unset (or equal to this.agentId), this is a same-agent compaction
+  // rotation. Cross-agent swaps skip model/mode restore (the persisted
+  // values belong to the old agent's idiom) and use the new agent's
+  // defaults as reported by session/new; agentAdvertisedCommands /
+  // models / modes are reset from the fresh response.
+  newAgentId?: string;
+  // Respawn the agent in a DIFFERENT directory (the `/hydra workspace`
+  // path). A process's cwd is fixed at exec, so moving a live session
+  // into or out of an isolated workspace can only happen by replacing
+  // the agent, which is exactly what doSwapUpstream already does.
+  //
+  // Routing through here rather than a bespoke respawn is what keeps
+  // three easily-missed invariants intact: cost is banked into
+  // cumulativeCost (a bare respawn silently resets lifetime spend),
+  // mcpServers are re-minted so the recall server re-evaluates its
+  // gate, and the swap waits for quiescence first.
+  newCwd?: string;
+  /**
+   * Why this swap is happening, so user-facing messaging can describe
+   * the cause rather than the machinery it borrowed. Defaults to
+   * "compaction", which is what every pre-existing caller means.
+   */
+  reason?: "compaction" | "workspace-enter" | "workspace-leave" | "cd";
+  // Identifies the compaction run this swap belongs to. A run can swap
+  // more than once; see doSwapUpstream's breadcrumb pinning.
+  runId?: string;
+  // Passed straight through to the seed renderer: the caller's own
+  // statement of why the agent changed, and how the seed should frame
+  // itself. A workspace move sets both — nothing was summarized away,
+  // so compaction framing would be a lie.
+  note?: string;
+  framing?: "compaction" | "fork" | "swap";
+}
+
 export class Session {
   readonly sessionId: string;
   // The session's REAL working directory, and what every spawn path uses.
@@ -2495,26 +2546,14 @@ export class Session {
      */
     left?: { path: string; removed: boolean };
   }): Promise<void> {
-    await this.swapUpstream({
-      ...(opts.synopsis !== undefined ? { artifact: opts.synopsis } : {}),
-      note: opts.note,
-      // Nothing was summarized away; only the process moved. Compaction
-      // framing would tell the new agent to expect gaps that aren't there.
-      framing: "swap",
-      ...(opts.title !== undefined ? { title: opts.title } : {}),
-      tailK: 8,
-      // A small verbatim floor: the user is mid-thought when they switch,
-      // so the last few turns should survive literally rather than only
-      // as summary, even though recall can reach the rest.
-      tailFloor: 4,
-      summarizedThroughEntry: opts.historyLength,
-      newCwd: opts.cwd,
-      // Direction stated, not inferred. Reading it off this.workspace
-      // would depend on the fact that the field is assigned only after
-      // the swap returns, which is exactly the kind of ordering nobody
-      // should have to know to change this code safely.
-      reason: opts.workspace !== undefined ? "workspace-enter" : "workspace-leave",
-    });
+    // Direction stated, not inferred. Reading it off this.workspace
+    // would depend on the fact that the field is assigned only after
+    // the swap returns, which is exactly the kind of ordering nobody
+    // should have to know to change this code safely.
+    await this.swapForMove(
+      opts,
+      opts.workspace !== undefined ? "workspace-enter" : "workspace-leave",
+    );
     this.workspace = opts.workspace;
     if (opts.left !== undefined) {
       this.formerWorkspace = {
@@ -2547,7 +2586,30 @@ export class Session {
     if (this.workspace !== undefined) {
       throw new Error("session is in an isolated workspace; leave it before changing directory");
     }
-    await this.swapUpstream({
+    await this.swapForMove(opts, "cd");
+    // Its rewrite maps old workspace paths onto the source tree, which is
+    // no longer where this session works.
+    this.formerWorkspace = undefined;
+  }
+
+  // The shared shape of a directory-change swap (a workspace move or
+  // `/hydra cd`): "swap" framing, because nothing was summarized away
+  // (only the process moved) and compaction framing would tell the new
+  // agent to expect gaps that aren't there; and a small verbatim floor,
+  // because the user is mid-thought when they switch, so the last few
+  // turns should survive literally rather than only as summary, even
+  // though recall can reach the rest.
+  private swapForMove(
+    opts: {
+      cwd: string;
+      historyLength: number;
+      note: string;
+      synopsis?: SessionSynopsis;
+      title?: string;
+    },
+    reason: "workspace-enter" | "workspace-leave" | "cd",
+  ): Promise<void> {
+    return this.swapUpstream({
       ...(opts.synopsis !== undefined ? { artifact: opts.synopsis } : {}),
       note: opts.note,
       framing: "swap",
@@ -2556,59 +2618,11 @@ export class Session {
       tailFloor: 4,
       summarizedThroughEntry: opts.historyLength,
       newCwd: opts.cwd,
-      reason: "cd",
+      reason,
     });
-    // Its rewrite maps old workspace paths onto the source tree, which is
-    // no longer where this session works.
-    this.formerWorkspace = undefined;
   }
 
-  async swapUpstream(opts: {
-    // Optional, mirroring seedFromFork: when synthesis is unavailable
-    // (agent down, model overloaded, unparseable artifact) the swap must
-    // still happen, seeded from the verbatim tail alone with recall armed.
-    // A switch that depends on an LLM call cannot be an escape hatch from
-    // a broken LLM.
-    artifact?: SessionSynopsis;
-    title?: string;
-    tailK: number;
-    // Minimum closed turns to include verbatim even when the synopsis
-    // covers everything. Compaction passes 0 (lean); /hydra agent
-    // passes a small floor for continuity. Defaults to 0.
-    tailFloor?: number;
-    summarizedThroughEntry?: number;
-    // When set, swap to a different agent (the /hydra agent path). When
-    // unset (or equal to this.agentId), this is a same-agent compaction
-    // rotation. Cross-agent swaps skip model/mode restore (the persisted
-    // values belong to the old agent's idiom) and use the new agent's
-    // defaults as reported by session/new; agentAdvertisedCommands /
-    // models / modes are reset from the fresh response.
-    newAgentId?: string;
-    // Respawn the agent in a DIFFERENT directory (the `/hydra workspace`
-    // path). A process's cwd is fixed at exec, so moving a live session
-    // into or out of an isolated workspace can only happen by replacing
-    // the agent — which is exactly what this function already does.
-    //
-    // Routing through here rather than a bespoke respawn is what keeps
-    // three easily-missed invariants intact: cost is banked into
-    // cumulativeCost (a bare respawn silently resets lifetime spend),
-    // mcpServers are re-minted so the recall server re-evaluates its
-    // gate, and the swap waits for quiescence first.
-    newCwd?: string;
-    /**
-     * Why this swap is happening, so user-facing messaging can describe
-     * the cause rather than the machinery it borrowed. Defaults to
-     * "compaction", which is what every pre-existing caller means.
-     */
-    reason?: "compaction" | "workspace-enter" | "workspace-leave" | "cd";
-    // Identifies the compaction run this swap belongs to. A run can swap
-    // more than once; see doSwapUpstream's breadcrumb pinning.
-    runId?: string;
-    // See doSwapUpstream: the caller's statement of why the agent
-    // changed, and the framing for the seed's closing instruction.
-    note?: string;
-    framing?: "compaction" | "fork" | "swap";
-  }): Promise<void> {
+  async swapUpstream(opts: SwapUpstreamOptions): Promise<void> {
     const blocker = await this.quiesceBlocker();
     if (blocker !== undefined) {
       throw new Error(`session is not quiesced for swap: ${blocker}`);
@@ -2624,28 +2638,7 @@ export class Session {
     }
   }
 
-  private async doSwapUpstream(opts: {
-    artifact?: SessionSynopsis;
-    title?: string;
-    tailK: number;
-    tailFloor?: number;
-    summarizedThroughEntry?: number;
-    newAgentId?: string;
-    newCwd?: string;
-    /**
-     * Why this swap is happening, so user-facing messaging can describe
-     * the cause rather than the machinery it borrowed. Defaults to
-     * "compaction", which is what every pre-existing caller means.
-     */
-    reason?: "compaction" | "workspace-enter" | "workspace-leave" | "cd";
-    runId?: string;
-    // Passed straight through to the seed renderer: the caller's own
-    // statement of why the agent changed, and how the seed should frame
-    // itself. A workspace move sets both — nothing was summarized away,
-    // so compaction framing would be a lie.
-    note?: string;
-    framing?: "compaction" | "fork" | "swap";
-  }): Promise<void> {
+  private async doSwapUpstream(opts: SwapUpstreamOptions): Promise<void> {
     // Pre-swap observation hook. Fires before the agent is replaced so
     // subscribers (notifier, archiver, audit) can stamp the old upstream
     // identity. Notification-only; not cancellable in this stage.
@@ -2720,25 +2713,9 @@ export class Session {
     // persisted model/mode were the OLD agent's identifiers and are
     // unlikely to be valid on the new agent.
     if (!crossAgent) {
-      const restored = await restoreCurrentModel({
-        agent: fresh.agent,
-        upstreamSessionId: fresh.upstreamSessionId,
-        persistedModel,
-        agentReportedModel: fresh.initialModel,
-        logger: this.logger,
-      });
       // The cross-agent branch below refreshes the dimensions from
-      // session/new; this branch keeps the pre-swap set, so the restore's
-      // own reply is the only thing that can correct it. The drain a few
-      // lines down means a notification wouldn't survive anyway.
-      this.applyAgentConfigOptionResponse(restored.result, "model");
-      await restoreCurrentMode({
-        agent: fresh.agent,
-        upstreamSessionId: fresh.upstreamSessionId,
-        persistedMode,
-        agentReportedMode: fresh.initialMode,
-        logger: this.logger,
-      });
+      // session/new; this branch keeps the pre-swap set.
+      await this.restoreModelAndMode(fresh, persistedModel, persistedMode);
     }
 
     // Drop any buffered session/update notifications that arrived during
@@ -3061,70 +3038,10 @@ export class Session {
       throw new Error(`session is not quiesced for rollback: ${blocker}`);
     }
 
-    const loadAgent = this.loadExistingAgentSession;
-    if (!loadAgent) {
-      throw new Error("loadExistingAgentSession not configured for this session");
-    }
-
-    const agentId = this.agentId;
-    const cwd = this.cwd;
-    const agentArgs = this.agentArgs;
-    const forwardedEnv = this.forwardedEnv;
-    const persistedModel = this.currentModel;
-    const persistedMode = this.currentMode;
-
-    const fresh = await loadAgent(opts.previousUpstreamSessionId, {
-      agentId,
-      cwd,
-      agentArgs,
-      ...(forwardedEnv ? { forwardedEnv } : {}),
-      ...(this.elicitationForms === false ? { elicitationForms: false } : {}),
-      mcpServers: this.mcpServersConfig ?? [],
-    });
-
-    // Bank without arming the ledger probe. Rollback reloads an EARLIER
-    // upstream session, not the one whose costAmount we just banked, so the
-    // probe would be comparing against the wrong quantity — and a low first
-    // report would bank the same amount a second time. See the rollback note
-    // in PROTOCOL.md "Cost ledger scope".
-    this.accumulateAndResetCost();
-    this.wireAgent(fresh.agent, { respawn: true });
-
-    const restored = await restoreCurrentModel({
-      agent: fresh.agent,
-      upstreamSessionId: fresh.upstreamSessionId,
-      persistedModel,
-      agentReportedModel: fresh.initialModel,
-      logger: this.logger,
-    });
-    // Same reasoning as doSwapUpstream: nothing else refreshes the
-    // dimensions on this path, and the drain below eats any notification.
-    this.applyAgentConfigOptionResponse(restored.result, "model");
-    await restoreCurrentMode({
-      agent: fresh.agent,
-      upstreamSessionId: fresh.upstreamSessionId,
-      persistedMode,
-      agentReportedMode: fresh.initialMode,
-      logger: this.logger,
-    });
-
-    fresh.agent.connection.drainBuffered("session/update");
-
-    const oldAgent = this.agent;
-    this.agent = fresh.agent;
-    this.upstreamSessionId = fresh.upstreamSessionId;
-    this.agentMeta = fresh.agentMeta;
-    this.agentCapabilities = fresh.agentCapabilities;
-    this.resetModelVerb(fresh.modelVerb);
-    this.sawTurnComplete = false;
-
-    this.broadcastMergedCommands();
-    this.broadcastConfigOptions();
-
-    // The killed process owned these, and the resumed upstream is a
-    // different process that never armed them. Rollback restores
-    // conversation state, not running work.
-    await this.retireAgent(oldAgent, "rollback");
+    // retireAgent clears armed background tasks: the killed process owned
+    // them, and the resumed upstream is a different process that never
+    // armed them. Rollback restores conversation state, not running work.
+    await this.swapInLoadedUpstream(opts.previousUpstreamSessionId, "rollback");
 
     // Restore the pre-compaction summarizedThroughEntry watermark.
     this._summarizedThroughEntry = opts.previousSummarizedThroughEntry;
@@ -3141,38 +3058,33 @@ export class Session {
     this.updatedAt = Date.now();
   }
 
-  // Reload the CURRENT upstream session onto a fresh agent process after
-  // the agent has forgotten it. Distinct from rollbackToUpstream (which
-  // moves to an *earlier* upstream id and rewinds the compaction
-  // watermark) and from respawnAgent (which mints a *new* upstream
-  // session and replays a synthesized transcript). Here the upstream id
-  // is still good — Claude's own JSONL is intact — so session/load
-  // restores the real context and the id never changes.
+  // Spawn a fresh agent process, resume `upstreamSessionId` via
+  // session/load, and atomically swap it in, retiring the old process.
+  // Shared by compaction rollback and the reload-after-agent-loss path.
   //
-  // No quiesce check: the only caller runs inside the prompt queue, so
-  // this session has exactly one turn in flight and it is the one that
-  // just failed before the agent accepted it.
-  private async reloadUpstreamAfterAgentLoss(): Promise<void> {
-    const loadAgent = this.loadExistingAgentSession;
-    if (!loadAgent) {
-      throw new Error("loadExistingAgentSession not configured for this session");
-    }
-
-    const persistedModel = this.currentModel;
-    const persistedMode = this.currentMode;
-
-    const fresh = await loadAgent(this.upstreamSessionId, {
-      agentId: this.agentId,
-      cwd: this.cwd,
-      agentArgs: this.agentArgs,
-      ...(this.forwardedEnv ? { forwardedEnv: this.forwardedEnv } : {}),
-      ...(this.elicitationForms === false ? { elicitationForms: false } : {}),
-      mcpServers: this.mcpServersConfig ?? [],
-    });
-
-    this.accumulateAndResetCost();
-    this.wireAgent(fresh.agent, { respawn: true });
-
+  // Cost is banked WITHOUT arming the ledger probe: rollback reloads an
+  // EARLIER upstream session, not the one whose costAmount was just
+  // banked, so the probe would compare against the wrong quantity (and a
+  // low first report would bank the same amount twice). See the rollback
+  // note in PROTOCOL.md "Cost ledger scope".
+  //
+  // The persisted model/mode are pushed onto the fresh process (nothing
+  // else refreshes those dimensions here, and the drain eats any
+  // notification), then the session/load transcript replay is dropped:
+  // clients already have every one of those events, so forwarding them
+  // would duplicate the conversation.
+  // Push the persisted model and mode back onto a freshly spawned agent
+  // process and apply the model restore's configOptions snapshot. Every
+  // caller drains session/update right after, so the restore replies are
+  // the only channel that can correct the dimensions.
+  private async restoreModelAndMode(
+    fresh: Pick<
+      SpawnReplacementAgentResult,
+      "agent" | "upstreamSessionId" | "initialModel" | "initialMode"
+    >,
+    persistedModel: string | undefined,
+    persistedMode: string | undefined,
+  ): Promise<void> {
     const restored = await restoreCurrentModel({
       agent: fresh.agent,
       upstreamSessionId: fresh.upstreamSessionId,
@@ -3188,10 +3100,34 @@ export class Session {
       agentReportedMode: fresh.initialMode,
       logger: this.logger,
     });
+  }
 
-    // session/load replays the whole transcript as session/update
-    // notifications. Clients already have every one of those events, so
-    // drop them rather than duplicating the conversation.
+  private async swapInLoadedUpstream(
+    upstreamSessionId: string,
+    retireReason: string,
+  ): Promise<void> {
+    const loadAgent = this.loadExistingAgentSession;
+    if (!loadAgent) {
+      throw new Error("loadExistingAgentSession not configured for this session");
+    }
+
+    const persistedModel = this.currentModel;
+    const persistedMode = this.currentMode;
+
+    const fresh = await loadAgent(upstreamSessionId, {
+      agentId: this.agentId,
+      cwd: this.cwd,
+      agentArgs: this.agentArgs,
+      ...(this.forwardedEnv ? { forwardedEnv: this.forwardedEnv } : {}),
+      ...(this.elicitationForms === false ? { elicitationForms: false } : {}),
+      mcpServers: this.mcpServersConfig ?? [],
+    });
+
+    this.accumulateAndResetCost();
+    this.wireAgent(fresh.agent, { respawn: true });
+
+    await this.restoreModelAndMode(fresh, persistedModel, persistedMode);
+
     fresh.agent.connection.drainBuffered("session/update");
 
     const oldAgent = this.agent;
@@ -3205,7 +3141,22 @@ export class Session {
     this.broadcastMergedCommands();
     this.broadcastConfigOptions();
 
-    await this.retireAgent(oldAgent, "upstream-lost");
+    await this.retireAgent(oldAgent, retireReason);
+  }
+
+  // Reload the CURRENT upstream session onto a fresh agent process after
+  // the agent has forgotten it. Distinct from rollbackToUpstream (which
+  // moves to an *earlier* upstream id and rewinds the compaction
+  // watermark) and from respawnAgent (which mints a *new* upstream
+  // session and replays a synthesized transcript). Here the upstream id
+  // is still good — Claude's own JSONL is intact — so session/load
+  // restores the real context and the id never changes.
+  //
+  // No quiesce check: the only caller runs inside the prompt queue, so
+  // this session has exactly one turn in flight and it is the one that
+  // just failed before the agent accepted it.
+  private async reloadUpstreamAfterAgentLoss(): Promise<void> {
+    await this.swapInLoadedUpstream(this.upstreamSessionId, "upstream-lost");
 
     // No rotation reason: the agent PROCESS restarted but the upstream
     // session did not rotate, so this must not open a new generation.
@@ -9399,21 +9350,7 @@ export class Session {
     this.accumulateAndResetCost();
     this.wireAgent(fresh.agent, { respawn: true });
     if (opts.rewind) {
-      const restored = await restoreCurrentModel({
-        agent: fresh.agent,
-        upstreamSessionId: fresh.upstreamSessionId,
-        persistedModel,
-        agentReportedModel: fresh.initialModel,
-        logger: this.logger,
-      });
-      this.applyAgentConfigOptionResponse(restored.result, "model");
-      await restoreCurrentMode({
-        agent: fresh.agent,
-        upstreamSessionId: fresh.upstreamSessionId,
-        persistedMode,
-        agentReportedMode: fresh.initialMode,
-        logger: this.logger,
-      });
+      await this.restoreModelAndMode(fresh, persistedModel, persistedMode);
       fresh.agent.connection.drainBuffered("session/update");
     }
 
