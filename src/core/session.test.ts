@@ -8005,14 +8005,20 @@ describe("Session", () => {
       );
     });
 
-    it("a stalled immediate extension invoke is bounded by the dispatch timeout", async () => {
+    it("a slow immediate extension invoke settles the originator and delivers its reply late", async () => {
       const registry = new ExtensionCommandRegistry();
       const { session, mock } = makeSessionWithRegistry(registry);
       const { connection, request, notifications } =
         makeFakeExtensionConnection();
-      request.mockImplementation(() => new Promise(() => undefined));
-      registry.register("hydra-acp-budgeter", connection, [
-        { verb: "status", dispatch: "immediate" },
+      let lateResolve: ((v: unknown) => void) | undefined;
+      request.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            lateResolve = resolve;
+          }),
+      );
+      registry.register("hydra-acp-summarizer", connection, [
+        { verb: "", dispatch: "immediate" },
       ]);
       const { client, stream } = makeClient();
       await session.attach(client, "full");
@@ -8025,16 +8031,18 @@ describe("Session", () => {
       vi.useFakeTimers({ toFake: ["setTimeout"] });
       try {
         const pending = session.prompt(client.clientId, {
-          prompt: [{ type: "text", text: "/hydra budgeter status" }],
+          prompt: [{ type: "text", text: "/hydra summarizer" }],
         });
         for (let i = 0; i < 4; i += 1) {
           await new Promise((r) => setImmediate(r));
         }
         expect(request).toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(10_000);
+        // The originator settles at the grace boundary; the invoke is
+        // NOT cancelled and keeps running.
         const result = await pending;
         expect(result).toMatchObject({
-          stopReason: "cancelled",
+          stopReason: "end_turn",
           _meta: { "hydra-acp": { immediate: true } },
         });
       } finally {
@@ -8042,8 +8050,15 @@ describe("Session", () => {
       }
       expect(
         notifications.some((n) => n.method === "hydra-acp/commands/cancel"),
-      ).toBe(true);
-      expect(chunkTexts(stream)).toContain("no reply after 10s");
+      ).toBe(false);
+      expect(chunkTexts(stream)).toContain("is still working");
+
+      // The reply lands whenever the extension finishes.
+      lateResolve?.({ text: "the digest, at last" });
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(chunkTexts(stream)).toContain("the digest, at last");
 
       turn.release();
       await stuck;

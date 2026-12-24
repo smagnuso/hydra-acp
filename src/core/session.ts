@@ -22,12 +22,14 @@ const generateChainToken = customAlphabet(HYDRA_ID_ALPHABET, 16);
 // Maximum number of history entries scanned when checking for open tool-call
 // chains before a swap. Bounds I/O cost.
 const AGENT_SESSION_CLOSE_TIMEOUT_MS = 2000;
-// Bound on an immediate-dispatched extension verb's commands/invoke.
-// Out-of-band dispatch has no queue chip to cancel from, so a stalled
-// extension would otherwise wedge the originator's session/prompt
-// response. Verbs opting into immediate dispatch are expected to
-// answer well inside this.
-const IMMEDIATE_EXTENSION_DISPATCH_TIMEOUT_MS = 10_000;
+// Grace period before an immediate-dispatched extension verb stops
+// holding the originator's session/prompt response open. The invoke
+// itself is never cancelled: past the grace period the originator is
+// settled with a "still working" notice and the reply is broadcast
+// whenever it lands, so a slow verb (a summarizer pass, say) degrades
+// to an ack plus a late reply instead of being aborted. Same shape as
+// /hydra compact, which acks instantly and summarizes out of band.
+const IMMEDIATE_EXTENSION_DISPATCH_GRACE_MS = 10_000;
 const QUIESCE_TAIL_SCAN_ENTRIES = 20;
 
 // Default number of recent turns to include in compaction seeds and fork
@@ -8403,35 +8405,42 @@ export class Session {
     });
     try {
       const dispatch = this.dispatchBuiltinSlash(parsed, messageId);
-      // An extension invoke dispatched out-of-band has no queue chip to
-      // cancel from, so bound it: fire the registry's cancel race and
-      // tell the user. The extension may still finish on its own; only
-      // the daemon-side await is abandoned.
+      // An extension invoke dispatched out-of-band settles the
+      // originator after a grace period instead of holding its
+      // session/prompt response for the whole invoke. Nothing is
+      // cancelled: runExtensionCommandInline keeps running and
+      // broadcasts the reply whenever it lands.
       const ext = this.immediateExtensionTarget(parsed);
-      let timedOut = false;
-      let timer: NodeJS.Timeout | undefined;
-      if (ext !== undefined) {
-        timer = setTimeout(() => {
-          if (!this.inFlightExtensionDispatches.has(messageId)) {
-            return;
-          }
-          timedOut = true;
-          this.cancelExtensionDispatch(messageId, "abandoned");
-        }, IMMEDIATE_EXTENSION_DISPATCH_TIMEOUT_MS);
-        timer.unref?.();
-      }
       let result: unknown;
-      try {
+      if (ext === undefined) {
         result = await dispatch;
-      } finally {
-        if (timer !== undefined) {
+      } else {
+        const stillWorking = Symbol("immediate-extension-grace");
+        let timer: NodeJS.Timeout | undefined;
+        const grace = new Promise<typeof stillWorking>((resolve) => {
+          timer = setTimeout(
+            () => resolve(stillWorking),
+            IMMEDIATE_EXTENSION_DISPATCH_GRACE_MS,
+          );
+          timer.unref?.();
+        });
+        try {
+          result = await Promise.race([dispatch, grace]);
+        } finally {
           clearTimeout(timer);
         }
-      }
-      if (timedOut && ext !== undefined) {
-        this.emitExtensionReply(
-          `/hydra ${ext.name}${ext.verb ? ` ${ext.verb}` : ""}: no reply after ${IMMEDIATE_EXTENSION_DISPATCH_TIMEOUT_MS / 1000}s; the extension may still be working`,
-        );
+        if (result === stillWorking) {
+          const label = `/hydra ${ext.name}${ext.verb ? ` ${ext.verb}` : ""}`;
+          this.emitExtensionReply(`${label} is still working; its reply will follow`);
+          // The normal error path inside the dispatch emits its own
+          // failure reply; only an uncaught throw lands here.
+          dispatch.catch((err) => {
+            this.emitExtensionReply(
+              `${label} failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+          result = { stopReason: "end_turn" };
+        }
       }
       const base =
         typeof result === "object" && result !== null
