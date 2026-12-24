@@ -159,6 +159,7 @@ import type {
   PromptAmendedParams,
   PromptOriginator,
   PromptQueueEntry as PromptQueueSnapshotEntry,
+  RunningCommandEntry,
   SteeringParams,
   SteeringResult,
   UpdatePromptResult,
@@ -959,6 +960,29 @@ interface SwapUpstreamOptions {
   framing?: "compaction" | "fork" | "swap";
 }
 
+function originatorOf(client: AttachedClient, sentBy?: SentBy): PromptOriginator {
+  const originator: PromptOriginator = { clientId: client.clientId };
+  if (client.clientInfo?.name) {
+    originator.name = client.clientInfo.name;
+  }
+  if (client.clientInfo?.version) {
+    originator.version = client.clientInfo.version;
+  }
+  if (sentBy?.fromSession) {
+    originator.fromSession = sentBy.fromSession;
+  }
+  if (sentBy?.fromSessionTitle) {
+    originator.fromSessionTitle = sentBy.fromSessionTitle;
+  }
+  if (sentBy?.fromLabel) {
+    originator.fromLabel = sentBy.fromLabel;
+  }
+  if (sentBy?.depth !== undefined) {
+    originator.depth = sentBy.depth;
+  }
+  return originator;
+}
+
 export class Session {
   readonly sessionId: string;
   // The session's REAL working directory, and what every spawn path uses.
@@ -1749,6 +1773,9 @@ export class Session {
       cancel: (reason: "amended" | "cancelled" | "abandoned") => void;
     }
   >();
+  // Commands running out-of-band, by messageId. They have no queue entry,
+  // so this is what clients are shown and what prompt/cancel looks up.
+  private runningCommands = new Map<string, RunningCommandEntry>();
   // LRU of recently-terminal messageIds → stopReason. Used by
   // amendPrompt to resolve targets that completed/cancelled before
   // the amend arrived. Capped at RECENTLY_TERMINAL_LIMIT entries;
@@ -4007,7 +4034,11 @@ export class Session {
     // busy (see tryImmediateSlashDispatch). Checked after the seeding/
     // promotion side effects above so a slash command still counts as
     // "this session got a prompt", same as the queued path.
-    const immediate = this.tryImmediateSlashDispatch(params, messageId);
+    const immediate = this.tryImmediateSlashDispatch(
+      params,
+      messageId,
+      originatorOf(client, sentBy),
+    );
     if (immediate !== undefined) {
       return immediate;
     }
@@ -5587,6 +5618,31 @@ export class Session {
     return out;
   }
 
+  runningCommandsSnapshot(): RunningCommandEntry[] {
+    return [...this.runningCommands.values()];
+  }
+
+  private startCommand(command: RunningCommandEntry): void {
+    this.runningCommands.set(command.messageId, command);
+    this.broadcastQueueNotification("hydra-acp/command/started", {
+      sessionId: this.sessionId,
+      ...command,
+    });
+  }
+
+  private endCommand(
+    messageId: string,
+    outcome: "done" | "failed" | "cancelled",
+  ): void {
+    if (this.runningCommands.delete(messageId)) {
+      this.broadcastQueueNotification("hydra-acp/command/ended", {
+        sessionId: this.sessionId,
+        messageId,
+        outcome,
+      });
+    }
+  }
+
   // Wait for any pending queue-file writes to settle. Test hook so
   // assertions about on-disk state don't race with fire-and-forget
   // rewrites. Production code doesn't need this — the chain
@@ -5644,6 +5700,11 @@ export class Session {
   cancelQueuedPrompt(messageId: string): CancelPromptResult {
     if (this.currentEntry?.messageId === messageId) {
       return { cancelled: false, reason: "already_running" };
+    }
+    if (this.runningCommands.has(messageId)) {
+      return this.cancelExtensionDispatch(messageId, "cancelled")
+        ? { cancelled: true, reason: "ok" }
+        : { cancelled: false, reason: "not_cancellable" };
     }
     const idx = this.promptQueue.findIndex((e) => e.messageId === messageId);
     if (idx < 0) {
@@ -5915,7 +5976,12 @@ export class Session {
         }
         const messageId = generateMessageId();
         if (this.isImmediateSlash(parsed)) {
-          await this.runImmediateSlashCommand(parsed, messageId);
+          await this.runImmediateSlashCommand(
+            parsed,
+            messageId,
+            originatorOf(client),
+            params.prompt,
+          );
           return { outcome: "injected", immediate: true };
         }
         // steerOriginated marks the entry wasSteer, so turn_complete is
@@ -8412,6 +8478,7 @@ export class Session {
   private tryImmediateSlashDispatch(
     params: unknown,
     messageId: string,
+    originator: PromptOriginator,
   ): Promise<unknown> | undefined {
     const busy =
       this.promptInFlight ||
@@ -8426,7 +8493,7 @@ export class Session {
     if (!parsed.intercepted || !this.isImmediateSlash(parsed)) {
       return undefined;
     }
-    return this.runImmediateSlashCommand(parsed, messageId);
+    return this.runImmediateSlashCommand(parsed, messageId, originator, promptArray);
   }
 
   private async runImmediateSlashCommand(
@@ -8437,7 +8504,18 @@ export class Session {
       isBareAlias: boolean;
     },
     messageId: string,
+    originator: PromptOriginator,
+    prompt: unknown[],
   ): Promise<unknown> {
+    const ext = this.immediateExtensionTarget(parsed);
+    // Ahead of the echo, so a client knows whose command it is by then.
+    this.startCommand({
+      messageId,
+      originator,
+      prompt,
+      cancellable: ext !== undefined,
+      startedAt: Date.now(),
+    });
     // Echo the command for every attached client, the originator
     // included: with no turn frames, this broadcast IS the echo, and one
     // daemon-ordered rendering (echo, then reply) keeps live view and
@@ -8462,8 +8540,8 @@ export class Session {
       // session/prompt response for the whole invoke. Nothing is
       // cancelled: runExtensionCommandInline keeps running and
       // broadcasts the reply whenever it lands.
-      const ext = this.immediateExtensionTarget(parsed);
       let result: unknown;
+      let stillRunning = false;
       if (ext === undefined) {
         result = await dispatch;
       } else {
@@ -8486,11 +8564,19 @@ export class Session {
           this.emitExtensionReply(`${label} is still working; its reply will follow`);
           // The normal error path inside the dispatch emits its own
           // failure reply; only an uncaught throw lands here.
-          dispatch.catch((err) => {
-            this.emitDispatchFailure(label, err);
-          });
+          dispatch.then(
+            (late) => this.settleCommand(parsed, messageId, late),
+            (err) => {
+              this.emitDispatchFailure(label, err);
+              this.endCommand(messageId, "failed");
+            },
+          );
+          stillRunning = true;
           result = { stopReason: "end_turn" };
         }
+      }
+      if (!stillRunning) {
+        this.settleCommand(parsed, messageId, result);
       }
       const base =
         typeof result === "object" && result !== null
@@ -8506,8 +8592,23 @@ export class Session {
       // The originator gets the JSON-RPC error; everyone saw the echo, so
       // give them the outcome too.
       this.emitDispatchFailure(parsed.slashFirstWord, err);
+      this.endCommand(messageId, "failed");
       throw err;
     }
+  }
+
+  private settleCommand(
+    parsed: { promptText: string },
+    messageId: string,
+    result: unknown,
+  ): void {
+    const cancelled =
+      (result as { stopReason?: unknown } | null | undefined)?.stopReason === "cancelled";
+    // Recorded, or a replay would show the command with no outcome.
+    if (cancelled && !this.closed) {
+      this.emitExtensionReply(`${parsed.promptText} cancelled`);
+    }
+    this.endCommand(messageId, cancelled ? "cancelled" : "done");
   }
 
   // Silent once closed: recording would recreate a deleted session's history.
@@ -8801,7 +8902,11 @@ export class Session {
     if (this.scheduledTurn && this.currentEntry?.messageId === messageId) {
       throw new Error(text);
     }
-    return this.emitExtensionReply(text);
+    const reply = this.emitExtensionReply(text);
+    if (messageId !== undefined) {
+      this.endCommand(messageId, "failed");
+    }
+    return reply;
   }
 
   private emitExtensionReply(text: string): unknown {
@@ -11557,22 +11662,7 @@ export class Session {
   ): Promise<unknown> {
     const promptArray = (((params ?? {}) as { prompt?: unknown[] }).prompt ??
       []) as unknown[];
-    const originator: PromptOriginator = { clientId: client.clientId };
-    if (client.clientInfo?.name) originator.name = client.clientInfo.name;
-    if (client.clientInfo?.version)
-      originator.version = client.clientInfo.version;
-    if (sentBy?.fromSession) {
-      originator.fromSession = sentBy.fromSession;
-    }
-    if (sentBy?.fromSessionTitle) {
-      originator.fromSessionTitle = sentBy.fromSessionTitle;
-    }
-    if (sentBy?.fromLabel) {
-      originator.fromLabel = sentBy.fromLabel;
-    }
-    if (sentBy?.depth !== undefined) {
-      originator.depth = sentBy.depth;
-    }
+    const originator = originatorOf(client, sentBy);
     // Read `_meta["hydra-acp"].queuePosition` to let callers select
     // where in the queue this entry lands. Defaults to "tail" (the
     // historical behavior — every prompt was pushed to the end).

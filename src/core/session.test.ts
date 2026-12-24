@@ -8195,6 +8195,169 @@ describe("Session", () => {
       );
     });
 
+    describe("running command signals", () => {
+      async function slowCommand(start: "prompt" | "steer" = "prompt") {
+        const registry = new ExtensionCommandRegistry();
+        const { session, mock } = makeSessionWithRegistry(registry);
+        const { connection, request, notifications } = makeFakeExtensionConnection();
+        let reply!: (v: unknown) => void;
+        let fail!: (err: Error) => void;
+        request.mockImplementation(
+          () =>
+            new Promise((resolve, reject) => {
+              reply = resolve;
+              fail = reject;
+            }),
+        );
+        registry.register("hydra-acp-summarizer", connection, [
+          { verb: "", dispatch: "immediate" },
+        ]);
+        const { client, stream } = makeClient();
+        await session.attach(client, "full");
+        const turn = stickTurn(mock);
+        const stuck = session.prompt(client.clientId, {
+          prompt: [{ type: "text", text: "hello" }],
+        });
+        await turn.stick();
+        const params = { prompt: [{ type: "text", text: "/hydra summarizer" }] };
+        const pending =
+          start === "steer"
+            ? session.steer(client.clientId, params as never)
+            : session.prompt(client.clientId, params);
+        while (request.mock.calls.length === 0) {
+          await new Promise((r) => setImmediate(r));
+        }
+        const signals = () =>
+          (stream.sent as Array<{ method?: string; params?: Record<string, unknown> }>).filter(
+            (m) => m.method?.startsWith("hydra-acp/command/"),
+          );
+        return {
+          session,
+          client,
+          stream,
+          notifications,
+          signals,
+          pending,
+          reply: (v: unknown) => reply(v),
+          fail: (err: Error) => fail(err),
+          finishTurn: async () => {
+            turn.release();
+            await stuck;
+          },
+        };
+      }
+
+      it.each(["prompt", "steer"] as const)(
+        "a %s command is announced ahead of its echo and ended after its reply",
+        async (how) => {
+          const c = await slowCommand(how);
+          const [command] = c.session.runningCommandsSnapshot();
+          expect(command).toMatchObject({
+            originator: { clientId: c.client.clientId },
+            prompt: [{ type: "text", text: "/hydra summarizer" }],
+            cancellable: true,
+          });
+          c.reply({ text: "the digest" });
+          await c.pending;
+          expect(c.signals()).toMatchObject([
+            { method: "hydra-acp/command/started", params: { messageId: command!.messageId } },
+            {
+              method: "hydra-acp/command/ended",
+              params: { messageId: command!.messageId, outcome: "done" },
+            },
+          ]);
+          const wire = c.stream.sent.map((m) => JSON.stringify(m));
+          const at = (needle: string) => wire.findIndex((m) => m.includes(needle));
+          expect(at("command/started")).toBeLessThan(at("» /hydra summarizer"));
+          expect(at("the digest")).toBeLessThan(at("command/ended"));
+          expect(c.session.runningCommandsSnapshot()).toEqual([]);
+          await c.finishTurn();
+        },
+      );
+
+      it("prompt/cancel stops the command and leaves the turn alone", async () => {
+        const c = await slowCommand();
+        const { messageId } = c.session.runningCommandsSnapshot()[0]!;
+        expect(c.session.cancelQueuedPrompt(messageId)).toEqual({ cancelled: true, reason: "ok" });
+        await expect(c.pending).resolves.toMatchObject({
+          stopReason: "cancelled",
+          _meta: { "hydra-acp": { immediate: true } },
+        });
+        expect(c.notifications).toContainEqual(
+          expect.objectContaining({
+            method: "hydra-acp/commands/cancel",
+            params: expect.objectContaining({ messageId, reason: "cancelled" }),
+          }),
+        );
+        expect(c.signals().at(-1)?.params).toMatchObject({ messageId, outcome: "cancelled" });
+        expect(chunkTexts(c.stream)).toContain("/hydra summarizer cancelled");
+        c.reply({ text: "too late" });
+        await new Promise((r) => setImmediate(r));
+        expect(chunkTexts(c.stream)).not.toContain("too late");
+        expect(c.session.turnStartedAt).toBeDefined();
+        expect(c.session.cancelQueuedPrompt(messageId).reason).toBe("not_found");
+        await c.finishTurn();
+      });
+
+      it("session/cancel stops the turn, not the command", async () => {
+        const c = await slowCommand();
+        await c.session.cancel(c.client.clientId);
+        expect(c.session.runningCommandsSnapshot()).toHaveLength(1);
+        expect(c.notifications).toEqual([]);
+        c.reply({ text: "done" });
+        await c.pending;
+        await c.finishTurn();
+      });
+
+      it("a command past the grace period stays running, and can still be cancelled", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        try {
+          const c = await slowCommand();
+          await vi.advanceTimersByTimeAsync(10_000);
+          await c.pending;
+          expect(c.signals()).toHaveLength(1);
+          const { messageId } = c.session.runningCommandsSnapshot()[0]!;
+          c.session.cancelQueuedPrompt(messageId);
+          await new Promise((r) => setImmediate(r));
+          expect(c.signals().at(-1)?.params).toMatchObject({ messageId, outcome: "cancelled" });
+          await c.finishTurn();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("a failing extension command ends as failed, once", async () => {
+        const c = await slowCommand();
+        c.fail(new Error("boom"));
+        await c.pending;
+        expect(c.signals().slice(1)).toMatchObject([{ params: { outcome: "failed" } }]);
+        await c.finishTurn();
+      });
+
+      it("a built-in can't be cancelled, and closing records no cancellation", async () => {
+        const c = await slowCommand();
+        const spec = c.session as unknown as {
+          startCommand(e: unknown): void;
+        };
+        spec.startCommand({
+          messageId: "m_builtin",
+          originator: { clientId: "x" },
+          prompt: [],
+          cancellable: false,
+          startedAt: 0,
+        });
+        expect(c.session.cancelQueuedPrompt("m_builtin")).toEqual({
+          cancelled: false,
+          reason: "not_cancellable",
+        });
+        const settled = Promise.allSettled([c.pending]);
+        await c.session.close({ deleteRecord: true });
+        await settled;
+        expect(chunkTexts(c.stream)).not.toContain("cancelled");
+        await c.finishTurn().catch(() => undefined);
+      });
+    });
+
     it("a slow immediate extension invoke settles the originator and delivers its reply late", async () => {
       const registry = new ExtensionCommandRegistry();
       const { session, mock } = makeSessionWithRegistry(registry);

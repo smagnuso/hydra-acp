@@ -146,6 +146,7 @@ import { promptForImportAction } from "./import-action-prompt.js";
 import { promptForAgent } from "./agent-prompt.js";
 import { composerAgentForCwd } from "./composer-agent.js";
 import { TurnReplies, takeEchoFor } from "./own-prompts.js";
+import { RunningCommands } from "./running-commands.js";
 import {
   promptAuthRequiredBanner,
   runAuthRetryLoop,
@@ -2720,6 +2721,24 @@ async function runSession(
       }
     }
   });
+  conn.onNotification("hydra-acp/command/started", (params) => {
+    if (teardownStarted) {
+      return;
+    }
+    const p = (params ?? {}) as { messageId?: unknown; prompt?: unknown };
+    if (typeof p.messageId === "string") {
+      runningCommands.start(p.messageId, chipFromPrompt(p.messageId, p.prompt));
+    }
+  });
+  conn.onNotification("hydra-acp/command/ended", (params) => {
+    if (teardownStarted) {
+      return;
+    }
+    const p = (params ?? {}) as { messageId?: unknown };
+    if (typeof p.messageId === "string") {
+      runningCommands.end(p.messageId);
+    }
+  });
   // The daemon is holding this entry back because the agent restarted
   // itself and is still working. The entry stays queued and cancellable;
   // only the chip changes. See PROTOCOL.md "Agent-initiated turns".
@@ -3677,6 +3696,7 @@ async function runSession(
   // dispatcher is constructed, without waiting for new
   // prompt_queue_added notifications to arrive on the wire.
   let initialQueue: PromptQueueEntry[] | undefined;
+  let initialRunningCommands: unknown[] | undefined;
   // Last-known usage at attach time, surfaced by the daemon's meta so the
   // sessionbar can show tokens/cost immediately on reopen rather than
   // waiting for the next live usage_update event.
@@ -3731,6 +3751,7 @@ async function runSession(
     }
     initialConfigOptions = parseResponseConfigOptions(configOptions);
     initialQueue = hydraMeta.queue;
+    initialRunningCommands = hydraMeta.runningCommands;
   };
   if (ctx.sessionId === "__new__") {
     const hydraNewMeta: Record<string, unknown> = {};
@@ -7424,6 +7445,10 @@ async function runSession(
         if (!mid) {
           return;
         }
+        if (runningCommands.has(mid)) {
+          screen.notify("that command is already running; ^C on it cancels");
+          return;
+        }
         const blocks = buildPromptBlocks(effect.text, effect.attachments);
         // Fire-and-forget the wire request; daemon broadcasts
         // prompt_queue_updated on success, which refreshes the chip.
@@ -7471,7 +7496,9 @@ async function runSession(
           })
           .then((raw) => {
             const res = raw as CancelPromptResult;
-            if (!res.cancelled && res.reason !== "ok") {
+            if (res.reason === "not_cancellable") {
+              screen.notify("that command can't be cancelled");
+            } else if (!res.cancelled && res.reason !== "ok") {
               screen.notify(`queue cancel skipped (${res.reason})`);
             }
           })
@@ -7780,6 +7807,27 @@ async function runSession(
   // for the wire request.
   const queueCache = new Map<string, QueueChipEntry>();
 
+  // Listed after the queue. They share its rows so Up + ^C cancels them too.
+  const runningCommands = new RunningCommands<QueueChipEntry>(() => {
+    if (!teardownStarted && screenRef && dispatcherRef) {
+      refreshQueueDisplay();
+    }
+  });
+  const editableRows = (): QueueChipEntry[] => [
+    ...queueCache.values(),
+    ...runningCommands.rows(),
+  ];
+  const adoptRunningCommands = (list: unknown[]): void => {
+    const rows = new Map<string, QueueChipEntry>();
+    for (const raw of list) {
+      const command = (raw ?? {}) as { messageId?: unknown; prompt?: unknown };
+      if (typeof command.messageId === "string") {
+        rows.set(command.messageId, chipFromPrompt(command.messageId, command.prompt));
+      }
+    }
+    runningCommands.reset(rows);
+  };
+
   // Deferred-echo plumbing. Own prompts are NOT echoed to scrollback at
   // submit time — they're held here until hydra signals the prompt has
   // actually been forwarded upstream (prompt_queue_removed{started}).
@@ -7855,17 +7903,19 @@ async function runSession(
   let currentTurnEcho: PendingEcho | null = null;
 
   const refreshQueueDisplay = (): void => {
-    const entries = [...queueCache.values()];
+    const entries = editableRows();
+    const running = runningCommands.rows();
     const displayTexts = [
-      ...entries.map(formatQueueChipText),
+      ...[...queueCache.values()].map(formatQueueChipText),
+      ...running.map((e) => `running: ${e.text}`),
       ...pendingSteers.map((e) => sanitizeSingleLine(e.displayText)),
     ];
-    const queued = displayTexts.length;
+    const queued = displayTexts.length - running.length;
     screen.setQueuedPrompts(displayTexts);
     screen.setBanner({ queued });
     screen.setSidebarSnapshot({ queued });
-    if (dispatcher.setQueue(entries.map((e) => e.text), [...queueCache.keys()])) {
-      screen.notify("the queued prompt you were editing left the queue; back to your draft");
+    if (dispatcher.setQueue(entries.map((e) => e.text), entries.map((e) => e.messageId))) {
+      screen.notify("the entry you were editing is gone; back to your draft");
       screen.setAttachments(dispatcher.state().attachments);
       screen.refreshPrompt();
     }
@@ -7876,8 +7926,7 @@ async function runSession(
   // the dispatcher (e.g. the entry started or was cancelled between
   // the Up-arrow render and the user's Enter / ^C).
   const queueMessageIdAt = (index: number): string | undefined => {
-    const entries = [...queueCache.values()];
-    return entries[index]?.messageId;
+    return editableRows()[index]?.messageId;
   };
 
   // Hydrate the cache from the attach-response queue snapshot so the
@@ -7885,6 +7934,7 @@ async function runSession(
   // first live prompt_queue_added arrives. Skips the in-flight head
   // (position 0) — that prompt's user-text is already in scrollback
   // history; only waiting entries get visible chips.
+  adoptRunningCommands(initialRunningCommands ?? []);
   if (initialQueue && initialQueue.length > 0) {
     for (const entry of initialQueue) {
       if (entry.position === 0) {
@@ -12110,6 +12160,7 @@ async function runSession(
     // over from a daemon-restart-dropped turn_complete). Skip when fields
     // is undefined (attach errored) — we have no authoritative signal.
     if (fields) {
+      adoptRunningCommands(fields.runningCommands ?? []);
       const reconcile = computeAttachReconcile({
         daemonTurnStartedAt: fields.turnStartedAt,
         pendingTurns,

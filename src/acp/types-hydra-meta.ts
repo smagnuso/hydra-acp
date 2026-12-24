@@ -64,6 +64,18 @@ export interface PromptQueueEntry {
   enqueuedAt: number;
 }
 
+// A slash command the daemon is running beside the turn. It never enters the
+// queue; clients learn about it from hydra-acp/command/started and, on
+// attach, from `_meta["hydra-acp"].runningCommands`.
+export interface RunningCommandEntry {
+  messageId: string;
+  originator: PromptOriginator;
+  prompt: unknown[];
+  // Whether hydra-acp/prompt/cancel can stop it.
+  cancellable: boolean;
+  startedAt: number;
+}
+
 // Daemon prompt-surface capabilities, advertised under
 // `_meta["hydra-acp"].prompt` on the initialize response. Each flag gates
 // a hydra-acp/prompt/* method (or the streaming-input absorption path).
@@ -305,6 +317,7 @@ export interface HydraMeta {
   // before it attached without waiting for new prompt_queue_added
   // notifications.
   queue?: PromptQueueEntry[];
+  runningCommands?: RunningCommandEntry[];
   // Set by `hydra cat --stream` on session/new. The daemon mints a
   // per-session MCP bearer token, opens an in-memory stdin stream
   // (no /tmp file), injects an HTTP MCP descriptor into the agent's
@@ -500,6 +513,15 @@ const HydraMetaSchema = fields({
       prompt: z.array(z.unknown()),
       position: z.number(),
       enqueuedAt: z.number(),
+    }),
+  ),
+  runningCommands: nonEmptyItems(
+    z.object({
+      messageId: z.string(),
+      originator: fields({ clientId: z.string(), name: str, version: str }),
+      prompt: z.array(z.unknown()),
+      cancellable: z.boolean(),
+      startedAt: z.number(),
     }),
   ),
   availableModes: nonEmptyItems(fields({ ...named, id: z.string() })),

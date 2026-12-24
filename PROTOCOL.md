@@ -1710,7 +1710,7 @@ The `/acp` WebSocket carries JSON-RPC 2.0 frames in both directions. After the W
 
 All Hydra additions live under a single vendor prefix, `hydra-acp/`, and follow ACP's own `resource/action` shape at the leaf (e.g. `hydra-acp/prompt/cancel`, `hydra-acp/agents/list`). The single prefix guarantees no collision with future ACP standard methods.
 
-Resource groups: `prompt/*` (cancel, update, amend, amended), `prompt_queue/*` (added, updated, removed), `child_session/*` (spawn, close, await), `session/*` (fork, closed), `commands/*` (register, invoke), `mcp_tools/*` (register, invoke), `message/*` (emit), `agents/*` (list, install_progress), `connection/*` (keep_alive), and `transformer/*` (initialize, attach, message, session_event).
+Resource groups: `prompt/*` (cancel, update, amend, amended), `prompt_queue/*` (added, updated, removed), `command/*` (started, ended), `child_session/*` (spawn, close, await), `session/*` (fork, closed), `commands/*` (register, invoke), `mcp_tools/*` (register, invoke), `message/*` (emit), `agents/*` (list, install_progress), `connection/*` (keep_alive), and `transformer/*` (initialize, attach, message, session_event).
 
 The `hydra-acp/transformer/*` methods are transformer-specific: only callable on a connection that authenticated as a transformer; extensions and ordinary clients receive `MethodNotFound`.
 
@@ -2217,7 +2217,7 @@ Only the combination that would actually hang is rejected.
 
 #### Request: `hydra-acp/prompt/cancel`
 
-Cancel a queued (not-yet-running) prompt. To cancel the currently-running head, use standard `session/cancel` instead.
+Cancel a queued (not-yet-running) prompt, or a slash command [running beside the turn](#notifications-hydra-acpcommandstarted-and-ended). To cancel the currently-running head, use standard `session/cancel` instead.
 
 ```jsonc
 // params
@@ -2225,8 +2225,10 @@ Cancel a queued (not-yet-running) prompt. To cancel the currently-running head, 
 // result
 { "cancelled": true, "reason": "ok" }
 // or
-{ "cancelled": false, "reason": "not_found" | "already_running" }
+{ "cancelled": false, "reason": "not_found" | "already_running" | "not_cancellable" }
 ```
+
+`not_cancellable` means the messageId is a running command that cannot be stopped (its `started` said `cancellable: false`). Do not fall back to `session/cancel` for it; that would stop the agent's turn.
 
 `already_running` means the messageId matched the in-flight head; the caller should fall back to `session/cancel`.
 
@@ -2540,6 +2542,40 @@ mean the entry started: `removed{started}` still follows separately, and a
 The entry stays **in** the queue while held, so `hydra-acp/prompt/cancel` and
 amends work on it normally. Clients should render it as still-queued with the
 hold reason attached, not as an active turn.
+
+#### Notifications: `hydra-acp/command/started` and `.../ended`
+
+Fire around a slash command the daemon runs beside the turn (see [Immediate
+dispatch](#request-daemon--process-hydra-acpcommandsinvoke)). Such a command
+has no queue entry, so these are how a client shows it as running, offers to
+cancel it, and learns that it finished.
+
+```jsonc
+// started
+{
+  "sessionId":   "<id>",
+  "messageId":   "<id>",               // same id as the echo and the invoke
+  "originator":  { "clientId": "<id>", "name?": "<n>", "version?": "<v>" },
+  "prompt":      [ /* the command, as an ACP prompt array */ ],
+  "cancellable": true,                 // prompt/cancel can stop it
+  "startedAt":   1717012800000
+}
+
+// ended
+{ "sessionId": "<id>", "messageId": "<id>", "outcome": "done" | "failed" | "cancelled" }
+```
+
+`started` precedes the command's echo and `ended` follows its reply. Both go
+to every attached client, the originator included, and neither is recorded.
+A client that attaches in between finds the command in the attach response's
+`_meta["hydra-acp"].runningCommands`, an array of `started` bodies without
+`sessionId`, omitted when nothing is running.
+
+`ended` can come well after the originator's `session/prompt` response, which
+stops waiting after 10 seconds. Extension verbs are cancellable; built-ins are
+not. `session/cancel` never touches a running command. A cancelled command
+records a reply saying so. Most commands finish within a few milliseconds, so
+wait briefly (about 300 ms) before showing one as running.
 
 #### Notification: `hydra-acp/prompt/amended`
 
@@ -3600,7 +3636,7 @@ Daemon dispatches a `/hydra <process-name> <verb> …` invocation. The process's
 
 **Slash commands as user-kind queue entries.** `/hydra <name> <verb> …` invocations flow through the same prompt queue as regular user prompts — they fire `hydra-acp/prompt_queue/added`, `hydra-acp/prompt_queue/removed{started}`, `prompt_received`, and `turn_complete` notifications in the same order, so the conversation surface stays consistent regardless of whether a prompt routes to the agent or a slash handler. The `messageId` field carries the queue entry's id; extensions correlate it with `hydra-acp/commands/cancel` notifications scoped to the same id (see below) to detect mid-flight cancellation or amend.
 
-**Immediate dispatch for built-in verbs.** Built-in verbs whose inline body never drives the agent's conversation (`title`, `agent`, `kill`, `compact`, `tag`, `untag`, `priority`, `fork`, `config`, `schedule`, plus the top-level `/model`, `/mode`, `/sessions`, `/help`) skip the queue when the session is **busy**: a turn in flight, entries queued, or an agent-initiated turn open. `/model`, `/mode` and `config` still queue while the agent process is being replaced, or while something running or queued will replace it (`restart`, `clear`, `uncompact`, `cd`, `workspace`, a rewind), so the change reaches the new process. The originator's `session/prompt` response settles the command, and no turn frames are emitted for it: a nested `prompt_received`/`turn_complete` pair inside the open turn would corrupt the turn grammar that replay snapping, events paging, and fork anchoring rely on. Instead the daemon records and broadcasts a synthetic `agent_message_chunk` echo of the command text, marked `_meta["hydra-acp"].commandEcho: true` and stamped with the command's `messageId`, to **every** attached client, the originator included; the reply rides the usual synthetic-chunk path. The `session/prompt` response carries `_meta["hydra-acp"].immediate: true` so an originator that rendered its own local echo knows to drop it instead of double-rendering. The same routing applies to `_session/steering`: a steered daemon slash command is never injected into the agent's turn; an immediate-flagged one dispatches out-of-band and the steering result carries `outcome: "injected", immediate: true`, while any other intercepted command is enqueued like a normal send and the result is `outcome: "startedNewTurn"`. When the session is **idle**, flagged verbs take the queue path unchanged, with the full chip and turn choreography above, which is already immediate. Consequences: a busy-dispatched command cannot be amended or cancelled (it has no queue entry), and a busy `/hydra fork` copies history up to, not including, its own echo, so the fork carries the partial in-flight turn up to the moment the command was typed (`--verbatim` still stops at the last completed turn). Extension verbs queue by default: the daemon cannot know whether an extension tolerates mid-turn dispatch, so immediacy is a per-verb opt-in via `dispatch: "immediate"` on `commands/register`. An opted-in verb follows the same busy routing as a flagged built-in (echo broadcast, no turn frames, response/steering markers), with one addition: the originator's response is settled after a 10-second grace period instead of being held for the whole `commands/invoke`. The invoke is never cancelled; past the grace period the daemon broadcasts a "still working" notice, settles the originator with `stopReason: "end_turn"`, and broadcasts the invoke's reply whenever it arrives, the same shape as `/hydra compact`'s instantly-acknowledged, out-of-band summary pass. The opt-in therefore requires no turn semantics but tolerates real work: a slow verb degrades to an ack plus a late reply, never an abort.
+**Immediate dispatch for built-in verbs.** Built-in verbs whose inline body never drives the agent's conversation (`title`, `agent`, `kill`, `compact`, `tag`, `untag`, `priority`, `fork`, `config`, `schedule`, plus the top-level `/model`, `/mode`, `/sessions`, `/help`) skip the queue when the session is **busy**: a turn in flight, entries queued, or an agent-initiated turn open. `/model`, `/mode` and `config` still queue while the agent process is being replaced, or while something running or queued will replace it (`restart`, `clear`, `uncompact`, `cd`, `workspace`, a rewind), so the change reaches the new process. The originator's `session/prompt` response settles the command, and no turn frames are emitted for it: a nested `prompt_received`/`turn_complete` pair inside the open turn would corrupt the turn grammar that replay snapping, events paging, and fork anchoring rely on. Instead the daemon records and broadcasts a synthetic `agent_message_chunk` echo of the command text, marked `_meta["hydra-acp"].commandEcho: true` and stamped with the command's `messageId`, to **every** attached client, the originator included; the reply rides the usual synthetic-chunk path. The `session/prompt` response carries `_meta["hydra-acp"].immediate: true` so an originator that rendered its own local echo knows to drop it instead of double-rendering. The same routing applies to `_session/steering`: a steered daemon slash command is never injected into the agent's turn; an immediate-flagged one dispatches out-of-band and the steering result carries `outcome: "injected", immediate: true`, while any other intercepted command is enqueued like a normal send and the result is `outcome: "startedNewTurn"`. When the session is **idle**, flagged verbs take the queue path unchanged, with the full chip and turn choreography above, which is already immediate. Consequences: a busy-dispatched command cannot be amended (it has no queue entry; it is announced with [`command/started` and `command/ended`](#notifications-hydra-acpcommandstarted-and-ended) instead, and an extension's can be cancelled with `prompt/cancel`), and a busy `/hydra fork` copies history up to, not including, its own echo, so the fork carries the partial in-flight turn up to the moment the command was typed (`--verbatim` still stops at the last completed turn). Extension verbs queue by default: the daemon cannot know whether an extension tolerates mid-turn dispatch, so immediacy is a per-verb opt-in via `dispatch: "immediate"` on `commands/register`. An opted-in verb follows the same busy routing as a flagged built-in (echo broadcast, no turn frames, response/steering markers), with one addition: the originator's response is settled after a 10-second grace period instead of being held for the whole `commands/invoke`. The daemon never cancels the invoke on its own; past the grace period the daemon broadcasts a "still working" notice, settles the originator with `stopReason: "end_turn"`, and broadcasts the invoke's reply whenever it arrives, the same shape as `/hydra compact`'s instantly-acknowledged, out-of-band summary pass. The opt-in therefore requires no turn semantics but tolerates real work: a slow verb degrades to an ack plus a late reply, never an abort.
 
 #### Notification (daemon → process): `hydra-acp/commands/cancel`
 
@@ -3617,7 +3653,7 @@ Fires on the extension's WS connection when an in-flight `commands/invoke` dispa
 | `reason` | Trigger | Extension should typically |
 |---|---|---|
 | `amended` | `hydra-acp/prompt/amend` cancelled this slash command in favor of a new prompt | release `commands/invoke` quickly so `drainQueue` can advance to the amended prompt; keep any background work running if it's still meaningful (the planner yields its live view but keeps workers going) |
-| `cancelled` | `session/cancel` (^C / Esc / `hydra-acp/session/force_cancel`) | full cleanup, force-stop background work, release `commands/invoke` |
+| `cancelled` | `session/cancel` (^C / Esc / `hydra-acp/session/force_cancel`), or `hydra-acp/prompt/cancel` for a command running beside the turn | full cleanup, force-stop background work, release `commands/invoke` |
 | `abandoned` | session is closing (kill, idle close, daemon shutdown) | cleanup; no need to respond to `commands/invoke` — the WS may already be tearing down |
 
 **The daemon races the cancel against the extension's `commands/invoke` response** — once `cancelExtensionDispatch` fires for a `messageId`, the daemon immediately synthesizes `{stopReason: "cancelled"}` and advances `drainQueue`. If the extension still responds to `commands/invoke` after that, the response is dropped. Extensions don't need to "respond promptly"; the daemon doesn't wait for them. The notification is purely for the extension's own cleanup.

@@ -39,6 +39,8 @@ export interface ReattachResponseFields {
   // Deliberately untyped here: reconnect-state is a shape extractor, and
   // the sidebar conversion lives with the other wire converters in app.ts.
   armedTaskList?: unknown[];
+  // Slash commands still running beside the turn. Absent means none.
+  runningCommands?: unknown[];
 }
 
 // Pull the fields we care about out of a session/attach response result.
@@ -76,6 +78,9 @@ export function parseReattachResponse(result: unknown): ReattachResponseFields {
       // Accepts [] for the same reason.
       if (Array.isArray(h.armedTaskList)) {
         out.armedTaskList = h.armedTaskList;
+      }
+      if (Array.isArray(h.runningCommands)) {
+        out.runningCommands = h.runningCommands;
       }
     }
   }

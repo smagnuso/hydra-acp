@@ -3334,6 +3334,7 @@ function buildResponseMeta(
     // waiting for new prompt_queue_added notifications. Omitted entirely
     // when the queue is empty (the common case).
     queue: session.queueSnapshot(),
+    runningCommands: session.runningCommandsSnapshot(),
     // The armed set, so a client can paint a list of running jobs on
     // attach rather than waiting for the next membership change to learn
     // their names. Sent even when empty: that is the signal that clears a

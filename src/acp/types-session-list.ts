@@ -221,6 +221,7 @@ export interface WarmSessionMetaExtras {
   turnStartedAt?: number;
   agentCapabilities?: unknown;
   queue?: unknown[];
+  runningCommands?: unknown[];
   // The armed set, for a client that wants to LIST running jobs rather
   // than badge a count. Deliberately an extra rather than a
   // SessionListEntry field: it is per-session detail carrying agent-authored
@@ -382,6 +383,9 @@ export function buildHydraSessionMeta(
     }
     if (extras.queue !== undefined && extras.queue.length > 0) {
       meta.queue = extras.queue;
+    }
+    if (extras.runningCommands !== undefined && extras.runningCommands.length > 0) {
+      meta.runningCommands = extras.runningCommands;
     }
     if (extras.resurrected === true) {
       meta.resurrected = true;

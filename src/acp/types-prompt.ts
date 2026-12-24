@@ -72,9 +72,11 @@ export type CancelPromptParams = z.infer<typeof CancelPromptParams>;
 
 // `already_running` means the messageId matched the in-flight head;
 // caller should fall back to session/cancel to abort the active turn.
+// `not_cancellable` is a running out-of-band command that can't be stopped;
+// session/cancel would hit the agent's turn instead.
 export const CancelPromptResult = z.object({
   cancelled: z.boolean(),
-  reason: z.enum(["ok", "not_found", "already_running"]),
+  reason: z.enum(["ok", "not_found", "already_running", "not_cancellable"]),
 });
 export type CancelPromptResult = z.infer<typeof CancelPromptResult>;
 
