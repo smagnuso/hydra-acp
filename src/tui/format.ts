@@ -276,7 +276,7 @@ export function formatEvent(
     case "tool-call":
     case "tool-call-update":
       // Tool calls render as a single mutating line keyed by toolCallId —
-      // see formatToolLine + Screen.upsertLine. app.ts intercepts these
+      // see formatToolLine + Screen.upsertLines. app.ts intercepts these
       // events before reaching here, so this case is unreachable in
       // production but kept exhaustive for the switch.
       return [];

@@ -471,14 +471,7 @@ export async function runCatLoop(args: CatLoopArgs): Promise<CatLoopResult> {
   const useAutoStream =
     !stdinIsTty && opts.sessionId === undefined && opts.follow !== true;
 
-  // We never accept a request from the daemon in cat mode (no FS, no
-  // terminal, no permission UI). Refuse politely so anything the daemon
-  // tries to send doesn't dangle.
-  conn.setDefaultHandler(async () => {
-    return { error: { code: -32601, message: "method not implemented" } };
-  });
-
-  // ...with one exception: when --stream is on, the agent will call
+  // cat accepts no daemon requests, with one exception: when --stream is on, the agent will call
   // `hydra-acp-stdin/*` MCP tools to read the piped bytes, and claude-acp
   // gates those behind session/request_permission. There's no human at
   // the keyboard to click "Allow", and the standing prompt has already

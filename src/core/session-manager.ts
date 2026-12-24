@@ -1,3 +1,4 @@
+import type { AttentionFlag } from "../acp/types-attention.js";
 import { type RecallSource, storeSource } from "./recall-ops.js";
 import type { SideInfo } from "../acp/types-side.js";
 import { SessionListHub } from "./session-list-hub.js";
@@ -400,7 +401,7 @@ export interface ResurrectParams {
   compactionState?: CompactionState;
   // Attention flags restored from meta.json on cold resurrect so the
   // session starts with the correct attention state.
-  attentionFlags?: import("../acp/types-attention.js").AttentionFlag[];
+  attentionFlags?: AttentionFlag[];
   // Daemon-supplied callback to mint fresh mcpServers on swap. Same
   // semantics as CreateSessionParams.mintMcpServersForSwap.
   mintMcpServersForSwap?: (session: import("./session.js").Session) => Promise<unknown[]>;
@@ -1728,6 +1729,7 @@ export class SessionManager {
         ? { backgroundTaskTracking: this.backgroundTaskTracking }
         : {}),
       orphanTimeoutMs: this.orphanTimeoutMs,
+      idleEventTimeoutMs: this.idleEventTimeoutMs,
       logger: this.logger,
       spawnReplacementAgent: (p) =>
         this.bootstrapAgent({
@@ -1909,6 +1911,7 @@ export class SessionManager {
         ? { backgroundTaskTracking: this.backgroundTaskTracking }
         : {}),
       orphanTimeoutMs: this.orphanTimeoutMs,
+      idleEventTimeoutMs: this.idleEventTimeoutMs,
       logger: this.logger,
       spawnReplacementAgent: (p) =>
         this.bootstrapAgent({
@@ -6655,38 +6658,11 @@ export class SessionManager {
   // session/new + session/attach response `_meta["hydra-acp"]` from the
   // same shape session/list emits.
   liveListEntry(session: Session): SessionListEntry {
-    return {
-      sessionId: session.sessionId,
-      upstreamSessionId: session.upstreamSessionId,
-      cwd: session.cwd,
-      workspace: session.workspace,
-      workspaceError: session.workspaceError,
-      title: session.title,
-      agentId: session.agentId,
-      currentModel: session.currentModel,
-      currentUsage: session.currentUsage,
-      parentSessionId: session.parentSessionId,
-      forkedFromSessionId: session.forkedFromSessionId,
-      forkedFromMessageId: session.forkedFromMessageId,
-      side: session.side,
-      forkSynthesisState: session.forkSynthesisState,
-      originatingClient: session.originatingClient,
-      scheduledBy: session.scheduledBy,
-      interactive: session.interactive,
-      createdAt: new Date(session.createdAt).toISOString(),
-      updatedAt: new Date(session.updatedAt).toISOString(),
-      attachedClients: session.attachedCount,
-      status: "warm",
-      busy: session.turnStartedAt !== undefined,
-      turnStartedAt: session.turnStartedAt,
-      armedTasks: session.armedBackgroundTasks.length,
-      ...(session.armedSince !== undefined
-        ? { armedSince: session.armedSince }
-        : {}),
-      awaitingInput: session.awaitingInput,
-      agentPid: session.agentPid,
-      ...readStateFields(session),
-    };
+    return liveRow(
+      session,
+      session.interactive,
+      new Date(session.updatedAt).toISOString(),
+    );
   }
 
   // Single-row variant of list() for callers that already know the
@@ -6698,83 +6674,18 @@ export class SessionManager {
     const live = this.sessions.get(sessionId);
     if (live) {
       const hist = await historyStatus(live.sessionId);
-      const interactive = effectiveInteractive(
-        {
-          interactive: live.interactive,
-          ...(live.originatingClient
-            ? { originatingClient: live.originatingClient }
-            : {}),
-        },
-        hist.hasContent,
+      return liveRow(
+        live,
+        effectiveInteractive(live, hist.hasContent),
+        hist.mtime ?? new Date(live.updatedAt).toISOString(),
       );
-      const used = hist.mtime ?? new Date(live.updatedAt).toISOString();
-      return {
-        sessionId: live.sessionId,
-        upstreamSessionId: live.upstreamSessionId,
-        cwd: live.cwd,
-        title: live.title,
-        agentId: live.agentId,
-        currentModel: live.currentModel,
-        currentUsage: live.currentUsage,
-        parentSessionId: live.parentSessionId,
-        forkedFromSessionId: live.forkedFromSessionId,
-        forkedFromMessageId: live.forkedFromMessageId,
-        side: live.side,
-        forkSynthesisState: live.forkSynthesisState,
-        originatingClient: live.originatingClient,
-        scheduledBy: live.scheduledBy,
-        interactive,
-        priority: live.priority,
-        tags: live.tags,
-        createdAt: new Date(live.createdAt).toISOString(),
-        updatedAt: used,
-        attachedClients: live.attachedCount,
-        status: "warm",
-        agentPid: live.agentPid,
-        busy: live.turnStartedAt !== undefined,
-        turnStartedAt: live.turnStartedAt,
-        armedTasks: live.armedBackgroundTasks.length,
-        ...(live.armedSince !== undefined ? { armedSince: live.armedSince } : {}),
-        awaitingInput: live.awaitingInput,
-        ...readStateFields(live),
-      };
     }
     const r = await this.store.read(sessionId).catch(() => undefined);
     if (!r) {
       return undefined;
     }
     const hist = await historyStatus(r.sessionId);
-    const interactive = effectiveInteractive(r, hist.hasContent);
-    const used = hist.mtime ?? r.updatedAt;
-    return {
-      sessionId: r.sessionId,
-      upstreamSessionId: r.upstreamSessionId,
-      cwd: r.cwd,
-      title: r.title,
-      agentId: r.agentId,
-      currentModel: r.currentModel,
-      currentUsage: collapseUsage(r.currentUsage),
-      importedFromMachine: r.importedFromMachine,
-      importedFromUpstreamSessionId: r.importedFromUpstreamSessionId,
-      parentSessionId: r.parentSessionId,
-      forkedFromSessionId: r.forkedFromSessionId,
-      forkedFromMessageId: r.forkedFromMessageId,
-      side: r.side,
-      forkSynthesisState: r.forkSynthesisState,
-      originatingClient: r.originatingClient,
-      scheduledBy: r.scheduledBy,
-      interactive,
-      priority: r.priority,
-      tags: r.tags,
-      createdAt: r.createdAt,
-      updatedAt: used,
-      attachedClients: 0,
-      status: "cold",
-      busy: false,
-      armedTasks: 0,
-      awaitingInput: false,
-      ...readStateFields(r),
-    };
+    return coldRow(r, effectiveInteractive(r, hist.hasContent), hist.mtime ?? r.updatedAt);
   }
 
   async list(filter: SessionListFilter = {}): Promise<SessionListEntry[]> {
@@ -6928,59 +6839,12 @@ export class SessionManager {
       const session = liveSessions[i]!;
       const hist = liveStats[i]!;
       liveIds.add(session.sessionId);
-      const interactive = effectiveInteractive(
-        {
-          interactive: session.interactive,
-          ...(session.originatingClient
-            ? { originatingClient: session.originatingClient }
-            : {}),
-        },
-        hist.hasContent,
-      );
+      const interactive = effectiveInteractive(session, hist.hasContent);
       if (!SessionManager.includeRow(filter, interactive)) {
         continue;
       }
       const used = hist.mtime ?? new Date(session.updatedAt).toISOString();
-      entries.push({
-        sessionId: session.sessionId,
-        upstreamSessionId: session.upstreamSessionId,
-        cwd: session.cwd,
-        // Emitted alongside cwd, which for an isolated session is a hash
-        // directory naming no project. This literal is a second warm-entry
-        // builder beside liveListEntry, and it silently lagged it: the
-        // attach response carried the binding while `session list` and
-        // GET /v1/sessions reported the same session as ordinary.
-        workspace: session.workspace,
-        workspaceError: session.workspaceError,
-        title: session.title,
-        agentId: session.agentId,
-        currentModel: session.currentModel,
-        currentUsage: session.currentUsage,
-        parentSessionId: session.parentSessionId,
-        forkedFromSessionId: session.forkedFromSessionId,
-        forkedFromMessageId: session.forkedFromMessageId,
-        side: session.side,
-        originatingClient: session.originatingClient,
-        scheduledBy: session.scheduledBy,
-        interactive,
-        priority: session.priority,
-        tags: session.tags,
-        createdAt: new Date(session.createdAt).toISOString(),
-        updatedAt: used,
-        attachedClients: session.attachedCount,
-        status: "warm",
-        agentPid: session.agentPid,
-        busy: session.turnStartedAt !== undefined,
-        turnStartedAt: session.turnStartedAt,
-        armedTasks: session.armedBackgroundTasks.length,
-        ...(session.armedSince !== undefined
-          ? { armedSince: session.armedSince }
-          : {}),
-        awaitingInput: session.awaitingInput,
-        compactionState: session.compactionState,
-        forkSynthesisState: session.forkSynthesisState,
-        ...readStateFields(session),
-      });
+      entries.push(liveRow(session, interactive, used));
     }
     if (filter.unread !== undefined) {
       return { entries: entries.filter((e) => e.unread === filter.unread), liveIds };
@@ -7010,38 +6874,7 @@ export class SessionManager {
       if (!SessionManager.includeRow(filter, interactive)) {
         continue;
       }
-      const used = hist.mtime ?? r.updatedAt;
-      entries.push({
-        sessionId: r.sessionId,
-        upstreamSessionId: r.upstreamSessionId,
-        cwd: r.cwd,
-        workspace: r.workspace,
-        title: r.title,
-        agentId: r.agentId,
-        currentModel: r.currentModel,
-        currentUsage: collapseUsage(r.currentUsage),
-        importedFromMachine: r.importedFromMachine,
-        importedFromUpstreamSessionId: r.importedFromUpstreamSessionId,
-        parentSessionId: r.parentSessionId,
-        forkedFromSessionId: r.forkedFromSessionId,
-        forkedFromMessageId: r.forkedFromMessageId,
-        side: r.side,
-        originatingClient: r.originatingClient,
-        scheduledBy: r.scheduledBy,
-        interactive,
-        priority: r.priority,
-        tags: r.tags,
-        createdAt: r.createdAt,
-        updatedAt: used,
-        attachedClients: 0,
-        status: "cold",
-        busy: false,
-        armedTasks: 0,
-        awaitingInput: false,
-        compactionState: r.compactionState,
-        forkSynthesisState: r.forkSynthesisState,
-        ...readStateFields(r),
-      });
+      entries.push(coldRow(r, interactive, hist.mtime ?? r.updatedAt));
     }
     return entries;
   }
@@ -8208,6 +8041,48 @@ export class SessionManager {
     if (update.interactive !== undefined) fields.interactive = update.interactive;
     if (update.cwd !== undefined) fields.cwd = update.cwd;
     await this.mutateRecord(sessionId, fields);
+  }
+
+  async listAttentionFlags(
+    sessionId: string,
+  ): Promise<AttentionFlag[] | undefined> {
+    const live = this.sessions.get(sessionId);
+    if (live) {
+      return live.listAttentionFlags();
+    }
+    const record = await this.store.read(sessionId);
+    return record ? (record.attentionFlags ?? []) : undefined;
+  }
+
+  // Clears the one flag named by `only`, or every flag without it.
+  async clearAttentionFlags(
+    sessionId: string,
+    only?: { source: string; reason: string },
+  ): Promise<boolean> {
+    const matches = (f: AttentionFlag): boolean =>
+      only === undefined ||
+      (f.source === only.source && f.reason === only.reason);
+    const live = this.sessions.get(sessionId);
+    if (live) {
+      for (const f of live.listAttentionFlags().filter(matches)) {
+        live.clearAttentionFlag(f.source, f.reason);
+      }
+      return true;
+    }
+    let found = false;
+    await this.enqueueMetaWrite(sessionId, async () => {
+      const record = await this.store.read(sessionId);
+      if (!record) {
+        return;
+      }
+      found = true;
+      const current = record.attentionFlags ?? [];
+      const next = current.filter((f) => !matches(f));
+      if (next.length !== current.length) {
+        await this.store.write({ ...record, attentionFlags: next });
+      }
+    });
+    return found;
   }
 
   // Marks a session read or unread (SessionRecord.readAt), live or cold.
@@ -9885,6 +9760,88 @@ async function historyStatus(
   } catch {
     return { hasContent: false };
   }
+}
+
+function liveRow(
+  session: Session,
+  interactive: boolean | undefined,
+  updatedAt: string,
+): SessionListEntry {
+  return {
+    sessionId: session.sessionId,
+    upstreamSessionId: session.upstreamSessionId,
+    // For an isolated session cwd is a hash directory naming no project,
+    // so the workspace binding has to travel with it.
+    cwd: session.cwd,
+    workspace: session.workspace,
+    workspaceError: session.workspaceError,
+    title: session.title,
+    agentId: session.agentId,
+    currentModel: session.currentModel,
+    currentUsage: session.currentUsage,
+    parentSessionId: session.parentSessionId,
+    forkedFromSessionId: session.forkedFromSessionId,
+    forkedFromMessageId: session.forkedFromMessageId,
+    side: session.side,
+    forkSynthesisState: session.forkSynthesisState,
+    originatingClient: session.originatingClient,
+    scheduledBy: session.scheduledBy,
+    interactive,
+    priority: session.priority,
+    tags: session.tags,
+    createdAt: new Date(session.createdAt).toISOString(),
+    updatedAt,
+    attachedClients: session.attachedCount,
+    status: "warm",
+    agentPid: session.agentPid,
+    busy: session.turnStartedAt !== undefined,
+    turnStartedAt: session.turnStartedAt,
+    armedTasks: session.armedBackgroundTasks.length,
+    ...(session.armedSince !== undefined
+      ? { armedSince: session.armedSince }
+      : {}),
+    awaitingInput: session.awaitingInput,
+    compactionState: session.compactionState,
+    ...readStateFields(session),
+  };
+}
+
+function coldRow(
+  r: SessionRecord,
+  interactive: boolean | undefined,
+  updatedAt: string,
+): SessionListEntry {
+  return {
+    sessionId: r.sessionId,
+    upstreamSessionId: r.upstreamSessionId,
+    cwd: r.cwd,
+    workspace: r.workspace,
+    title: r.title,
+    agentId: r.agentId,
+    currentModel: r.currentModel,
+    currentUsage: collapseUsage(r.currentUsage),
+    importedFromMachine: r.importedFromMachine,
+    importedFromUpstreamSessionId: r.importedFromUpstreamSessionId,
+    parentSessionId: r.parentSessionId,
+    forkedFromSessionId: r.forkedFromSessionId,
+    forkedFromMessageId: r.forkedFromMessageId,
+    side: r.side,
+    forkSynthesisState: r.forkSynthesisState,
+    originatingClient: r.originatingClient,
+    scheduledBy: r.scheduledBy,
+    interactive,
+    priority: r.priority,
+    tags: r.tags,
+    createdAt: r.createdAt,
+    updatedAt,
+    attachedClients: 0,
+    status: "cold",
+    busy: false,
+    armedTasks: 0,
+    awaitingInput: false,
+    compactionState: r.compactionState,
+    ...readStateFields(r),
+  };
 }
 
 // Single resolver for the `interactive` tristate that every default

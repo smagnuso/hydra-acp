@@ -2148,18 +2148,11 @@ export function registerSessionRoutes(
   app.get<{ Params: { id: string } }>("/v1/sessions/:id/attention", async (request, reply) => {
     const raw = (request.params as { id: string }).id;
     const id = (await manager.resolveCanonicalId(raw)) ?? raw;
-    const session = manager.get(id);
-    if (!session && !(await manager.hasRecord(id))) {
+    const flags = await manager.listAttentionFlags(id);
+    if (!flags) {
       reply.code(404).send({ error: "session not found" });
       return reply;
     }
-    if (session) {
-      return { flags: session.listAttentionFlags() };
-    }
-    // Cold session — read flags from the persisted record.
-    const store = (manager as unknown as { store: import("../../core/session-store.js").SessionStore }).store;
-    const record = await store.read(id);
-    const flags = record?.attentionFlags ?? [];
     return { flags };
   });
 
@@ -2176,16 +2169,7 @@ export function registerSessionRoutes(
     const allSessions = await manager.list({ includeNonInteractive: true });
     const results: Array<AttentionFlag & { sessionId: string }> = [];
     for (const sess of allSessions) {
-      const live = manager.get(sess.sessionId);
-      let flags: AttentionFlag[];
-      if (live) {
-        flags = live.listAttentionFlags();
-      } else {
-        // Cold session — read from the persisted store.
-        const store = (manager as unknown as { store: import("../../core/session-store.js").SessionStore }).store;
-        const record = await store.read(sess.sessionId);
-        flags = record?.attentionFlags ?? [];
-      }
+      const flags = (await manager.listAttentionFlags(sess.sessionId)) ?? [];
       for (const flag of flags) {
         if (flag.source === query.source) {
           results.push({ ...flag, sessionId: sess.sessionId });
@@ -2197,10 +2181,7 @@ export function registerSessionRoutes(
 
   // POST /v1/sessions/:id/attention/clear — clear attention flags on a
   // session. Body `{source, reason}` clears exactly that flag; body `{}`
-  // clears all flags. For warm sessions this uses the in-memory mutation
-  // path (which broadcasts to attached clients). For cold sessions it
-  // reads the persisted record, mutates the flags array, and writes back
-  // through mutateRecord so the change survives a daemon restart.
+  // clears all flags.
   app.post<{ Params: { id: string } }>("/v1/sessions/:id/attention/clear", async (request, reply) => {
     const raw = (request.params as { id: string }).id;
     const id = (await manager.resolveCanonicalId(raw)) ?? raw;
@@ -2215,54 +2196,11 @@ export function registerSessionRoutes(
       reply.code(400).send({ error: "both source and reason are required to clear a specific flag, or omit both to clear all" });
       return;
     }
-    if (src.length === 0 && rsn.length === 0) {
-      // body is {} — will clear all flags.
-    }
-
-    const session = manager.get(id);
-    if (session) {
-      if (src.length > 0 && rsn.length > 0) {
-        session.clearAttentionFlag(src, rsn);
-      } else {
-        // Clear all flags by iterating a snapshot of keys.
-        const keys = Array.from(session.listAttentionFlags()).map((f) => `${f.source}::${f.reason}`);
-        for (const key of keys) {
-          session.clearAttentionFlag(key.split("::")[0]!, key.split("::").slice(1).join("::"));
-        }
-      }
-      reply.code(204).send();
-      return;
-    }
-
-    // Cold session — persist directly via mutateRecord.
-    if (!(await manager.hasRecord(id))) {
+    const only = src.length > 0 ? { source: src, reason: rsn } : undefined;
+    if (!(await manager.clearAttentionFlags(id, only))) {
       reply.code(404).send({ error: "session not found" });
       return;
     }
-
-    const store = (manager as unknown as { store: import("../../core/session-store.js").SessionStore }).store;
-    const record = await store.read(id);
-    if (!record) {
-      reply.code(404).send({ error: "session not found" });
-      return;
-    }
-
-    const currentFlags = record.attentionFlags ?? [];
-    let nextFlags: AttentionFlag[];
-    if (src.length > 0 && rsn.length > 0) {
-      const key = `${src}::${rsn}`;
-      nextFlags = currentFlags.filter((f) => `${f.source}::${f.reason}` !== key);
-    } else {
-      nextFlags = [];
-    }
-
-    if (nextFlags.length === currentFlags.length && nextFlags.every((f, i) => f.source === currentFlags[i]!.source && f.reason === currentFlags[i]!.reason)) {
-      // No change — the flag was already absent or all flags were already empty.
-      reply.code(204).send();
-      return;
-    }
-
-    await store.write({ ...record, attentionFlags: nextFlags });
     reply.code(204).send();
   });
 }

@@ -3558,10 +3558,6 @@ async function runSession(
     return pending;
   });
 
-  conn.setDefaultHandler(async () => {
-    return { error: { code: -32601, message: "method not implemented" } };
-  });
-
   let upstreamSessionId: string | undefined;
   let agentInfoName: string | undefined;
   // Defaults to true: the daemon advertises image support and forwards
@@ -4623,12 +4619,9 @@ async function runSession(
     // Slash-command completion takes precedence when the first line is a
     // /command.
     const matches = currentCompletions();
-    // Tab toggles pane focus when the overlay is open AND there's no
-    // active slash-completion candidate to consume the Tab. Without this
-    // guard the overlay would steal Tab from /command completion the
-    // moment a /btw is in progress.
+    // Swallow Tab while the overlay is open, unless slash completion has a
+    // candidate for it.
     if (screen.isOverlayOpen() && matches.length === 0) {
-      screen.toggleFocusedPane();
       return true;
     }
     if (matches.length > 0) {

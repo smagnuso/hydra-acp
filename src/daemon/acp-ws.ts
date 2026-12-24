@@ -1602,10 +1602,6 @@ export function registerAcpWsEndpoint(
       // return "no compacted history yet". The compaction swap path
       // (mintMcpServersForSwap below) mints recall once the first
       // compaction crosses the watermark, so the agent picks it up live.
-      let recallToken: string | undefined;
-      let recallReservation:
-        | { complete: (s: Session) => void; abandon: (e?: Error) => void }
-        | undefined;
       // Mint one per-session token covering every currently-registered
       // extension MCP server, and append one descriptor per extension.
       // Same reserve→complete/abandon pattern as stdin: claude-acp eagerly
@@ -1668,9 +1664,6 @@ export function registerAcpWsEndpoint(
         if (stdinReservation !== undefined) {
           stdinReservation.abandon(err instanceof Error ? err : undefined);
         }
-        if (recallReservation !== undefined) {
-          recallReservation.abandon(err instanceof Error ? err : undefined);
-        }
         if (extMcpMint !== undefined) {
           extMcpMint.abandon(err instanceof Error ? err : undefined);
         }
@@ -1684,18 +1677,6 @@ export function registerAcpWsEndpoint(
         const token = stdinToken;
         const registry = deps.mcpTokenRegistry;
         stdinReservation.complete(session);
-        session.onClose(() => {
-          void registry.unbind(token);
-        });
-      }
-      if (
-        recallToken !== undefined &&
-        recallReservation !== undefined &&
-        deps.mcpTokenRegistry !== undefined
-      ) {
-        const token = recallToken;
-        const registry = deps.mcpTokenRegistry;
-        recallReservation.complete(session);
         session.onClose(() => {
           void registry.unbind(token);
         });

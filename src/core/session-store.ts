@@ -1,6 +1,5 @@
 import { SideInfoSchema, type SideInfo } from "../acp/types-side.js";
 import * as fs from "node:fs/promises";
-import * as path from "node:path";
 import { customAlphabet } from "nanoid";
 import { z } from "zod";
 import { paths } from "./paths.js";
@@ -862,5 +861,3 @@ export function recordFromMemorySession(args: {
     updatedAt: args.updatedAt ?? now,
   };
 }
-
-void path;

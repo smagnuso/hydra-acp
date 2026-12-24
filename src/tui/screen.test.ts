@@ -1063,18 +1063,6 @@ describe("Screen scroll anchor on new content", () => {
     expect(getScrollOffset(screen)).toBe(before + 2);
   });
 
-  it("removeBlock pulls scrollOffset back by the wrapped rows of the removed block", () => {
-    const screen = makeScreen();
-    for (let i = 0; i < 30; i++) {
-      screen.appendLine({ body: `r${i}` });
-    }
-    screen.upsertLines("k", [{ body: "012345678abcdefghABCDEFGHI" }]);
-    screen.scrollBy(8);
-    const before = getScrollOffset(screen);
-    screen.removeBlock("k");
-    expect(getScrollOffset(screen)).toBe(before - 3);
-  });
-
   it("does not move scrollOffset when pinned at the bottom", () => {
     const screen = makeScreen();
     for (let i = 0; i < 30; i++) {

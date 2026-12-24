@@ -491,14 +491,6 @@ export interface FormPromptSpec {
   maxRows?: number;
 }
 
-// Tiny modal used by the TUI to confirm a destructive exit (e.g. "agent
-// is still working — interrupt before quitting?"). Two-line layout:
-// the question, then a one-line hint listing the accepted keys.
-export interface ConfirmPromptSpec {
-  question: string;
-  hint: string;
-}
-
 // Modal shown once per attach when the daemon's shouldCompact says
 // yes AND this attach is what woke the session. Same arrow/enter +
 // hotkey UX as the permission prompt so muscle memory transfers.
@@ -616,7 +608,6 @@ const MIN_FORM_WINDOW = 3;
 const MAX_HELP_ROWS = 30;
 const MAX_COMPLETION_ROWS = 6;
 const MAX_CHIP_ROWS = 4;
-const CONFIRM_PROMPT_ROWS = 2;
 // message line + options line + hint line
 // Compaction prompt is dynamic — see compactionRows() — but at least
 // 5 (title + question + 2 options + hint). Kept here only for tests
@@ -898,7 +889,6 @@ export class Screen {
   // toward the transcript must not land on "Allow always". Clicks inside
   // this window are dropped; hover and the keyboard are unaffected.
   private permissionArmedAt = 0;
-  private confirmPrompt: ConfirmPromptSpec | null = null;
   private compactionPrompt: CompactionPromptSpec | null = null;
   // Compaction modal click targets. Same shape as the permission modal's:
   // it borrows that modal's layout, so it borrows its mouse rules too.
@@ -1024,11 +1014,6 @@ export class Screen {
   // would otherwise be discarded.
   private btwOverlaySessionId: string | null = null;
   private btwOverlayUsage: UsageState | undefined = undefined;
-  // Which pane is the ESC target. Drives the visual focus indicator on the
-  // overlay header and, when "btw", dims the main input prompt to signal
-  // that ESC will act on the overlay (T7). Typing always goes to the main
-  // buffer regardless of focus.
-  private focusedPane: "main" | "btw" = "main";
 
   private banner: BannerState = {
     status: "ready",
@@ -2544,12 +2529,6 @@ export class Screen {
     }
   }
 
-  // Append-or-replace a single-line block keyed by `key`. Thin wrapper
-  // around upsertLines for the common one-row case (tool calls).
-  upsertLine(key: string, line: FormattedLine): void {
-    this.upsertLines(key, [line]);
-  }
-
   // Append-or-replace a contiguous block of lines keyed by `key`. First
   // call appends; later calls splice the new lines in over the previous
   // ones. If the block changes size, the start indices of any later keyed
@@ -3507,41 +3486,6 @@ export class Screen {
     this.streamingActive = false;
   }
 
-  // Splice a keyed block's lines out of scrollback entirely and drop the
-  // key. Used when a placeholder block (e.g. "thinking…" with no tool
-  // calls ever fired) shouldn't be kept as a historical artifact after
-  // its turn ends. Indices of later keyed blocks are shifted in step
-  // with the splice so they continue to point at the right rows.
-  removeBlock(key: string): void {
-    const existing = this.keyedBlocks.get(key);
-    if (!existing) {
-      return;
-    }
-    const touchesEnd =
-      existing.start + existing.count >= this.lines.length;
-    // Count wrapped rows before splicing so cached entries still
-    // resolve; forgetLine below would clear them.
-    const removedRows = this.wrappedRowsOfMany(
-      this.lines.slice(existing.start, existing.start + existing.count),
-    );
-    const removed = this.lines.splice(existing.start, existing.count);
-    for (const line of removed) {
-      this.forgetLine(line);
-    }
-    this.invalidateSelectionIfTouches(removed);
-    this.keyedBlocks.delete(key);
-    for (const [, range] of this.keyedBlocks) {
-      if (range.start > existing.start) {
-        range.start -= existing.count;
-      }
-    }
-    if (touchesEnd) {
-      this.streamingActive = false;
-    }
-    this.adjustScrollForRowChange(-removedRows);
-    this.scheduleRepaint();
-  }
-
   // Among `candidates`, return the maximal run of keyed blocks that is
   // visually contiguous with `key` — i.e. consecutive (sorted by scrollback
   // position) with no OTHER keyed block lying between neighbours. Unkeyed
@@ -3750,17 +3694,6 @@ export class Screen {
     return this.formPrompt !== null;
   }
 
-  // Two-line confirmation modal that takes over the prompt area. Pass
-  // null to dismiss. Currently unused — kept as a generic primitive for
-  // any future modal that needs a question + hint footer.
-  setConfirmPrompt(spec: ConfirmPromptSpec | null): void {
-    if (spec !== null && this.confirmPrompt === null) {
-      this.clearSelection();
-    }
-    this.confirmPrompt = spec ? { ...spec } : null;
-    this.repaint();
-  }
-
   isCompactionPromptActive(): boolean {
     return this.compactionPrompt !== null;
   }
@@ -3823,7 +3756,6 @@ export class Screen {
     const maxHeight = opts?.height ?? 12;
     this.btwOverlayOpen = true;
     this.btwOverlayMaxHeight = maxHeight;
-    this.focusedPane = "btw";
     this.invalidateSelectionIfTouches(this.btwOverlayLines);
     this.btwOverlayLines = [];
     this.btwOverlayScroll = 0;
@@ -3952,7 +3884,6 @@ export class Screen {
     // Stale until the next paint proves otherwise — a wheel notch landing
     // in the gap before that repaint must not still find the pane here.
     this.btwOverlayRegion = null;
-    this.focusedPane = "main";
     this.scheduleRepaint();
   }
 
@@ -3967,7 +3898,6 @@ export class Screen {
       return false;
     }
     this.btwOverlayOpen = true;
-    this.focusedPane = "btw";
     this.scheduleRepaint();
     return true;
   }
@@ -3988,17 +3918,6 @@ export class Screen {
 
   hasBtwOverlayHistory(): boolean {
     return this.btwOverlayLines.length > 0;
-  }
-
-  // Toggle which pane is focused (main ↔ btw). Only has a visual effect
-  // when the overlay is open — the focus indicator on the header flips.
-  toggleFocusedPane(): void {
-    this.focusedPane = this.focusedPane === "main" ? "btw" : "main";
-    this.scheduleRepaint();
-  }
-
-  getFocusedPane(): "main" | "btw" {
-    return this.focusedPane;
   }
 
   isOverlayOpen(): boolean {
@@ -7198,7 +7117,6 @@ export class Screen {
       this.placeCursor();
       if (
         this.permissionPrompt ||
-        this.confirmPrompt ||
         this.compactionPrompt ||
         this.helpPrompt
       ) {
@@ -8182,7 +8100,6 @@ export class Screen {
     if (
       this.permissionPrompt ||
       this.formPrompt ||
-      this.confirmPrompt ||
       this.helpPrompt
     ) {
       // Completions are pointless when the prompt area is taken over by
@@ -8397,7 +8314,6 @@ export class Screen {
     if (
       this.permissionPrompt ||
       this.formPrompt ||
-      this.confirmPrompt ||
       this.compactionPrompt ||
       this.helpPrompt ||
       this.scrollbackSearch ||
@@ -8733,13 +8649,12 @@ export class Screen {
   private drawPrompt(): void {
     // A modal's click region is only live while it is the modal actually
     // on screen; a higher-precedence one stales it.
-    if (this.permissionPrompt || this.formPrompt || this.confirmPrompt) {
+    if (this.permissionPrompt || this.formPrompt) {
       this.compactionRegion = null;
     }
     if (
       this.permissionPrompt ||
       this.formPrompt ||
-      this.confirmPrompt ||
       this.compactionPrompt
     ) {
       this.helpRegion = null;
@@ -8750,10 +8665,6 @@ export class Screen {
     }
     if (this.formPrompt) {
       this.drawFormPrompt();
-      return;
-    }
-    if (this.confirmPrompt) {
-      this.drawConfirmPrompt();
       return;
     }
     if (this.compactionPrompt) {
@@ -8785,8 +8696,7 @@ export class Screen {
       1;
     // The prompt area is always painted bright — typing always routes to
     // the main input regardless of pane focus, so dimming the prompt would
-    // misleadingly suggest typing is disabled. The focus indicator lives
-    // on the overlay header (► prefix) instead.
+    // misleadingly suggest typing is disabled.
     const overlayFocused = false;
     for (let i = 0; i < layout.rendered; i++) {
       const vr = visualRows[layout.windowStart + i];
@@ -8860,27 +8770,6 @@ export class Screen {
         }
       });
     }
-  }
-
-  private drawConfirmPrompt(): void {
-    const spec = this.confirmPrompt;
-    if (!spec) {
-      return;
-    }
-    const w = this.term.width;
-    const top =
-      this.term.height -
-      CONFIRM_PROMPT_ROWS -
-      BANNER_ROWS -
-      BANNER_SEPARATOR_ROWS -
-      SESSIONBAR_ROWS +
-      1;
-    this.paintRow(top, `confirm|q|${w}|${spec.question}`, () => {
-      paint(this.term, "prompt-text", ` ? ${truncate(spec.question, w - 4)}`);
-    });
-    this.paintRow(top + 1, `confirm|h|${w}|${spec.hint}`, () => {
-      paint(this.term, "modal-hint", ` ${truncate(spec.hint, w - 2)}`);
-    });
   }
 
   private drawCompactionPrompt(): void {
@@ -9358,19 +9247,6 @@ export class Screen {
       this.term.moveTo(Math.min(active.caretCol, this.term.width), row);
       return;
     }
-    if (this.confirmPrompt) {
-      // Park cursor at the end of the question — there's no field to type
-      // into, but a visible cursor reads as "waiting for your keypress".
-      const top =
-        this.term.height -
-        CONFIRM_PROMPT_ROWS -
-        BANNER_ROWS -
-        BANNER_SEPARATOR_ROWS -
-        SESSIONBAR_ROWS +
-        1;
-      this.term.moveTo(2, top);
-      return;
-    }
     if (this.compactionPrompt) {
       // Park cursor on the selected option row — same as the permission
       // prompt — so it reads as visual feedback for the selection
@@ -9453,9 +9329,6 @@ export class Screen {
     }
     if (this.formPrompt) {
       return this.formRows();
-    }
-    if (this.confirmPrompt) {
-      return CONFIRM_PROMPT_ROWS;
     }
     if (this.compactionPrompt) {
       return this.compactionRows();

@@ -26,7 +26,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { shortenHomePath } from "../paths.js";
 import {
-  WorkspaceUnsupportedError,
   asSnapshotId,
   asStateDelta,
   capLines,
@@ -45,7 +44,6 @@ import {
   type NestedState,
   type NestedTreesResult,
   type NestedOutcome,
-  type PathChange,
   type ResetOutcome,
   type SnapshotId,
   type StateDelta,
@@ -220,17 +218,11 @@ export class GitProvider implements IsolationProvider {
       // workspace costs a checkout rather than a clone or a fetch.
       cheapWorkspaces: true,
       sharedHistory: true,
-      // A dirty tree can be captured with a temp index and commit-tree,
-      // leaving the user's index and working tree untouched.
-      nonMutatingCapture: true,
-      conflictReporting: true,
       locking: true,
-      requiresServer: false,
       supports: {
         record: true,
         integrate: true,
         captureWorkingState: true,
-        changedPaths: false,
         environmentNotes: true,
         // Removing a worktree leaves its branch (and every commit on it)
         // in the repository, so the checkout can be rebuilt with its
@@ -948,12 +940,6 @@ export class GitProvider implements IsolationProvider {
     return named.ok && name.length > 0 ? name : undefined;
   }
 
-  async resolveRoot(somePath: string): Promise<string | undefined> {
-    const top = await runGit(["rev-parse", "--show-toplevel"], somePath, QUERY_TIMEOUT_MS);
-    const root = nativePath(top.stdout.trim());
-    return top.ok && root.length > 0 ? root : undefined;
-  }
-
   async resolveRetained(ws: Workspace, ref: string): Promise<SnapshotId | undefined> {
     const found = await runGit(
       ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
@@ -1247,10 +1233,6 @@ export class GitProvider implements IsolationProvider {
 
   async pruneStale(ws: Workspace): Promise<void> {
     await runGit(["worktree", "prune"], this.refRoot(ws), QUERY_TIMEOUT_MS);
-  }
-
-  async changedPaths(): Promise<readonly PathChange[]> {
-    throw new WorkspaceUnsupportedError(this.kind, "changedPaths");
   }
 
   async integrate(opts: {

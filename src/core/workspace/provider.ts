@@ -140,18 +140,12 @@ export interface Capabilities {
   readonly cheapWorkspaces: boolean;
   /** True when a recording made in one workspace is visible to others locally. */
   readonly sharedHistory: boolean;
-  /** True when a dirty tree can be captured without modifying the user's files. */
-  readonly nonMutatingCapture: boolean;
-  /** True when a failed integrate names the conflicting paths rather than just failing. */
-  readonly conflictReporting: boolean;
   readonly locking: boolean;
-  readonly requiresServer: boolean;
   /** Operations beyond the always-present create/remove/list/status. */
   readonly supports: {
     readonly record: boolean;
     readonly integrate: boolean;
     readonly captureWorkingState: boolean;
-    readonly changedPaths: boolean;
     readonly environmentNotes: boolean;
     /** Can a deleted workspace be rebuilt from retained state? */
     readonly rematerialize: boolean;
@@ -191,12 +185,6 @@ export interface WorkspaceStatus {
    * same as false.
    */
   readonly hasStagedWork?: boolean;
-}
-
-export interface PathChange {
-  /** Repo-relative. */
-  readonly path: string;
-  readonly kind: "added" | "modified" | "deleted" | "renamed";
 }
 
 export interface CreateWorkspaceOptions {
@@ -354,8 +342,6 @@ export interface IsolationProvider {
    * named line, and callers must not branch on its value.
    */
   currentLineName(root: string): Promise<string | undefined>;
-  /** The root of the project containing `somePath`, if it is in one. */
-  resolveRoot(somePath: string): Promise<string | undefined>;
   /**
    * What a retained handle currently points at, if it exists.
    *
@@ -431,8 +417,6 @@ export interface IsolationProvider {
   integrationInProgress(root: string): Promise<boolean>;
   /** Abandon a half-finished integration, restoring the prior state. */
   abortIntegration(root: string): Promise<void>;
-  /** Paths an in-progress integration could not reconcile. */
-  conflictedPaths(root: string): Promise<readonly string[]>;
 
   // ---------------------------------------------------------------------
   // Nested trees.
@@ -585,7 +569,6 @@ export interface IsolationProvider {
    */
   dropSnapshotRef(ws: Workspace, ref: string): Promise<void>;
   record(ws: Workspace, message: string): Promise<SnapshotId>;
-  changedPaths(ws: Workspace, since: SnapshotId): Promise<readonly PathChange[]>;
   /**
    * Bring work from one state or line into a materialization.
    *

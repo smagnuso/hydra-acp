@@ -2676,9 +2676,7 @@ export class Session {
     // which sees summarizedThroughEntry > 0 and registers the tools.
     // Falls back to the original config when no callback wired (tests,
     // non-WS code paths) — those paths simply skip the rebuild.
-    const mcpServers = this.mintMcpServersForSwap
-      ? await this.mintMcpServersForSwap(this)
-      : (this.mcpServersConfig ?? []);
+    const mcpServers = await this.mcpServersForReplacement();
 
     // Spawn a fresh agent — bootstrapAgent calls initialize + session/new
     // internally, giving us a new upstreamSessionId. For cross-agent
@@ -6535,6 +6533,7 @@ export class Session {
             claim.envelope,
             new Set([...claim.originatedBy, claim.transformerName]),
             claim.chainIdx + 1,
+            claim.method,
           )
             .then(() => claim.resolve(undefined))
             .catch(() => claim.resolve(undefined));
@@ -7465,11 +7464,6 @@ export class Session {
         cost: { ...cost, amount: this.cumulativeCost + cost.amount },
       },
     };
-  }
-
-  // Deprecated alias — currentUsage already returns the total.
-  get totalUsage(): UsageSnapshot | undefined {
-    return this.currentUsage;
   }
 
   // Update the cached agent command list, fire persist handlers, and
@@ -9557,6 +9551,12 @@ export class Session {
     return Promise.resolve({ stopReason: "end_turn" });
   }
 
+  private async mcpServersForReplacement(): Promise<unknown[]> {
+    return this.mintMcpServersForSwap
+      ? await this.mintMcpServersForSwap(this)
+      : (this.mcpServersConfig ?? []);
+  }
+
   // Shared kill-and-respawn used by /hydra restart (queued), forceCancel
   // (immediate) and rewind. Spawns a fresh agent, swaps it in, kills the
   // old one, and re-seeds the conversation transcript so the new process
@@ -9585,6 +9585,7 @@ export class Session {
       agentArgs: this.agentArgs,
       ...(this.forwardedEnv ? { forwardedEnv: this.forwardedEnv } : {}),
       ...(this.elicitationForms === false ? { elicitationForms: false } : {}),
+      mcpServers: await this.mcpServersForReplacement(),
     });
     this.accumulateAndResetCost();
     this.wireAgent(fresh.agent, { respawn: true });
@@ -10249,10 +10250,6 @@ export class Session {
     return Array.from(this.attentionFlags.values()).sort(
       (a, b) => a.raisedAt - b.raisedAt,
     );
-  }
-
-  listAttentionFlagsBySource(source: string): AttentionFlag[] {
-    return this.listAttentionFlags().filter((f) => f.source === source);
   }
 
   // Subscribe to attention flag changes. The SessionManager hooks this to

@@ -39,7 +39,6 @@ import {
   type NestedOutcome,
   type NestedState,
   type NestedTreesResult,
-  type PathChange,
   type ResetOutcome,
   type StateDelta,
   type SnapshotId,
@@ -118,16 +117,11 @@ export class CopyProvider implements IsolationProvider {
       cheapWorkspaces: false,
       // Nothing is recorded anywhere shared; each copy is an island.
       sharedHistory: false,
-      // Reading the source to copy it never modifies it.
-      nonMutatingCapture: true,
-      conflictReporting: false,
       locking: false,
-      requiresServer: false,
       supports: {
         record: false,
         integrate: false,
         captureWorkingState: false,
-        changedPaths: false,
         environmentNotes: true,
         // Nothing is retained outside the directory itself, so once it is
         // deleted there is nothing to rebuild from. A session isolated
@@ -429,10 +423,6 @@ export class CopyProvider implements IsolationProvider {
     return;
   }
 
-  async changedPaths(): Promise<readonly PathChange[]> {
-    throw new WorkspaceUnsupportedError(this.kind, "changedPaths");
-  }
-
   async integrate(): Promise<IntegrateResult> {
     // Declined rather than thrown, so a caller that offers to integrate
     // gets an answer it can report instead of an exception it has to
@@ -472,12 +462,6 @@ export class CopyProvider implements IsolationProvider {
 
   async currentLineName(): Promise<string | undefined> {
     return undefined;
-  }
-
-  async resolveRoot(somePath: string): Promise<string | undefined> {
-    // A plain directory is its own root. Nothing to walk up to, and
-    // claiming otherwise would make an unrelated parent look like a project.
-    return somePath;
   }
 
   async resolveRetained(): Promise<SnapshotId | undefined> {
@@ -522,10 +506,6 @@ export class CopyProvider implements IsolationProvider {
 
   async abortIntegration(): Promise<void> {
     return;
-  }
-
-  async conflictedPaths(): Promise<readonly string[]> {
-    return [];
   }
 
   // Nested trees: a copy reproduces whatever was in the source, including

@@ -8700,19 +8700,6 @@ describe("Session", () => {
       });
     });
 
-    it("listAttentionFlagsBySource filters correctly", () => {
-      const { session } = makeSession();
-      session.setAttentionFlag("alpha", "r1", {});
-      session.setAttentionFlag("beta", "r2", {});
-      session.setAttentionFlag("alpha", "r3", {});
-      const byAlpha = session.listAttentionFlagsBySource("alpha");
-      expect(byAlpha).toHaveLength(2);
-      expect(byAlpha.every((f) => f.source === "alpha")).toBe(true);
-      const byBeta = session.listAttentionFlagsBySource("beta");
-      expect(byBeta).toHaveLength(1);
-      expect(byBeta[0]!.reason).toBe("r2");
-    });
-
     it("awaitingInput is true when only attention flags are present", () => {
       const { session } = makeSession();
       expect(session.awaitingInput).toBe(false);
