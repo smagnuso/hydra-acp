@@ -11,6 +11,14 @@ import {
   pickMostRecent,
   searchSessions,
   syncInstalledAgents,
+  renameSession,
+  setSessionPriority,
+  regenSessionTitle,
+  forkSession,
+  sideSession,
+  createSessionOnRemote,
+  listRemoteNames,
+  fetchRemoteInfo,
 } from "./discovery.js";
 import type { DiscoveredSession } from "./discovery.js";
 import { toRow } from "../cli/session-row.js";
@@ -551,5 +559,174 @@ describe("fetchWithTimeout (T2 — picker hang regression)", () => {
     expect(observedSignal?.aborted).toBe(false);
     ctrl.abort();
     expect(observedSignal?.aborted).toBe(true);
+  });
+});
+
+// Added ahead of the shared-request refactor: these five had no direct
+// coverage, and each has its own tolerated-status set to preserve.
+describe("renameSession", () => {
+  it("issues PATCH { title } with bearer auth", async () => {
+    const captured: { url?: string; method?: string; auth?: string; body?: string; contentType?: string } = {};
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      captured.url = input as string;
+      captured.method = init?.method;
+      const headers = init?.headers as Record<string, string> | undefined;
+      captured.auth = headers?.["Authorization"];
+      captured.contentType = headers?.["Content-Type"];
+      captured.body = init?.body as string;
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    await renameSession(target, "sess-1", "New title", fetchImpl);
+    expect(captured.url).toBe(`${target.baseUrl}/v1/sessions/sess-1`);
+    expect(captured.method).toBe("PATCH");
+    expect(captured.auth).toBe("Bearer tok");
+    expect(captured.contentType).toBe("application/json");
+    expect(JSON.parse(captured.body ?? "")).toEqual({ title: "New title" });
+  });
+
+  it("tolerates 404 but throws on 500", async () => {
+    const notFound = (async () => new Response("x", { status: 404 })) as typeof fetch;
+    await expect(renameSession(target, "s", "t", notFound)).resolves.toBeUndefined();
+    const boom = (async () => new Response("x", { status: 500 })) as typeof fetch;
+    await expect(renameSession(target, "s", "t", boom)).rejects.toThrow(/daemon returned HTTP 500/);
+  });
+});
+
+describe("setSessionPriority", () => {
+  it("PATCHes the priority, null included", async () => {
+    const bodies: string[] = [];
+    const fetchImpl = (async (_input: string, init?: RequestInit) => {
+      bodies.push(init?.body as string);
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    await setSessionPriority(target, "sess-1", 2, fetchImpl);
+    await setSessionPriority(target, "sess-1", null, fetchImpl);
+    expect(bodies.map((b) => JSON.parse(b))).toEqual([{ priority: 2 }, { priority: null }]);
+  });
+
+  it("tolerates 404 but throws on 500", async () => {
+    const notFound = (async () => new Response("x", { status: 404 })) as typeof fetch;
+    await expect(setSessionPriority(target, "s", 1, notFound)).resolves.toBeUndefined();
+    const boom = (async () => new Response("x", { status: 500 })) as typeof fetch;
+    await expect(setSessionPriority(target, "s", 1, boom)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("regenSessionTitle", () => {
+  it("PATCHes { regen: true }", async () => {
+    const captured: { body?: string; method?: string } = {};
+    const fetchImpl = (async (_input: string, init?: RequestInit) => {
+      captured.body = init?.body as string;
+      captured.method = init?.method;
+      return new Response(null, { status: 202 });
+    }) as typeof fetch;
+    await regenSessionTitle(target, "sess-1", fetchImpl);
+    expect(captured.method).toBe("PATCH");
+    expect(JSON.parse(captured.body ?? "")).toEqual({ regen: true });
+  });
+
+  it("tolerates 202, 404 and 409 but throws on 500", async () => {
+    for (const status of [202, 404, 409]) {
+      const fetchImpl = (async () => new Response("x", { status })) as typeof fetch;
+      await expect(regenSessionTitle(target, "s", fetchImpl)).resolves.toBeUndefined();
+    }
+    const boom = (async () => new Response("x", { status: 500 })) as typeof fetch;
+    await expect(regenSessionTitle(target, "s", boom)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("forkSession / sideSession", () => {
+  const result = { sessionId: "hydra_session_new", forkedFromSessionId: "src", forkedAt: "m_1" };
+
+  it("POSTs the fork options and returns the parsed result", async () => {
+    const captured: { url?: string; body?: string } = {};
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      captured.url = input as string;
+      captured.body = init?.body as string;
+      return new Response(JSON.stringify(result), { status: 200 });
+    }) as typeof fetch;
+    await expect(
+      forkSession(target, "src", { forkAt: "m_1", title: "t" }, fetchImpl),
+    ).resolves.toEqual(result);
+    expect(captured.url).toBe(`${target.baseUrl}/v1/sessions/src/fork`);
+    expect(JSON.parse(captured.body ?? "")).toEqual({ forkAt: "m_1", title: "t" });
+  });
+
+  it("side forks POST to .../side and errors name the side fork", async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: string) => {
+      urls.push(input as string);
+      return new Response(JSON.stringify({ error: "nope" }), { status: 409 });
+    }) as typeof fetch;
+    await expect(sideSession(target, "src", {}, fetchImpl)).rejects.toThrow(
+      "side fork failed (HTTP 409): nope",
+    );
+    expect(urls).toEqual([`${target.baseUrl}/v1/sessions/src/side`]);
+  });
+
+  it("keeps the status-only message when the error body is not JSON", async () => {
+    const fetchImpl = (async () => new Response("not json", { status: 500 })) as typeof fetch;
+    await expect(forkSession(target, "src", {}, fetchImpl)).rejects.toThrow(
+      "fork failed (HTTP 500)",
+    );
+  });
+});
+
+describe("createSessionOnRemote", () => {
+  it("POSTs to /v1/sessions and returns id + agent", async () => {
+    const captured: { body?: string } = {};
+    const fetchImpl = (async (_input: string, init?: RequestInit) => {
+      captured.body = init?.body as string;
+      return new Response(JSON.stringify({ sessionId: "peer:abc", agentId: "codex" }), { status: 200 });
+    }) as typeof fetch;
+    await expect(
+      createSessionOnRemote(target, { remote: "peer", cwd: "/w" }, fetchImpl),
+    ).resolves.toEqual({ sessionId: "peer:abc", agentId: "codex" });
+    expect(JSON.parse(captured.body ?? "")).toEqual({ remote: "peer", cwd: "/w" });
+  });
+
+  it("reports the first line of the daemon's error", async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ error: "boom\nand more" }), { status: 502 })) as typeof fetch;
+    await expect(createSessionOnRemote(target, { remote: "peer" }, fetchImpl)).rejects.toThrow(
+      "creating a session on peer failed: boom",
+    );
+  });
+
+  it("falls back to the HTTP status when the body is not JSON", async () => {
+    const fetchImpl = (async () => new Response("x", { status: 502 })) as typeof fetch;
+    await expect(createSessionOnRemote(target, { remote: "peer" }, fetchImpl)).rejects.toThrow(
+      "creating a session on peer failed: HTTP 502",
+    );
+  });
+});
+
+describe("listRemoteNames / fetchRemoteInfo", () => {
+  it("returns names, and [] / undefined on any failure", async () => {
+    const ok = fakeOk({ remotes: [{ name: "a" }, {}, { name: "b" }] });
+    await expect(listRemoteNames(target, ok)).resolves.toEqual(["a", "b"]);
+    const bad = (async () => new Response("x", { status: 500 })) as typeof fetch;
+    await expect(listRemoteNames(target, bad)).resolves.toEqual([]);
+    const offline = (async () => {
+      throw new Error("offline");
+    }) as typeof fetch;
+    await expect(listRemoteNames(target, offline)).resolves.toEqual([]);
+    await expect(fetchRemoteInfo(target, "peer", bad)).resolves.toBeUndefined();
+    await expect(fetchRemoteInfo(target, "peer", offline)).resolves.toBeUndefined();
+  });
+
+  it("fetchRemoteInfo encodes the peer name and parses agents", async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: string) => {
+      urls.push(input as string);
+      return new Response(
+        JSON.stringify({ agents: [{ id: "codex", name: "Codex" }], defaultAgent: "codex" }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    const info = await fetchRemoteInfo(target, "my peer", fetchImpl);
+    expect(urls).toEqual([`${target.baseUrl}/v1/remotes/my%20peer/agents`]);
+    expect(info?.agents.map((a) => a.id)).toEqual(["codex"]);
+    expect(info?.defaultAgent).toBe("codex");
   });
 });

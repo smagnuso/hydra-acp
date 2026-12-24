@@ -56,38 +56,7 @@ export async function runSessionsList(
       ? "?includeNonInteractive=true"
       : "";
   const res = await daemonFetch(`/v1/sessions${qs}`, { expectStatus: 200 });
-  const body = res.body as {
-    sessions: Array<{
-      sessionId: string;
-      upstreamSessionId?: string;
-      cwd: string;
-      // Isolated sessions: `cwd` above is the workspace, so the CWD cell
-      // renders sourceCwd from here instead. workspaceError is live-only
-      // and marks the fail-open case.
-      workspace?: { sourceCwd: string; label: string };
-      workspaceError?: string;
-      agentId?: string;
-      currentModel?: string;
-      currentUsage?: {
-        used?: number;
-        size?: number;
-        costAmount?: number;
-        costCurrency?: string;
-      };
-      title?: string;
-      attachedClients: number;
-      updatedAt: string;
-      status?: "warm" | "cold";
-      importedFromMachine?: string;
-      // Set on entries merged in from a live `hydra remote` (see
-      // ForeignSessionCache in daemon/routes/session-forward.ts).
-      // Distinct from importedFromMachine, which marks a cold
-      // bundle-imported mirror instead.
-      remote?: string;
-      originatingClient?: { name: string; version?: string };
-      compactionState?: unknown;
-    }>;
-  };
+  const body = res.body as { sessions: SessionSummary[] };
   // The daemon already applied the interactive filter unless we asked
   // for `?includeNonInteractive=true` above. No client-side cat-name
   // check needed; the tristate handles cat AND any future ancillary

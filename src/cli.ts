@@ -55,24 +55,7 @@ import { parseColumns } from "./cli/session-row.js";
 import { resolveDirFilter } from "./cli/session-dir-filter.js";
 import { runSessionsDiff } from "./cli/commands/sessions-diff.js";
 import { runSessionsChanges } from "./cli/commands/sessions-changes.js";
-import {
-  runExtensionsAdd,
-  runExtensionsList,
-  runExtensionsLogs,
-  runExtensionsRemove,
-  runExtensionsRestart,
-  runExtensionsStart,
-  runExtensionsStop,
-} from "./cli/commands/extensions.js";
-import {
-  runTransformersAdd,
-  runTransformersList,
-  runTransformersLogs,
-  runTransformersRemove,
-  runTransformersRestart,
-  runTransformersStart,
-  runTransformersStop,
-} from "./cli/commands/transformers.js";
+import { createResourceCommands } from "./cli/commands/_resource-commands.js";
 import {
   assertKnownAgent,
   runAgentsInstall,
@@ -787,78 +770,47 @@ async function main(): Promise<void> {
       return die(`Unknown session subcommand: ${sub}`, 2);
     }
     case "extension":
-    case "extensions": {
-      const extIdx = argv.indexOf(subcommand);
-      const tail = argv.slice(extIdx + 1);
-      const sub = tail[0];
-      const name = tail[1];
-      const rest = tail.slice(2);
-      if (sub === undefined || sub === "list") {
-        await runExtensionsList();
-        return;
-      }
-      if (sub === "add") {
-        await runExtensionsAdd(name, rest);
-        return;
-      }
-      if (sub === "remove") {
-        await runExtensionsRemove(name);
-        return;
-      }
-      if (sub === "start") {
-        await runExtensionsStart(name);
-        return;
-      }
-      if (sub === "stop") {
-        await runExtensionsStop(name);
-        return;
-      }
-      if (sub === "restart") {
-        await runExtensionsRestart(name);
-        return;
-      }
-      if (sub === "log" || sub === "logs") {
-        await runExtensionsLogs(tail.slice(1));
-        return;
-      }
-      return die(`Unknown extension subcommand: ${sub}`, 2);
-    }
+    case "extensions":
     case "transformer":
     case "transformers": {
-      const trIdx = argv.indexOf(subcommand);
-      const tail = argv.slice(trIdx + 1);
+      const kind = subcommand.startsWith("extension")
+        ? ("extension" as const)
+        : ("transformer" as const);
+      const cmds = createResourceCommands(kind);
+      const kindIdx = argv.indexOf(subcommand);
+      const tail = argv.slice(kindIdx + 1);
       const sub = tail[0];
       const name = tail[1];
       const rest = tail.slice(2);
       if (sub === undefined || sub === "list") {
-        await runTransformersList();
+        await cmds.list();
         return;
       }
       if (sub === "add") {
-        await runTransformersAdd(name, rest);
+        await cmds.add(name, rest);
         return;
       }
       if (sub === "remove") {
-        await runTransformersRemove(name);
+        await cmds.remove(name);
         return;
       }
       if (sub === "start") {
-        await runTransformersStart(name);
+        await cmds.start(name);
         return;
       }
       if (sub === "stop") {
-        await runTransformersStop(name);
+        await cmds.stop(name);
         return;
       }
       if (sub === "restart") {
-        await runTransformersRestart(name);
+        await cmds.restart(name);
         return;
       }
       if (sub === "log" || sub === "logs") {
-        await runTransformersLogs(tail.slice(1));
+        await cmds.logs(tail.slice(1));
         return;
       }
-      return die(`Unknown transformer subcommand: ${sub}`, 2);
+      return die(`Unknown ${kind} subcommand: ${sub}`, 2);
     }
     case "agent":
     case "agents": {

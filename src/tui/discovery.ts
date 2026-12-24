@@ -8,6 +8,7 @@
 // is identical — the daemon's CompositeTokenValidator accepts either
 // bearer kind.
 
+import type { SessionSummary } from "../cli/session-row.js";
 import type { ScheduleView } from "../core/schedule/types.js";
 import { pathKey } from "../core/paths.js";
 import type { RemoteTarget } from "../core/remote-target.js";
@@ -78,53 +79,66 @@ export async function fetchWithTimeout(
   }
 }
 
-export interface DiscoveredSession {
-  sessionId: string;
-  upstreamSessionId?: string;
-  cwd: string;
-  // Present when this session runs in an isolated workspace. The picker's
-  // CWD cell renders `workspace.sourceCwd` in that case, since `cwd` above
-  // is the workspace path, not the project the session was opened for.
-  workspace?: { sourceCwd: string; label: string };
-  workspaceError?: string;
-  agentId?: string;
-  currentModel?: string;
-  currentUsage?: DiscoveredUsage;
-  title?: string;
-  // Hostname of the machine that exported this session, when the
-  // current record is the product of an import. Used by the picker to
-  // fill the UPSTREAM cell pre-first-attach so imported rows don't
-  // look like they appeared out of nowhere.
-  importedFromMachine?: string;
+// One row of the daemon's session list, as the picker and attach flows
+// consume it. The display fields live on SessionSummary (shared with
+// `sessions list`, so the two views stay identical); the extras here are
+// picker/attach plumbing the table renderer never reads.
+// One daemon REST call: bearer auth, a JSON body when given, and the
+// shared timeout wrapper. `path` is joined onto the target's base URL
+// unless it is already absolute (the list endpoint builds a URL object
+// for its query params).
+async function daemonRequest(
+  target: RemoteTarget,
+  path: string,
+  fetchImpl: typeof fetch,
+  opts: {
+    method?: string;
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${target.token}`,
+  };
+  const init: RequestInit = { headers };
+  if (opts.method) {
+    init.method = opts.method;
+  }
+  if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opts.body);
+  }
+  if (opts.signal) {
+    init.signal = opts.signal;
+  }
+  const url = path.startsWith("http") ? path : `${target.baseUrl}${path}`;
+  return fetchWithTimeout(
+    url,
+    init,
+    opts.timeoutMs ?? DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
+    fetchImpl,
+  );
+}
+
+// Throw the standard daemon error unless the response is ok or its
+// status is one the caller tolerates.
+function expectOk(response: Response, tolerated: number[] = []): void {
+  if (!response.ok && !tolerated.includes(response.status)) {
+    throw new Error(`daemon returned HTTP ${response.status}`);
+  }
+}
+
+export interface DiscoveredSession extends SessionSummary {
+  status: "warm" | "cold";
   importedFromUpstreamSessionId?: string;
-  // Set when this entry was merged in from a federated peer's own
-  // session list (see daemon/routes/session-forward.ts), naming the
-  // `hydra remote` this daemon knows it by. Deliberately distinct from
-  // importedFromMachine: that one marks a cold bundle-imported mirror
-  // and drives the "attach to pull this in locally" prompt; this one
-  // marks a session that's live and stays live on the peer, so
-  // attaching to it forwards through rather than importing anything.
-  remote?: string;
   // Set when this session was created by hydra-acp/session/fork.
   // forkedFromSessionId points to the local source session; forkedFromMessageId
   // is the messageId of the turn_complete the slice ended at.
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
-  attachedClients: number;
-  updatedAt: string;
-  status: "warm" | "cold";
-  // Mid-turn flag from the daemon. Drives the picker's busy indicator.
-  busy?: boolean;
-  // True when the agent is blocked on the user (outstanding permission
-  // request / posed question). Drives the picker's "waiting on you"
-  // glyph, distinct from the busy dot.
-  awaitingInput?: boolean;
   // The last turn ended after a client last marked the session read.
   unread?: boolean;
-  // Background tasks the agent armed and has not woken up for. Nonzero
-  // makes the picker read BUSY even with no turn in flight, distinguishing
-  // "finished" from "idle but will restart itself".
-  armedTasks?: number;
   // OS pid of the live agent process; absent on cold sessions. Only meaningful to a client on the daemon's host.
   agentPid?: number;
   // clientInfo from the process that issued session/new. Carried for
@@ -141,23 +155,7 @@ export interface DiscoveredSession {
   // User-set sort weight. >0 floats the session to the top of the
   // picker; absent / 0 means normal priority. Toggled from the picker
   // with `*`.
- priority?: number;
-  tags?: string[];
-  // Present when compaction is in progress. Lets list views surface a
-  // badge without needing a per-session GET /compact/status call.
-  compactionState?: unknown;
-  // Present when this session is a fork whose synopsis is being generated
-  // in the background. Values: "running" | "failed". Absent when not a
-  // synthesis fork or when synopsis is already present and clean. Lets
-  // list views render a synthesizing indicator.
-  forkSynthesisState?: "running" | "failed";
-}
-
-export interface DiscoveredUsage {
-  used?: number;
-  size?: number;
-  costAmount?: number;
-  costCurrency?: string;
+  priority?: number;
 }
 
 export interface ListOptions {
@@ -225,18 +223,10 @@ export async function listSessionsPage(
   if (opts.since !== undefined) {
     url.searchParams.set("since", String(opts.since));
   }
-  const response = await fetchWithTimeout(
-    url.toString(),
-    {
-      headers: { Authorization: `Bearer ${target.token}` },
-      signal: opts.signal,
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, url.toString(), fetchImpl, {
+    signal: opts.signal,
+  });
+  expectOk(response);
   return parseSessionPage(await response.json());
 }
 
@@ -255,38 +245,15 @@ export function parseSessionPage(raw: unknown): SessionListPage {
     removed?: string[];
     cursor?: number;
   };
+  // Spread, not a field-by-field copy: a hand-written list silently drops
+  // any field added to the daemon's rows later (that is how armedTasks got
+  // lost once; see the "preserves armedTasks" spec). Only the two
+  // defaults are hydra's own.
   const sessions = Array.isArray(body.sessions)
     ? body.sessions.map((s) => ({
-        sessionId: s.sessionId,
-        cwd: s.cwd,
-        workspace: s.workspace,
-        workspaceError: s.workspaceError,
-        updatedAt: s.updatedAt,
+        ...s,
         attachedClients: s.attachedClients ?? 0,
         status: s.status ?? "warm",
-        upstreamSessionId: s.upstreamSessionId,
-        agentId: s.agentId,
-        currentModel: s.currentModel,
-        currentUsage: s.currentUsage,
-        title: s.title,
-        importedFromMachine: s.importedFromMachine,
-        importedFromUpstreamSessionId: s.importedFromUpstreamSessionId,
-        remote: s.remote,
-        forkedFromSessionId: s.forkedFromSessionId,
-        forkedFromMessageId: s.forkedFromMessageId,
-        busy: s.busy,
-        awaitingInput: s.awaitingInput,
-        unread: s.unread,
-        armedTasks: s.armedTasks,
-        agentPid: s.agentPid,
-        originatingClient: s.originatingClient,
-        interactive: s.interactive,
-        createdAt: s.createdAt,
-        lastTurnEndedAt: s.lastTurnEndedAt,
-        priority: s.priority,
-        tags: s.tags,
-        compactionState: s.compactionState,
-        forkSynthesisState: s.forkSynthesisState,
       }))
     : [];
   return {
@@ -596,15 +563,8 @@ export async function syncInstalledAgents(
   target: RemoteTarget,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ synced: number; skipped: number; agents: number }> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/agents`,
-    { headers: { Authorization: `Bearer ${target.token}` } },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, "/v1/agents", fetchImpl);
+  expectOk(response);
   const body = (await response.json()) as {
     agents?: Array<{ id: string; installed?: string }>;
   };
@@ -616,17 +576,12 @@ export async function syncInstalledAgents(
   let agents = 0;
   for (const agent of installed) {
     try {
-      const res = await fetchWithTimeout(
-        `${target.baseUrl}/v1/agents/${agent.id}/sync`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${target.token}` },
-        },
-        // Agent sync spawns a child process per agent; give it longer
-        // than the default REST timeout before declaring it dead.
-        30000,
-        fetchImpl,
-      );
+      // Agent sync spawns a child process per agent; give it longer
+      // than the default REST timeout before declaring it dead.
+      const res = await daemonRequest(target, `/v1/agents/${agent.id}/sync`, fetchImpl, {
+        method: "POST",
+        timeoutMs: 30000,
+      });
       if (!res.ok) {
         continue;
       }
@@ -652,15 +607,8 @@ export async function listAgents(
   target: RemoteTarget,
   fetchImpl: typeof fetch = fetch,
 ): Promise<DiscoveredAgent[]> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/agents`,
-    { headers: { Authorization: `Bearer ${target.token}` } },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, "/v1/agents", fetchImpl);
+  expectOk(response);
   const body = (await response.json()) as {
     agents?: Array<{
       id: string;
@@ -721,21 +669,13 @@ async function postFork(
   opts: object,
   fetchImpl: typeof fetch,
 ): Promise<ForkResult> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}${path}`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(opts),
-    },
-    // Fork can include a seedFromImport replay, and synthesis mode spawns
-    // an ephemeral synopsis agent (~120s budget). Keep this comfortably above.
-    180000,
-    fetchImpl,
-  );
+  // Fork can include a seedFromImport replay, and synthesis mode spawns
+  // an ephemeral synopsis agent (~120s budget). Keep this comfortably above.
+  const response = await daemonRequest(target, path, fetchImpl, {
+    method: "POST",
+    body: opts,
+    timeoutMs: 180000,
+  });
   if (!response.ok) {
     let detail = "";
     try {
@@ -756,18 +696,10 @@ export async function killSession(
   id: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/${id}/kill`,
-    {
-      method: "POST",
-      headers: { Authorization: `Bearer ${target.token}` },
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok && response.status !== 204 && response.status !== 404) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, `/v1/sessions/${id}/kill`, fetchImpl, {
+    method: "POST",
+  });
+  expectOk(response, [404]);
 }
 
 // Retitle a session via PATCH .../sessions/:id. Works on live AND cold
@@ -780,22 +712,11 @@ export async function renameSession(
   title: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/${id}`,
-    {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ title }),
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok && response.status !== 204 && response.status !== 404) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, `/v1/sessions/${id}`, fetchImpl, {
+    method: "PATCH",
+    body: { title },
+  });
+  expectOk(response, [404]);
 }
 
 // Set or clear the user-set priority on a session via PATCH .../sessions/:id.
@@ -808,22 +729,11 @@ export async function setSessionPriority(
   priority: number | null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/${id}`,
-    {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ priority }),
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok && response.status !== 204 && response.status !== 404) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, `/v1/sessions/${id}`, fetchImpl, {
+    method: "PATCH",
+    body: { priority },
+  });
+  expectOk(response, [404]);
 }
 
 // Mark a session read via PATCH .../sessions/:id { read }. Best-effort:
@@ -834,19 +744,10 @@ export async function markSessionRead(
   id: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/${encodeURIComponent(id)}`,
-    {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ read: true }),
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  ).catch(() => undefined);
+  await daemonRequest(target, `/v1/sessions/${encodeURIComponent(id)}`, fetchImpl, {
+    method: "PATCH",
+    body: { read: true },
+  }).catch(() => undefined);
 }
 
 // Ask the daemon to regenerate a warm session's title via its agent
@@ -862,28 +763,11 @@ export async function regenSessionTitle(
   id: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/${id}`,
-    {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ regen: true }),
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (
-    !response.ok &&
-    response.status !== 202 &&
-    response.status !== 204 &&
-    response.status !== 404 &&
-    response.status !== 409
-  ) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, `/v1/sessions/${id}`, fetchImpl, {
+    method: "PATCH",
+    body: { regen: true },
+  });
+  expectOk(response, [404, 409]);
 }
 
 // Find-session transcripts on the connected daemon. `sessionIds` scopes
@@ -912,23 +796,13 @@ export async function searchSessions(
   if (opts.snippetWidth !== undefined) {
     body.snippetWidth = opts.snippetWidth;
   }
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/search`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    },
-    // Full-text search across many sessions can take a few seconds.
-    20000,
-    fetchImpl,
-  );
-  if (!response.ok) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  // Full-text search across many sessions can take a few seconds.
+  const response = await daemonRequest(target, "/v1/sessions/search", fetchImpl, {
+    method: "POST",
+    body,
+    timeoutMs: 20000,
+  });
+  expectOk(response);
   return (await response.json()) as SessionSearchResponse;
 }
 
@@ -937,18 +811,10 @@ export async function deleteSession(
   id: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions/${id}`,
-    {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${target.token}` },
-    },
-    DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-    fetchImpl,
-  );
-  if (!response.ok && response.status !== 204 && response.status !== 404) {
-    throw new Error(`daemon returned HTTP ${response.status}`);
-  }
+  const response = await daemonRequest(target, `/v1/sessions/${id}`, fetchImpl, {
+    method: "DELETE",
+  });
+  expectOk(response, [404]);
 }
 
 // Picks the most recent session for a cwd. Live preferred over cold; ties
@@ -980,12 +846,7 @@ export async function listRemoteNames(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string[]> {
   try {
-    const response = await fetchWithTimeout(
-      `${target.baseUrl}/v1/remotes`,
-      { headers: { Authorization: `Bearer ${target.token}` } },
-      DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
-      fetchImpl,
-    );
+    const response = await daemonRequest(target, "/v1/remotes", fetchImpl);
     if (!response.ok) {
       return [];
     }
@@ -1005,19 +866,11 @@ export async function createSessionOnRemote(
   params: { remote: string; cwd?: string; agentId?: string },
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ sessionId: string; agentId?: string }> {
-  const response = await fetchWithTimeout(
-    `${target.baseUrl}/v1/sessions`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(params),
-    },
-    60_000,
-    fetchImpl,
-  );
+  const response = await daemonRequest(target, "/v1/sessions", fetchImpl, {
+    method: "POST",
+    body: params,
+    timeoutMs: 60_000,
+  });
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
     try {
@@ -1055,10 +908,9 @@ export async function fetchRemoteInfo(
   fetchImpl: typeof fetch = fetch,
 ): Promise<HostInfo | undefined> {
   try {
-    const response = await fetchWithTimeout(
-      `${target.baseUrl}/v1/remotes/${encodeURIComponent(name)}/agents`,
-      { headers: { Authorization: `Bearer ${target.token}` } },
-      DEFAULT_DAEMON_FETCH_TIMEOUT_MS,
+    const response = await daemonRequest(
+      target,
+      `/v1/remotes/${encodeURIComponent(name)}/agents`,
       fetchImpl,
     );
     if (!response.ok) {
