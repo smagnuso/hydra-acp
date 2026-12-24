@@ -2,38 +2,17 @@
 //
 // The agent connects to /mcp/hydra-acp-stdin with `Authorization: Bearer <token>`
 // where the token was minted at session/new time and embedded in the
-// `mcpServers` entry handed to the agent. We look the token up in the
-// shared McpTokenRegistry to recover the session, then lazily build an
-// McpServer + StreamableHTTPServerTransport pair on the first request
-// and reuse them for the session's lifetime so the agent's MCP state
-// (initialize, list tools, in-flight long-polls) survives across
-// requests. Cleanup runs via a disposer registered with the token
-// registry — when the session ends, the transport + server close and
-// the lazy-cache entry drops.
-//
-// We bypass the daemon's bearer-token middleware via `skipAuth: true`
-// because the daemon's tokens belong to a different trust domain — this
-// route's token is per-session capability scoped to one McpServer.
+// `mcpServers` entry handed to the agent. Token lookup, lazy
+// server/transport caching and cleanup live in session-route.ts.
 
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Session } from "../../core/session.js";
 import type { StreamGrepOptions as RawStreamGrepOptions } from "../../core/stream-buffer.js";
-import {
-  disposeBuiltPair,
-  isStaleReinitialize,
-  mcpJsonResult,
-} from "./helpers.js";
-import { extractBearer } from "./bearer.js";
+import { mcpJsonResult } from "./helpers.js";
+import { registerSessionMcpRoute } from "./session-route.js";
 import type { McpTokenRegistry } from "./token-registry.js";
-
-interface BuiltPair {
-  server: McpServer;
-  transport: StreamableHTTPServerTransport;
-}
 
 function buildMcpServer(session: Session): McpServer {
   const server = new McpServer(
@@ -256,118 +235,13 @@ function buildMcpServer(session: Session): McpServer {
   return server;
 }
 
-// Bound on how long to wait for a reservation's session to be completed.
-// Covers the window where the token has been embedded in the agent's
-// mcpServers but manager.create() hasn't returned yet. Agent spawn +
-// initialize is well under a second in practice; 10s is conservative.
-const SESSION_READY_TIMEOUT_MS = 10_000;
-
 export function registerStdinMcpRoutes(
   app: FastifyInstance,
   tokenRegistry: McpTokenRegistry,
 ): void {
-  // Per-registration lazy build cache. Lives for the lifetime of the
-  // route registration (i.e. the daemon process). Tests get a fresh cache
-  // per harness because they re-register.
-  const builtPerToken = new Map<string, BuiltPair>();
-
-  const building = new Map<string, Promise<BuiltPair>>();
-  const disposerRegistered = new Set<string>();
-
-  async function buildPair(token: string, session: Session): Promise<BuiltPair> {
-    const server = buildMcpServer(session);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-    });
-    await server.connect(transport);
-    const pair: BuiltPair = { server, transport };
-    builtPerToken.set(token, pair);
-    if (!disposerRegistered.has(token)) {
-      disposerRegistered.add(token);
-      tokenRegistry.addDisposer(token, async () => {
-        disposerRegistered.delete(token);
-        const current = builtPerToken.get(token);
-        builtPerToken.delete(token);
-        if (current !== undefined) {
-          await disposeBuiltPair(current);
-        }
-      });
-    }
-    return pair;
-  }
-
-  async function ensureTransport(
-    token: string,
-    session: Session,
-  ): Promise<StreamableHTTPServerTransport> {
-    const existing = builtPerToken.get(token);
-    if (existing !== undefined) {
-      return existing.transport;
-    }
-    // Share one in-flight build so concurrent initializes can't leak a pair.
-    let pending = building.get(token);
-    if (pending === undefined) {
-      pending = buildPair(token, session).finally(() => {
-        building.delete(token);
-      });
-      building.set(token, pending);
-    }
-    return (await pending).transport;
-  }
-
-  async function handle(
-    req: FastifyRequest,
-    reply: FastifyReply,
-  ): Promise<void> {
-    const token = extractBearer(req);
-    if (token === undefined) {
-      reply.code(401).send({ error: "missing bearer token" });
-      return;
-    }
-    const entry = tokenRegistry.lookup(token);
-    if (entry === undefined) {
-      reply.code(404).send({ error: "unknown stdin token" });
-      return;
-    }
-    let session: Session;
-    if (entry.session !== undefined) {
-      session = entry.session;
-    } else {
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), SESSION_READY_TIMEOUT_MS);
-      });
-      const resolved = await Promise.race([
-        entry.sessionReady.catch(() => undefined),
-        timeout,
-      ]);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      if (resolved === undefined) {
-        reply.code(503).send({ error: "session not ready" });
-        return;
-      }
-      session = resolved;
-    }
-    const stale = builtPerToken.get(token);
-    if (stale !== undefined && isStaleReinitialize(req, stale)) {
-      builtPerToken.delete(token);
-      void disposeBuiltPair(stale);
-    }
-    const transport = await ensureTransport(token, session);
-    reply.hijack();
-    await transport.handleRequest(req.raw, reply.raw, req.body);
-  }
-
-  const opts = { config: { skipAuth: true } };
-  app.post("/mcp/hydra-acp-stdin", opts, async (req, reply) => {
-    await handle(req, reply);
-  });
-  app.get("/mcp/hydra-acp-stdin", opts, async (req, reply) => {
-    await handle(req, reply);
-  });
-  app.delete("/mcp/hydra-acp-stdin", opts, async (req, reply) => {
-    await handle(req, reply);
+  registerSessionMcpRoute(app, tokenRegistry, {
+    path: "/mcp/hydra-acp-stdin",
+    label: "stdin",
+    builder: { kind: "session", build: buildMcpServer },
   });
 }

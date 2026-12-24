@@ -37,10 +37,8 @@
 // this route's token is per-session capability scoped to one McpServer,
 // different trust domain than the daemon's service tokens.
 
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import type { Session } from "../../core/session.js";
 import {
@@ -51,18 +49,9 @@ import {
   recallToolCalls,
   sessionSource,
 } from "../../core/recall-ops.js";
-import {
-  disposeBuiltPair,
-  isStaleReinitialize,
-  mcpJsonResult,
-} from "./helpers.js";
-import { extractBearer } from "./bearer.js";
+import { mcpJsonResult } from "./helpers.js";
+import { registerSessionMcpRoute } from "./session-route.js";
 import type { McpTokenRegistry } from "./token-registry.js";
-
-interface BuiltPair {
-  server: McpServer;
-  transport: StreamableHTTPServerTransport;
-}
 
 // getSession resolves to the Session at tool-call time. The route binds
 // this lazily so initialize / tools/list responses don't wait on the
@@ -217,120 +206,13 @@ export function buildRecallMcpServer(
   return server;
 }
 
-// Bound on how long to wait for a reservation's session to be completed.
-// Mirrors the stdin-server constant — both routes face the same race
-// (agent's first MCP request can land mid session/new).
-const SESSION_READY_TIMEOUT_MS = 10_000;
-
 export function registerRecallMcpRoutes(
   app: FastifyInstance,
   tokenRegistry: McpTokenRegistry,
 ): void {
-  const builtPerToken = new Map<string, BuiltPair>();
-
-  const building = new Map<string, Promise<BuiltPair>>();
-  const disposerRegistered = new Set<string>();
-
-  async function buildPair(token: string, getSession: () => Promise<Session>): Promise<BuiltPair> {
-    const server = buildRecallMcpServer(getSession);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-    });
-    await server.connect(transport);
-    const pair: BuiltPair = { server, transport };
-    builtPerToken.set(token, pair);
-    if (!disposerRegistered.has(token)) {
-      disposerRegistered.add(token);
-      tokenRegistry.addDisposer(token, async () => {
-        disposerRegistered.delete(token);
-        const current = builtPerToken.get(token);
-        builtPerToken.delete(token);
-        if (current !== undefined) {
-          await disposeBuiltPair(current);
-        }
-      });
-    }
-    return pair;
-  }
-
-  async function ensureTransport(
-    token: string,
-    getSession: () => Promise<Session>,
-  ): Promise<StreamableHTTPServerTransport> {
-    const existing = builtPerToken.get(token);
-    if (existing !== undefined) {
-      return existing.transport;
-    }
-    // Share one in-flight build so concurrent initializes can't leak a pair.
-    let pending = building.get(token);
-    if (pending === undefined) {
-      pending = buildPair(token, getSession).finally(() => {
-        building.delete(token);
-      });
-      building.set(token, pending);
-    }
-    return (await pending).transport;
-  }
-
-  async function handle(
-    req: FastifyRequest,
-    reply: FastifyReply,
-  ): Promise<void> {
-    const token = extractBearer(req);
-    if (token === undefined) {
-      reply.code(401).send({ error: "missing bearer token" });
-      return;
-    }
-    const entry = tokenRegistry.lookup(token);
-    if (entry === undefined) {
-      reply.code(404).send({ error: "unknown recall token" });
-      return;
-    }
-    // Do NOT block on sessionReady here. initialize / tools/list don't
-    // need the Session — the tool closures resolve it at call time via
-    // getSession (which awaits sessionReady with a generous bound).
-    // This eliminates the resurrect deadlock: the agent's session/load
-    // probes MCP servers BEFORE the Session can exist (Session
-    // construction needs loadResult; loadResult is the session/load
-    // response). Pre-fix, every resurrect spent two 10s timeouts here.
-    const getSession = async (): Promise<Session> => {
-      if (entry.session !== undefined) {
-        return entry.session;
-      }
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), SESSION_READY_TIMEOUT_MS);
-      });
-      const resolved = await Promise.race([
-        entry.sessionReady.catch(() => undefined),
-        timeout,
-      ]);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      if (resolved === undefined) {
-        throw new Error("recall: session not ready");
-      }
-      return resolved;
-    };
-    const stale = builtPerToken.get(token);
-    if (stale !== undefined && isStaleReinitialize(req, stale)) {
-      builtPerToken.delete(token);
-      void disposeBuiltPair(stale);
-    }
-    const transport = await ensureTransport(token, getSession);
-    reply.hijack();
-    await transport.handleRequest(req.raw, reply.raw, req.body);
-  }
-
-  const opts = { config: { skipAuth: true } };
-  app.post("/mcp/hydra-acp-recall", opts, async (req, reply) => {
-    await handle(req, reply);
-  });
-  app.get("/mcp/hydra-acp-recall", opts, async (req, reply) => {
-    await handle(req, reply);
-  });
-  app.delete("/mcp/hydra-acp-recall", opts, async (req, reply) => {
-    await handle(req, reply);
+  registerSessionMcpRoute(app, tokenRegistry, {
+    path: "/mcp/hydra-acp-recall",
+    label: "recall",
+    builder: { kind: "lazy", build: buildRecallMcpServer },
   });
 }

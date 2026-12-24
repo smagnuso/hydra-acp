@@ -1,10 +1,8 @@
 // /mcp/hydra-acp-schedule: lets an agent have a prompt sent later. The bearer
 // is the session's own MCP token, so the daemon knows who is asking.
 
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import {
   buildTriggers,
@@ -15,16 +13,11 @@ import {
 import type { Scheduler } from "../../core/schedule/scheduler.js";
 import { reusableSession, shortScheduleId, type ScheduleView } from "../../core/schedule/types.js";
 import { stripHydraSessionPrefix, type Session } from "../../core/session.js";
-import { extractBearer } from "./bearer.js";
-import {
-  disposeBuiltPair,
-  isStaleReinitialize,
-  mcpJsonResult,
-} from "./helpers.js";
+import { mcpJsonResult } from "./helpers.js";
+import { registerSessionMcpRoute } from "./session-route.js";
 import type { McpTokenRegistry } from "./token-registry.js";
 
 export const SCHEDULE_MCP_NAME = "hydra-acp-schedule";
-const SESSION_READY_TIMEOUT_MS = 10_000;
 
 function targetLabel(s: ScheduleView): string {
   if (!s.target.reuse) {
@@ -150,85 +143,12 @@ export function registerScheduleMcpRoutes(
   tokenRegistry: McpTokenRegistry,
   getScheduler: () => Scheduler,
 ): void {
-  const built = new Map<
-    string,
-    { server: McpServer; transport: StreamableHTTPServerTransport }
-  >();
-  const building = new Map<string, Promise<StreamableHTTPServerTransport>>();
-
-  const build = async (
-    token: string,
-    getSession: () => Promise<Session>,
-  ): Promise<StreamableHTTPServerTransport> => {
-    const server = buildScheduleMcpServer(getScheduler, getSession);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-    });
-    await server.connect(transport);
-    built.set(token, { server, transport });
-    tokenRegistry.addDisposer(token, async () => {
-      const current = built.get(token);
-      if (current?.server !== server) {
-        return;
-      }
-      built.delete(token);
-      await disposeBuiltPair(current);
-    });
-    return transport;
-  };
-
-  const handle = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const token = extractBearer(req);
-    if (token === undefined) {
-      reply.code(401).send({ error: "missing bearer token" });
-      return;
-    }
-    const entry = tokenRegistry.lookup(token);
-    if (entry === undefined) {
-      reply.code(404).send({ error: "unknown schedule token" });
-      return;
-    }
-    // Resolved per tool call, not per request: a resurrecting agent probes its
-    // MCP servers before its Session exists.
-    const getSession = async (): Promise<Session> => {
-      if (entry.session !== undefined) {
-        return entry.session;
-      }
-      let timer: NodeJS.Timeout | undefined;
-      const resolved = await Promise.race([
-        entry.sessionReady.catch(() => undefined),
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), SESSION_READY_TIMEOUT_MS);
-        }),
-      ]);
-      clearTimeout(timer);
-      if (resolved === undefined) {
-        throw new Error("schedule: session not ready");
-      }
-      return resolved;
-    };
-    const stale = built.get(token);
-    if (stale !== undefined && isStaleReinitialize(req, stale)) {
-      built.delete(token);
-      void disposeBuiltPair(stale);
-    }
-    let transport = built.get(token)?.transport;
-    if (transport === undefined) {
-      let pending = building.get(token);
-      if (pending === undefined) {
-        pending = build(token, getSession).finally(() => {
-          building.delete(token);
-        });
-        building.set(token, pending);
-      }
-      transport = await pending;
-    }
-    reply.hijack();
-    await transport.handleRequest(req.raw, reply.raw, req.body);
-  };
-
-  const opts = { config: { skipAuth: true } };
-  app.post(`/mcp/${SCHEDULE_MCP_NAME}`, opts, handle);
-  app.get(`/mcp/${SCHEDULE_MCP_NAME}`, opts, handle);
-  app.delete(`/mcp/${SCHEDULE_MCP_NAME}`, opts, handle);
+  registerSessionMcpRoute(app, tokenRegistry, {
+    path: `/mcp/${SCHEDULE_MCP_NAME}`,
+    label: "schedule",
+    builder: {
+      kind: "lazy",
+      build: (getSession) => buildScheduleMcpServer(getScheduler, getSession),
+    },
+  });
 }
