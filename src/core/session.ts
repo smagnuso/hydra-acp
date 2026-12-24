@@ -541,6 +541,7 @@ export interface SessionInit {
   forkHook?: (opts?: {
     mode?: "verbatim" | "synthesis";
     forkAt?: string;
+    before?: string;
     // Sent to the fork as its first real turn once it's ready (see
     // SessionManager.deliverHeadlessPrompt) — fire-and-forget from this
     // session's perspective, so runForkCommandInline doesn't wait on it.
@@ -1452,6 +1453,7 @@ export class Session {
     | ((opts?: {
         mode?: "verbatim" | "synthesis";
         forkAt?: string;
+        before?: string;
       }) => Promise<{ sessionId: string; forkedFromSessionId: string; forkedAt: string }>)
     | undefined;
   private cdHook: SessionInit["cdHook"];
@@ -3066,21 +3068,6 @@ export class Session {
     this.updatedAt = Date.now();
   }
 
-  // Spawn a fresh agent process, resume `upstreamSessionId` via
-  // session/load, and atomically swap it in, retiring the old process.
-  // Shared by compaction rollback and the reload-after-agent-loss path.
-  //
-  // Cost is banked WITHOUT arming the ledger probe: rollback reloads an
-  // EARLIER upstream session, not the one whose costAmount was just
-  // banked, so the probe would compare against the wrong quantity (and a
-  // low first report would bank the same amount twice). See the rollback
-  // note in PROTOCOL.md "Cost ledger scope".
-  //
-  // The persisted model/mode are pushed onto the fresh process (nothing
-  // else refreshes those dimensions here, and the drain eats any
-  // notification), then the session/load transcript replay is dropped:
-  // clients already have every one of those events, so forwarding them
-  // would duplicate the conversation.
   // Push the persisted model and mode back onto a freshly spawned agent
   // process and apply the model restore's configOptions snapshot. Every
   // caller drains session/update right after, so the restore replies are
@@ -3110,6 +3097,21 @@ export class Session {
     });
   }
 
+  // Spawn a fresh agent process, resume `upstreamSessionId` via
+  // session/load, and atomically swap it in, retiring the old process.
+  // Shared by compaction rollback and the reload-after-agent-loss path.
+  //
+  // Cost is banked WITHOUT arming the ledger probe: rollback reloads an
+  // EARLIER upstream session, not the one whose costAmount was just
+  // banked, so the probe would compare against the wrong quantity (and a
+  // low first report would bank the same amount twice). See the rollback
+  // note in PROTOCOL.md "Cost ledger scope".
+  //
+  // The persisted model/mode are pushed onto the fresh process (nothing
+  // else refreshes those dimensions here, and the drain eats any
+  // notification), then the session/load transcript replay is dropped:
+  // clients already have every one of those events, so forwarding them
+  // would duplicate the conversation.
   private async swapInLoadedUpstream(
     upstreamSessionId: string,
     retireReason: string,
@@ -8391,9 +8393,9 @@ export class Session {
     // daemon-ordered rendering (echo, then reply) keeps live view and
     // replay identical everywhere. A client that rendered its own local
     // echo drops it when it sees the immediate marker on the response.
-    // Recording the echo under the command's messageId also gives
-    // /hydra fork's anchor walk a row to stop before, so a busy fork
-    // carries exactly the history up to the moment the command was typed.
+    // Recording the echo under the command's messageId also gives a busy
+    // /hydra fork the row to cut at, so it carries exactly the history up
+    // to the moment the command was typed.
     this.recordAndBroadcast("session/update", {
       sessionId: this.upstreamSessionId,
       update: {
@@ -9415,6 +9417,7 @@ export class Session {
       const forkOpts: {
         mode?: "verbatim" | "synthesis";
         forkAt?: string;
+        before?: string;
         prompt?: string;
       } = {};
       if (mode) {
@@ -9428,7 +9431,13 @@ export class Session {
       // new session. Walk history for the last session/update messageId
       // that precedes ours; if there isn't one (fork issued as the very
       // first prompt), let forkSession fall back to its default anchor.
-      if (messageId && this.historyStore) {
+      //
+      // Run out-of-band there is no trigger turn, only an echo inside the
+      // turn that is still open, and forkAt keeps its turn whole, echo
+      // included. Cut at the echo instead.
+      if (messageId && this.currentEntry?.messageId !== messageId) {
+        forkOpts.before = messageId;
+      } else if (messageId && this.historyStore) {
         const prev = await this.findMessageIdBefore(messageId).catch(() => undefined);
         if (prev) {
           forkOpts.forkAt = prev;

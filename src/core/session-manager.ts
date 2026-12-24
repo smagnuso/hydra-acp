@@ -6962,6 +6962,9 @@ export class SessionManager {
     sourceSessionId: string,
     opts: {
       forkAt?: string;
+      // Ignore the source from this messageId's first row on, as if it had
+      // not been recorded yet. No-op when no row carries it.
+      before?: string;
       cwd?: string;
       agentId?: string;
       // Optional title for the fork. When omitted, the fork inherits the
@@ -7013,7 +7016,12 @@ export class SessionManager {
       await this.requireAgent(targetAgentId);
     }
 
-    const sourceHistory = await this.histories.load(sourceSessionId).catch(() => []);
+    const fullHistory = await this.histories.load(sourceSessionId).catch(() => []);
+    const cut =
+      opts.before === undefined
+        ? -1
+        : updatesOf(fullHistory).findIndex((u) => u?.messageId === opts.before);
+    const sourceHistory = cut < 0 ? fullHistory : fullHistory.slice(0, cut);
 
     let slicedHistory = sourceHistory;
     let forkedAt: string;

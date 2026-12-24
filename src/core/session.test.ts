@@ -4325,6 +4325,61 @@ describe("Session", () => {
       expect(opts?.prompt).toBeUndefined();
     });
 
+    it("/hydra fork mid-turn asks for a cut at its own echo", async () => {
+      const forkHook = vi.fn().mockResolvedValue({
+        sessionId: "hydra_session_new",
+        forkedFromSessionId: "hydra_session_FB",
+        forkedAt: "",
+      });
+      const mock = makeMockAgent({ agentId: "mock", cwd: "/work" });
+      let releaseTurn: (() => void) | undefined;
+      (mock.agent.connection.request as ReturnType<typeof vi.fn>).mockImplementation(
+        async (method: string) => {
+          if (method !== "session/prompt") {
+            return undefined;
+          }
+          await new Promise<void>((resolve) => {
+            releaseTurn = resolve;
+          });
+          return { stopReason: "end_turn" };
+        },
+      );
+      const session = new TrackedSession({
+        sessionId: "hydra_session_FB",
+        cwd: "/work",
+        agentId: "mock",
+        agent: mock.agent,
+        upstreamSessionId: "u_FB",
+        historyStore: new TrackedHistoryStore(),
+        forkHook,
+      });
+      const { client: alice, stream } = makeClient();
+      session.attach(alice, "full");
+      const stuck = session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      while (releaseTurn === undefined) {
+        await new Promise((r) => setImmediate(r));
+      }
+
+      await session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "/hydra fork" }],
+      });
+
+      const echoId = stream.sent
+        .map((m) => (m as { params?: { update?: Record<string, unknown> } }).params?.update)
+        .find(
+          (u) =>
+            (u?._meta as { "hydra-acp"?: { commandEcho?: boolean } } | undefined)?.["hydra-acp"]
+              ?.commandEcho === true,
+        )?.messageId;
+      expect(echoId).toBeTypeOf("string");
+      expect(forkHook.mock.calls[0]?.[0]).toEqual({ before: echoId });
+
+      releaseTurn?.();
+      await stuck;
+    });
+
     it("/hydra fork --verbatim calls forkHook with mode verbatim and no prompt", async () => {
       const forkHook = vi.fn().mockResolvedValue({
         sessionId: "hydra_session_new",

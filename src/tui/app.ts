@@ -145,6 +145,7 @@ import { promptForImportCwd } from "./import-cwd-prompt.js";
 import { promptForImportAction } from "./import-action-prompt.js";
 import { promptForAgent } from "./agent-prompt.js";
 import { composerAgentForCwd } from "./composer-agent.js";
+import { TurnReplies, takeEchoFor } from "./own-prompts.js";
 import {
   promptAuthRequiredBanner,
   runAuthRetryLoop,
@@ -2356,8 +2357,7 @@ async function runSession(
   // stores the value (it is the one tap that doesn't flush), so the banner's
   // own flush carries the new state and its cause out together instead of
   // spending a frame on each. See reportTurn.
-  // See the clamped-decrement note inside adjustPendingTurns.
-  let clampedTurnDebt = 0;
+  const turnReplies = new TurnReplies();
   const adjustPendingTurns = (
     delta: number,
     origin?: TurnOrigin | null,
@@ -2367,26 +2367,10 @@ async function runSession(
       return;
     }
     const before = pendingTurns;
-    let effective = delta;
-    // A fast turn (an idle slash command, typically) can finish so
-    // quickly that its turn_complete broadcast lands in the same TCP
-    // batch as the steer/prompt response that was going to count it.
-    // Notifications dispatch synchronously inside the batch while the
-    // response's .then is a microtask, so the -1 arrives first, clamps
-    // at 0, and the late +1 would leak a permanent "Thinking". Remember
-    // the clamped decrement and settle it against an increment arriving
-    // in the same tick; the debt expires on the next macrotask so it can
-    // never eat a genuinely new turn's increment.
     if (delta < 0 && before === 0) {
-      clampedTurnDebt += 1;
-      setTimeout(() => {
-        clampedTurnDebt = 0;
-      }, 0)?.unref?.();
-    } else if (delta > 0 && clampedTurnDebt > 0) {
-      clampedTurnDebt -= 1;
-      effective = 0;
+      turnReplies.endedAtZero();
     }
-    pendingTurns = Math.max(0, pendingTurns + effective);
+    pendingTurns = Math.max(0, pendingTurns + delta);
     // Every other signal needed to debug a stuck banner is already in this
     // log; this counter's own history was the one thing that wasn't, which
     // made a leaked increment diagnosable only by reading the source and
@@ -2722,16 +2706,14 @@ async function runSession(
       }
     }
     // If this prompt_queue_added is for one of our own session/prompt
-    // sends, bind the FIFO head to its messageId so we can flush the
-    // scrollback echo when prompt_queue_removed{started} arrives. Hydra
-    // serializes session/prompt arrivals per session, so the order of
-    // our-originator events matches the order we sent.
+    // sends, bind its pending echo to the messageId so we can flush it to
+    // scrollback when prompt_queue_removed{started} arrives.
     if (
       !isRequeuedSteer &&
       ownClientId !== undefined &&
       p.originator?.clientId === ownClientId
     ) {
-      const echo = pendingEchoes.shift();
+      const echo = takeEchoFor(pendingEchoes, p.prompt);
       if (echo) {
         echo.messageId = p.messageId;
         ownPendingByMid.set(p.messageId, echo);
@@ -7010,6 +6992,7 @@ async function runSession(
           forceNew: true,
           readonly: false,
         };
+        delete nextOpts.isFreshFork;
         if (choice.prompt !== undefined) {
           nextOpts.initialPrompt = choice.prompt;
           saveDraftToGlobalHistory(choice.prompt);
@@ -7222,6 +7205,7 @@ async function runSession(
       initialDraft: { text: draft.buffer.join("\n"), attachments: draft.attachments },
     };
     delete nextOpts.resumeHint;
+    delete nextOpts.isFreshFork;
     delete nextOpts.jumpToRecordedAt;
     resume(nextOpts);
   };
@@ -7819,10 +7803,8 @@ async function runSession(
     // for a never-run prompt is just noise.
     flushed: boolean;
   }
-  // FIFO of own prompts awaiting their prompt_queue_added confirmation
-  // from hydra. Drained in order — hydra serializes session/prompt
-  // arrivals per session, so the Nth prompt_queue_added with our
-  // originator corresponds to the Nth entry we pushed here.
+  // Own prompts awaiting their prompt_queue_added confirmation from hydra,
+  // in send order. See takeEchoFor for how one is matched.
   const pendingEchoes: PendingEcho[] = [];
   // Echoes that have already been bound to a messageId. Held here
   // until prompt_queue_removed for that messageId tells us to flush
@@ -7968,6 +7950,7 @@ async function runSession(
     // invisible: amend_prompt doesn't drive runPrompt, and the daemon
     // broadcasts prompt_received for M2 excluding the originator (us).
     const { echo, popEcho } = pushPendingEcho(text, displayText, attachments);
+    turnReplies.sent();
     conn
       .request("hydra-acp/prompt/amend", {
         sessionId: resolvedSessionId,
@@ -7980,13 +7963,17 @@ async function runSession(
           reason: string;
           messageId?: string;
         };
-        if (res.amended && res.reason === "ok") {
+        const startedTurn = res.amended && res.reason === "ok";
+        const countTurn = turnReplies.settle(startedTurn);
+        if (startedTurn) {
           // The amendment will run as a fresh turn (M2). Increment
           // pendingTurns so the banner stays busy through the
           // transition; the wire turn_complete for M2 — now included
           // for amend-originated entries via the daemon's wasAmend
           // flag — will decrement it back when M2 ends.
-          adjustPendingTurns(1, "self");
+          if (countTurn) {
+            adjustPendingTurns(1, "self");
+          }
           return;
         }
         // Daemon didn't accept the amend → echo will never bind to a
@@ -8016,6 +8003,7 @@ async function runSession(
         }
       })
       .catch((err: Error) => {
+        turnReplies.settle(false);
         popEcho();
         screen.notify(`amend failed: ${err.message}`);
         dispatcher.setBuffer(text, attachments);
@@ -8047,6 +8035,7 @@ async function runSession(
     }
     const blocks = buildPromptBlocks(text, attachments);
     const { echo, popEcho } = pushPendingEcho(text, displayText, attachments);
+    turnReplies.sent();
     conn
       .request("_session/steering", {
         sessionId: resolvedSessionId,
@@ -8058,6 +8047,9 @@ async function runSession(
           detached?: boolean;
           immediate?: boolean;
         };
+        const countTurn = turnReplies.settle(
+          res.outcome === "startedNewTurn" && res.detached !== true,
+        );
         if (res.outcome === "injected") {
           if (res.immediate === true) {
             // A daemon slash command dispatched out-of-band: the daemon
@@ -8089,7 +8081,7 @@ async function runSession(
           // _hydra_turn_started / _hydra_turn_ended pair we already count
           // below. Counting here too would book the same turn twice, and
           // the second increment has nothing to settle it.
-          if (res.detached !== true) {
+          if (countTurn) {
             adjustPendingTurns(1, "self");
           }
           return;
@@ -8102,6 +8094,7 @@ async function runSession(
         screen.refreshPrompt();
       })
       .catch((err: Error & { code?: number }) => {
+        turnReplies.settle(false);
         if (err.code === -32601) {
           // Stale daemon that hasn't picked up _session/steering yet.
           popEcho();
@@ -8661,7 +8654,7 @@ async function runSession(
     const wasColdWatching = coldWatchTimer !== null;
     stopColdWatch();
     adjustPendingTurns(1, "self");
-    const { echo } = pushPendingEcho(text, displayText, attachments);
+    const { echo, popEcho } = pushPendingEcho(text, displayText, attachments);
 
     // Each new turn starts un-escalated: the first cancel is always a soft
     // session/cancel; only a failed/ignored one arms the force-stop.
@@ -8752,13 +8745,7 @@ async function runSession(
         // prompt_queue events will ever bind this echo, and the daemon
         // broadcast its own echo to everyone, us included. Drop the
         // local pending copy.
-        const idx = pendingEchoes.indexOf(echo);
-        if (idx >= 0) {
-          pendingEchoes.splice(idx, 1);
-        }
-        if (echo.messageId !== undefined) {
-          ownPendingByMid.delete(echo.messageId);
-        }
+        popEcho();
       }
     } catch (err) {
       authenticationFailed = !forceStopRequested && isSessionAuthError(err);
@@ -9104,6 +9091,8 @@ async function runSession(
   // foreground turn). A chunk from a different worker must not merge into
   // this buffer — see the worker-mismatch check at the agent-text handler.
   let agentBlockWorkerTaskId: string | undefined;
+  // Whether the open block is the daemon's own text rather than the agent's.
+  let agentBlockSynthetic = false;
 
   const renderAgentBlock = (): void => {
     if (agentKey === null) {
@@ -9144,6 +9133,25 @@ async function runSession(
     agentKey = null;
     agentBuffer = "";
     agentBlockWorkerTaskId = undefined;
+    agentBlockSynthetic = false;
+  };
+
+  // A closed block of daemon text placed after everything on screen, while
+  // the agent's live block above it keeps growing.
+  const appendDaemonAside = (text: string): void => {
+    const w = screen.width();
+    const lines = parseAgentMarkdown(
+      text.trim(),
+      w > 0 ? { maxWidth: w } : undefined,
+    );
+    if (lines.length === 0) {
+      return;
+    }
+    screen.ensureSeparator();
+    const key = `agent:${agentSeq}`;
+    agentSeq += 1;
+    renderedAgentText.set(key, text.trim());
+    screen.upsertLines(key, lines);
   };
 
   // Parallel buffered-rerender for thought blocks. Same pattern as agent
@@ -10984,26 +10992,20 @@ async function runSession(
       return;
     }
     if (event.kind === "agent-text") {
-      // A daemon-synthetic line (immediate command echo/reply, transformer
-      // notice) arriving while an agent or thought block is streaming must
-      // not merge into the stream buffer: it would land mid-word and get
-      // re-parsed as part of the agent's markdown. Render it as its own
-      // scrollback lines instead; the live block keeps updating in place
-      // above them. When nothing is streaming, fall through so idle
-      // synthetic replies keep rendering as a normal agent block.
+      // Daemon text (a command's echo or reply, a notice) must not share a
+      // block with the agent's: it would land mid-word and be parsed as part
+      // of the agent's markdown, or swallow the answer that follows it.
       const isSynthetic =
         (
           (rawUpdate as { _meta?: Record<string, unknown> } | undefined)
             ?._meta?.["hydra-acp"] as { synthetic?: boolean } | undefined
         )?.synthetic === true;
-      if (isSynthetic && (agentKey !== null || thoughtKey !== null)) {
-        const bodies = event.text
-          .split("\n")
-          .filter((l) => l.trim().length > 0);
-        if (bodies.length > 0) {
-          screen.appendLines(bodies.map((body) => ({ prefix: "  ", body })));
-        }
+      if (isSynthetic && (thoughtKey !== null || (agentKey !== null && !agentBlockSynthetic))) {
+        appendDaemonAside(event.text);
         return;
+      }
+      if (!isSynthetic && agentBlockSynthetic) {
+        closeAgentText();
       }
       closeThought();
       // A chunk from a different worker than the one that opened this
@@ -11018,6 +11020,7 @@ async function runSession(
         maybeEmitWorkerHeader(event.workerTaskId);
       }
       appendAgentText(event.text, event.workerTaskId);
+      agentBlockSynthetic = isSynthetic && agentKey !== null;
       return;
     }
     if (event.kind === "agent-thought") {
@@ -11388,6 +11391,7 @@ async function runSession(
       agentBuffer,
       agentKey,
       agentBlockWorkerTaskId,
+      agentBlockSynthetic,
       thoughtBuffer,
       thoughtKey,
       thoughtBlockWorkerTaskId,
@@ -11454,6 +11458,7 @@ async function runSession(
       agentBuffer = saved.agentBuffer;
       agentKey = saved.agentKey;
       agentBlockWorkerTaskId = saved.agentBlockWorkerTaskId;
+      agentBlockSynthetic = saved.agentBlockSynthetic;
       thoughtBuffer = saved.thoughtBuffer;
       thoughtKey = saved.thoughtKey;
       thoughtBlockWorkerTaskId = saved.thoughtBlockWorkerTaskId;

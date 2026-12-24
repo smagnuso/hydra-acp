@@ -12,6 +12,7 @@ import type { HistoryEntry } from "./history-store.js";
 //    (e.g. a tool_call) ends the run, matching how clients render.
 //    Only text blocks merge: a non-text chunk (image, audio, resource)
 //    is emitted as-is and ends the run, since it has no text to fold.
+//    So is a daemon-synthetic chunk, which can land mid-message.
 //  - tool_call_update: per toolCallId, only the last update is emitted,
 //    carrying the content of the last update that had any. ACP's content
 //    replaces the call's collection, and agents stream a command's output
@@ -114,6 +115,14 @@ export function coalesceReplay(entries: HistoryEntry[]): HistoryEntry[] {
         chunkRun = null;
         continue;
       }
+      // A daemon line can land mid-message (an out-of-band command's echo
+      // and reply). Merged, it would splice into the agent's text, or lend
+      // its synthetic marker to the agent text after it.
+      if (isSynthetic(upd)) {
+        out.push(entry);
+        chunkRun = null;
+        continue;
+      }
       if (chunkRun && chunkRun.kind === kind) {
         appendChunkText(out, chunkRun.outIndex, readChunkText(upd.content));
         // The merged frame now carries this chunk's text, so it must also
@@ -194,6 +203,12 @@ function readUpdate(entry: HistoryEntry): Record<string, unknown> | undefined {
     return undefined;
   }
   return update as Record<string, unknown>;
+}
+
+function isSynthetic(update: Record<string, unknown>): boolean {
+  const meta = update._meta as Record<string, unknown> | undefined;
+  const hydra = meta?.["hydra-acp"] as { synthetic?: unknown } | undefined;
+  return hydra?.synthetic === true;
 }
 
 function isNonTextBlock(content: unknown): boolean {

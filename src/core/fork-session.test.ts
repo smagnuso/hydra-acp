@@ -508,6 +508,39 @@ describe("forkSession — verbatim mode preserves today's behavior", () => {
     expect((await readHistory(plain.sessionId)).length).toBe(2);
   });
 
+  it("before drops the command's echo and everything after it, even mid-turn", async () => {
+    const manager = new SessionManager(
+      fakeRegistry([fakeRegistryAgent("claude-code")]),
+      () => {
+        throw new Error("spawner should not be called from forkSession");
+      },
+    );
+    const echo = agentChunk("» /hydra fork");
+    (echo.params as { update: { messageId?: string } }).update.messageId = "m_echo";
+    const source = await manager.importBundle(
+      bundleWith({
+        lineageId: "lin_before_echo",
+        history: [
+          userPrompt("one"),
+          turnComplete("m_one"),
+          userPrompt("two"),
+          agentChunk("partial findings"),
+          echo,
+          agentChunk("written after the fork was asked for"),
+        ],
+      }),
+    );
+
+    const brief = await manager.forkSession(source.sessionId, { before: "m_echo" });
+    expect((await readHistory(brief.sessionId)).length).toBe(4);
+
+    const verbatim = await manager.forkSession(source.sessionId, {
+      mode: "verbatim",
+      before: "m_echo",
+    });
+    expect((await readHistory(verbatim.sessionId)).length).toBe(2);
+  });
+
   it("forkAt slices history in synthesis mode too", async () => {
     const manager = new SessionManager(
       fakeRegistry([fakeRegistryAgent("claude-code")]),

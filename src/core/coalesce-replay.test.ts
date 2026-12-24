@@ -68,6 +68,33 @@ function simpleUpdate(kind: string, extra: Record<string, unknown> = {}): Histor
 }
 
 describe("coalesceReplay", () => {
+  it("keeps an out-of-band command's echo and reply apart from the message around them", () => {
+    const daemonLine = (text: string, meta: Record<string, unknown>): HistoryEntry =>
+      simpleUpdate("agent_message_chunk", {
+        content: { type: "text", text },
+        _meta: { "hydra-acp": { synthetic: true, ...meta } },
+      });
+    const entries = [
+      chunk("agent_message_chunk", "Three ", "a"),
+      chunk("agent_message_chunk", "kn", "b"),
+      daemonLine("\n» /title x\n", { commandEcho: true }),
+      daemonLine("\ntitle set\n", {}),
+      chunk("agent_message_chunk", "oc", "c"),
+      chunk("agent_message_chunk", "ks", "d"),
+    ];
+    const updates = coalesceReplay(entries).map(
+      (e) =>
+        (e.params as { update: { content: { text: string }; _meta?: unknown } }).update,
+    );
+    expect(updates.map((u) => u.content.text)).toEqual([
+      "Three kn",
+      "\n» /title x\n",
+      "\ntitle set\n",
+      "ocks",
+    ]);
+    expect(updates[3]?._meta).toBeUndefined();
+  });
+
   it("returns the input unchanged when empty", () => {
     expect(coalesceReplay([])).toEqual([]);
   });
