@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { SideInfoSchema, type SideInfo } from "./types-side.js";
 import { SessionResumeHints } from "./types-session.js";
 import { SessionListUsage } from "./types-session-list.js";
@@ -369,410 +370,162 @@ export interface HydraMeta {
   resurrected?: boolean;
 }
 
-// Validate a candidate _meta["hydra-acp"].env map. Returns the cleaned
-// Record<string,string> when the shape is well-formed (every key a
-// non-empty string and every value a string), or undefined otherwise.
-// An explicit empty object is preserved — callers use it to clear the
-// persisted env.
-function parseForwardedEnv(
-  raw: unknown,
-): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return undefined;
-  }
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof key !== "string" || key.length === 0) {
-      return undefined;
-    }
-    if (typeof value !== "string") {
-      return undefined;
-    }
-    out[key] = value;
-  }
-  return out;
+// The envelope is read leniently: a field of the wrong shape is dropped and
+// the rest survive.
+const lax = <T extends z.ZodTypeAny>(schema: T) =>
+  schema.optional().catch(undefined);
+
+const str = lax(z.string());
+const bool = lax(z.boolean());
+const num = lax(z.number());
+// Switches that must never turn on by accident.
+const onlyTrue = lax(z.literal(true));
+
+// Dropped fields must be absent, not undefined, so that spreading the result
+// over other values cannot erase them.
+function compact<T extends object>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, v]) => v !== undefined),
+  ) as T;
 }
+
+const fields = <S extends z.ZodRawShape>(shape: S) =>
+  z.object(shape).transform(compact);
+
+// Bad items are dropped one at a time rather than voiding the list.
+const items = <T extends z.ZodTypeAny>(item: T) =>
+  z.array(z.unknown()).transform((raw) =>
+    raw.flatMap((entry): z.output<T>[] => {
+      const parsed = item.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+
+const nonEmptyItems = <T extends z.ZodTypeAny>(item: T) =>
+  lax(items(item).transform((list) => (list.length > 0 ? list : undefined)));
+
+const named = { name: str, description: str };
+
+// z.lazy: these modules import this one back, so they may not exist yet.
+const HydraMetaSchema = fields({
+  upstreamSessionId: str,
+  agentId: str,
+  cwd: str,
+  // Asks for isolation; `workspaceInfo` below describes one that exists.
+  workspace: lax(
+    fields({
+      label: str,
+      from: str,
+      ref: lax(z.string().min(1)),
+      required: onlyTrue,
+      adopt: onlyTrue,
+      provider: str,
+    }),
+  ),
+  // All four required together: readers need `sourceCwd` to name the project
+  // that `path` alone cannot.
+  workspaceInfo: lax(
+    fields({
+      path: z.string(),
+      sourceCwd: z.string(),
+      label: z.string(),
+      provider: z.string(),
+      snapshot: str,
+      vcs: lax(
+        z.record(z.unknown()).transform(
+          (vcs) =>
+            Object.fromEntries(
+              Object.entries(vcs).filter(([, v]) => typeof v === "string"),
+            ) as Record<string, string>,
+        ),
+      ),
+    }),
+  ),
+  workspaceError: str,
+  clientId: str,
+  readonly: bool,
+  replayMode: lax(z.enum(["instant", "drip"])),
+  dripSpeed: lax(z.number().positive()),
+  historyLimit: lax(z.number().finite().nonnegative()),
+  toolContent: lax(z.enum(["inline", "references"])),
+  detachStatus: lax(z.literal("detached")),
+  title: str,
+  agentArgs: lax(z.array(z.string())),
+  transformers: lax(z.array(z.string())),
+  resume: lax(z.lazy(() => SessionResumeHints)),
+  model: str,
+  currentModel: str,
+  currentMode: str,
+  currentUsage: lax(z.lazy(() => SessionListUsage)),
+  turnStartedAt: lax(z.number().positive()),
+  // 0 is how the daemon says "nothing armed", which clears a stale clock.
+  armedTasks: lax(z.number().nonnegative()),
+  armedSince: lax(z.number().positive()),
+  // Stays when empty: empty and absent mean different things.
+  armedTaskList: lax(
+    items(
+      fields({
+        label: z.string(),
+        since: z.number(),
+        taskId: str,
+        taskType: str,
+        toolCallId: str,
+        endUnobservable: onlyTrue,
+      }),
+    ),
+  ),
+  availableCommands: nonEmptyItems(fields({ ...named, name: z.string() })),
+  prompt: lax(
+    fields({
+      queueing: bool,
+      cancelling: bool,
+      updating: bool,
+      amending: bool,
+      pipelining: bool,
+    }),
+  ),
+  agents: lax(fields({ list: bool, installProgress: bool })),
+  mcpStdin: bool,
+  interactive: bool,
+  elicitationForms: bool,
+  ancillary: bool,
+  agentContext: str,
+  salvaged: lax(
+    z.object({ reason: z.string(), supersededMessageId: z.string() }),
+  ),
+  queue: nonEmptyItems(
+    z.object({
+      messageId: z.string(),
+      originator: fields({ clientId: z.string(), name: str, version: str }),
+      prompt: z.array(z.unknown()),
+      position: z.number(),
+      enqueuedAt: z.number(),
+    }),
+  ),
+  availableModes: nonEmptyItems(fields({ ...named, id: z.string() })),
+  availableModels: nonEmptyItems(fields({ ...named, modelId: z.string() })),
+  status: lax(z.enum(["warm", "cold"])),
+  busy: bool,
+  awaitingInput: bool,
+  attachedClients: num,
+  resurrected: bool,
+  importedFromMachine: str,
+  importedFromUpstreamSessionId: str,
+  parentSessionId: str,
+  forkedFromSessionId: str,
+  forkedFromMessageId: str,
+  side: lax(z.lazy(() => SideInfoSchema)),
+  originatingClient: lax(fields({ name: z.string(), version: str })),
+  agentCapabilities: z.unknown(),
+  // An explicit empty map is kept: callers use it to clear the persisted env.
+  env: lax(z.record(z.string().min(1), z.string())),
+});
 
 export function extractHydraMeta(
   meta: Record<string, unknown> | undefined,
 ): HydraMeta {
-  if (!meta) {
-    return {};
-  }
-  const namespaced = meta[HYDRA_META_KEY];
-  if (!namespaced || typeof namespaced !== "object" || Array.isArray(namespaced)) {
-    return {};
-  }
-  const obj = namespaced as Record<string, unknown>;
-  const out: HydraMeta = {};
-  if (typeof obj.upstreamSessionId === "string") {
-    out.upstreamSessionId = obj.upstreamSessionId;
-  }
-  if (typeof obj.agentId === "string") {
-    out.agentId = obj.agentId;
-  }
-  if (typeof obj.cwd === "string") {
-    out.cwd = obj.cwd;
-  }
-  // Parse field-by-field rather than casting the object through. A
-  // malformed workspace block must degrade to "no isolation requested"
-  // (fail-open) rather than reaching the provider as junk, and
-  // `required` in particular must never be truthy-by-accident: it
-  // controls whether session/new fails.
-  if (obj.workspace !== null && typeof obj.workspace === "object" && !Array.isArray(obj.workspace)) {
-    const w = obj.workspace as Record<string, unknown>;
-    const req: WorkspaceRequestMeta = {};
-    if (typeof w.label === "string") {
-      req.label = w.label;
-    }
-    if (typeof w.from === "string") {
-      req.from = w.from;
-    }
-    if (typeof w.ref === "string" && w.ref.length > 0) {
-      req.ref = w.ref;
-    }
-    if (w.required === true) {
-      req.required = true;
-    }
-    // Same posture as `required`: only an exact `true` enables it, so a
-    // truthy-ish value cannot accidentally turn a create into an adopt.
-    if (w.adopt === true) {
-      req.adopt = true;
-    }
-    if (typeof w.provider === "string") {
-      req.provider = w.provider;
-    }
-    out.workspace = req;
-  }
-  // The RESPONSE-side counterpart, and a different shape from the
-  // request above: `workspace` asks for isolation, `workspaceInfo`
-  // describes one that exists.
-  //
-  // All four fields are required together, and a block missing any of
-  // them is dropped whole rather than passed on partially: every reader
-  // uses `sourceCwd` to name the project that `path` alone cannot, so a
-  // half-populated binding would render worse than none.
-  if (
-    obj.workspaceInfo !== null &&
-    typeof obj.workspaceInfo === "object" &&
-    !Array.isArray(obj.workspaceInfo)
-  ) {
-    const w = obj.workspaceInfo as Record<string, unknown>;
-    if (
-      typeof w.path === "string" &&
-      typeof w.sourceCwd === "string" &&
-      typeof w.label === "string" &&
-      typeof w.provider === "string"
-    ) {
-      const info: WorkspaceInfoMeta = {
-        path: w.path,
-        sourceCwd: w.sourceCwd,
-        label: w.label,
-        provider: w.provider,
-      };
-      if (typeof w.snapshot === "string") {
-        info.snapshot = w.snapshot;
-      }
-      // Provider-specific and optional by contract: a copy-provider
-      // workspace has no branch at all.
-      if (w.vcs !== null && typeof w.vcs === "object" && !Array.isArray(w.vcs)) {
-        const vcs: Record<string, string> = {};
-        for (const [k, v] of Object.entries(w.vcs as Record<string, unknown>)) {
-          if (typeof v === "string") {
-            vcs[k] = v;
-          }
-        }
-        info.vcs = vcs;
-      }
-      out.workspaceInfo = info;
-    }
-  }
-  if (typeof obj.workspaceError === "string") {
-    out.workspaceError = obj.workspaceError;
-  }
-  if (typeof obj.clientId === "string") {
-    out.clientId = obj.clientId;
-  }
-  if (typeof obj.readonly === "boolean") {
-    out.readonly = obj.readonly;
-  }
-  if (obj.replayMode === "instant" || obj.replayMode === "drip") {
-    out.replayMode = obj.replayMode;
-  }
-  if (typeof obj.dripSpeed === "number" && obj.dripSpeed > 0) {
-    out.dripSpeed = obj.dripSpeed;
-  }
-  if (typeof obj.historyLimit === "number" && Number.isFinite(obj.historyLimit) && obj.historyLimit >= 0) {
-    out.historyLimit = obj.historyLimit;
-  }
-  if (obj.toolContent === "inline" || obj.toolContent === "references") {
-    out.toolContent = obj.toolContent;
-  }
-  if (obj.detachStatus === "detached") {
-    out.detachStatus = obj.detachStatus;
-  }
-  if (typeof obj.title === "string") {
-    out.title = obj.title;
-  }
-  if (Array.isArray(obj.agentArgs) && obj.agentArgs.every((a) => typeof a === "string")) {
-    out.agentArgs = obj.agentArgs as string[];
-  }
-  if (Array.isArray(obj.transformers) && obj.transformers.every((t) => typeof t === "string")) {
-    out.transformers = obj.transformers as string[];
-  }
-  if (obj.resume) {
-    const parsed = SessionResumeHints.safeParse(obj.resume);
-    if (parsed.success) {
-      out.resume = parsed.data;
-    }
-  }
-  if (typeof obj.model === "string") {
-    out.model = obj.model;
-  }
-  if (typeof obj.currentModel === "string") {
-    out.currentModel = obj.currentModel;
-  }
-  if (typeof obj.currentMode === "string") {
-    out.currentMode = obj.currentMode;
-  }
-  if (obj.currentUsage) {
-    const parsed = SessionListUsage.safeParse(obj.currentUsage);
-    if (parsed.success) {
-      out.currentUsage = parsed.data;
-    }
-  }
-  if (typeof obj.turnStartedAt === "number" && obj.turnStartedAt > 0) {
-    out.turnStartedAt = obj.turnStartedAt;
-  }
-  // 0 is a real value here, so the guard is >= 0 rather than > 0: it is how
-  // the daemon says "nothing armed", which is what clears a stale clock.
-  if (typeof obj.armedTasks === "number" && obj.armedTasks >= 0) {
-    out.armedTasks = obj.armedTasks;
-  }
-  if (typeof obj.armedSince === "number" && obj.armedSince > 0) {
-    out.armedSince = obj.armedSince;
-  }
-  // An empty array survives this branch and is assigned, because empty and
-  // absent mean different things (see the field doc). Entries missing the
-  // two required fields are dropped individually rather than voiding the
-  // whole list: a partial list still beats falling back to a bare count.
-  if (Array.isArray(obj.armedTaskList)) {
-    const armed: HydraArmedTask[] = [];
-    for (const raw of obj.armedTaskList) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        continue;
-      }
-      const t = raw as Record<string, unknown>;
-      if (typeof t.label !== "string" || typeof t.since !== "number") {
-        continue;
-      }
-      armed.push({
-        label: t.label,
-        since: t.since,
-        ...(typeof t.taskId === "string" ? { taskId: t.taskId } : {}),
-        ...(typeof t.taskType === "string" ? { taskType: t.taskType } : {}),
-        ...(typeof t.toolCallId === "string" ? { toolCallId: t.toolCallId } : {}),
-        ...(t.endUnobservable === true ? { endUnobservable: true as const } : {}),
-      });
-    }
-    out.armedTaskList = armed;
-  }
-  if (Array.isArray(obj.availableCommands)) {
-    const cmds: HydraAdvertisedCommand[] = [];
-    for (const raw of obj.availableCommands) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        continue;
-      }
-      const c = raw as Record<string, unknown>;
-      if (typeof c.name !== "string") {
-        continue;
-      }
-      const cmd: HydraAdvertisedCommand = { name: c.name };
-      if (typeof c.description === "string") {
-        cmd.description = c.description;
-      }
-      cmds.push(cmd);
-    }
-    if (cmds.length > 0) {
-      out.availableCommands = cmds;
-    }
-  }
-  if (obj.prompt && typeof obj.prompt === "object" && !Array.isArray(obj.prompt)) {
-    const p = obj.prompt as Record<string, unknown>;
-    const caps: HydraPromptCapabilities = {};
-    if (typeof p.queueing === "boolean") caps.queueing = p.queueing;
-    if (typeof p.cancelling === "boolean") caps.cancelling = p.cancelling;
-    if (typeof p.updating === "boolean") caps.updating = p.updating;
-    if (typeof p.amending === "boolean") caps.amending = p.amending;
-    if (typeof p.pipelining === "boolean") caps.pipelining = p.pipelining;
-    out.prompt = caps;
-  }
-  if (obj.agents && typeof obj.agents === "object" && !Array.isArray(obj.agents)) {
-    const a = obj.agents as Record<string, unknown>;
-    const caps: HydraAgentCapabilities = {};
-    if (typeof a.list === "boolean") caps.list = a.list;
-    if (typeof a.installProgress === "boolean") caps.installProgress = a.installProgress;
-    out.agents = caps;
-  }
-  if (typeof obj.mcpStdin === "boolean") {
-    out.mcpStdin = obj.mcpStdin;
-  }
-  if (typeof obj.interactive === "boolean") {
-    out.interactive = obj.interactive;
-  }
-  if (typeof obj.elicitationForms === "boolean") {
-    out.elicitationForms = obj.elicitationForms;
-  }
-  if (typeof obj.ancillary === "boolean") {
-    out.ancillary = obj.ancillary;
-  }
-  if (typeof obj.agentContext === "string") {
-    out.agentContext = obj.agentContext;
-  }
-  if (obj.salvaged && typeof obj.salvaged === "object" && !Array.isArray(obj.salvaged)) {
-    const s = obj.salvaged as Record<string, unknown>;
-    if (typeof s.reason === "string" && typeof s.supersededMessageId === "string") {
-      out.salvaged = {
-        reason: s.reason,
-        supersededMessageId: s.supersededMessageId,
-      };
-    }
-  }
-  if (Array.isArray(obj.queue)) {
-    const entries: PromptQueueEntry[] = [];
-    for (const raw of obj.queue) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        continue;
-      }
-      const r = raw as Record<string, unknown>;
-      const orig = r.originator as Record<string, unknown> | undefined;
-      if (
-        typeof r.messageId !== "string" ||
-        !orig ||
-        typeof orig.clientId !== "string" ||
-        !Array.isArray(r.prompt) ||
-        typeof r.position !== "number" ||
-        typeof r.enqueuedAt !== "number"
-      ) {
-        continue;
-      }
-      const originator: PromptOriginator = { clientId: orig.clientId };
-      if (typeof orig.name === "string") originator.name = orig.name;
-      if (typeof orig.version === "string") originator.version = orig.version;
-      entries.push({
-        messageId: r.messageId,
-        originator,
-        prompt: r.prompt as unknown[],
-        position: r.position,
-        enqueuedAt: r.enqueuedAt,
-      });
-    }
-    if (entries.length > 0) {
-      out.queue = entries;
-    }
-  }
-  if (Array.isArray(obj.availableModes)) {
-    const modes: HydraAdvertisedMode[] = [];
-    for (const raw of obj.availableModes) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        continue;
-      }
-      const m = raw as Record<string, unknown>;
-      if (typeof m.id !== "string") {
-        continue;
-      }
-      const mode: HydraAdvertisedMode = { id: m.id };
-      if (typeof m.name === "string") {
-        mode.name = m.name;
-      }
-      if (typeof m.description === "string") {
-        mode.description = m.description;
-      }
-      modes.push(mode);
-    }
-    if (modes.length > 0) {
-      out.availableModes = modes;
-    }
-  }
-  if (Array.isArray(obj.availableModels)) {
-    const models: HydraAdvertisedModel[] = [];
-    for (const raw of obj.availableModels) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        continue;
-      }
-      const m = raw as Record<string, unknown>;
-      if (typeof m.modelId !== "string") {
-        continue;
-      }
-      const model: HydraAdvertisedModel = { modelId: m.modelId };
-      if (typeof m.name === "string") {
-        model.name = m.name;
-      }
-      if (typeof m.description === "string") {
-        model.description = m.description;
-      }
-      models.push(model);
-    }
-    if (models.length > 0) {
-      out.availableModels = models;
-    }
-  }
-  if (obj.status === "warm" || obj.status === "cold") {
-    out.status = obj.status;
-  }
-  if (typeof obj.busy === "boolean") {
-    out.busy = obj.busy;
-  }
-  if (typeof obj.awaitingInput === "boolean") {
-    out.awaitingInput = obj.awaitingInput;
-  }
-  if (typeof obj.attachedClients === "number") {
-    out.attachedClients = obj.attachedClients;
-  }
-  if (typeof obj.resurrected === "boolean") {
-    out.resurrected = obj.resurrected;
-  }
-  if (typeof obj.importedFromMachine === "string") {
-    out.importedFromMachine = obj.importedFromMachine;
-  }
-  if (typeof obj.importedFromUpstreamSessionId === "string") {
-    out.importedFromUpstreamSessionId = obj.importedFromUpstreamSessionId;
-  }
-  if (typeof obj.parentSessionId === "string") {
-    out.parentSessionId = obj.parentSessionId;
-  }
-  if (typeof obj.forkedFromSessionId === "string") {
-    out.forkedFromSessionId = obj.forkedFromSessionId;
-  }
-  if (typeof obj.forkedFromMessageId === "string") {
-    out.forkedFromMessageId = obj.forkedFromMessageId;
-  }
-  const side = SideInfoSchema.safeParse(obj.side);
-  if (side.success) {
-    out.side = side.data;
-  }
-  if (
-    obj.originatingClient &&
-    typeof obj.originatingClient === "object" &&
-    !Array.isArray(obj.originatingClient) &&
-    typeof (obj.originatingClient as Record<string, unknown>).name === "string"
-  ) {
-    const oc = obj.originatingClient as Record<string, unknown>;
-    out.originatingClient = {
-      name: oc.name as string,
-      ...(typeof oc.version === "string" ? { version: oc.version } : {}),
-    };
-  }
-  if (obj.agentCapabilities !== undefined) {
-    out.agentCapabilities = obj.agentCapabilities;
-  }
-  if (obj.env !== undefined) {
-    const parsedEnv = parseForwardedEnv(obj.env);
-    if (parsedEnv !== undefined) {
-      out.env = parsedEnv;
-    }
-  }
-  return out;
+  const parsed = HydraMetaSchema.safeParse(meta?.[HYDRA_META_KEY]);
+  return parsed.success ? parsed.data : {};
 }
 
 // Stamp notification params with the daemon-side wall clock at which the
