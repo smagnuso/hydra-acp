@@ -33,16 +33,12 @@ import {
 } from "../../core/listen-scope.js";
 import { flagBool } from "../parse-args.js";
 import { runDaemonRestart } from "./daemon.js";
+import { die } from "../die.js";
 
 const EXPIRY_WARN_DAYS = 14;
 
 const USAGE =
   "usage: hydra-acp daemon listen [local|tailnet|all] [--public-host <name>] [--yes] [--no-restart]\n";
-
-function fail(msg: string, code = 1): never {
-  process.stderr.write(`${msg}\n`);
-  process.exit(code);
-}
 
 export async function runDaemonListen(
   scopeArg: string | undefined,
@@ -53,7 +49,7 @@ export async function runDaemonListen(
     return;
   }
   if (!isListenScope(scopeArg)) {
-    fail(`Unknown scope '${scopeArg}'. Expected one of: ${LISTEN_SCOPES.join(", ")}.\n${USAGE}`, 2);
+    die(`Unknown scope '${scopeArg}'. Expected one of: ${LISTEN_SCOPES.join(", ")}.\n${USAGE}`, 2);
   }
   const publicHostFlag = typeof flags["public-host"] === "string" ? flags["public-host"] : undefined;
   const settings = await settingsForScope(scopeArg, {
@@ -68,7 +64,7 @@ export async function runDaemonListen(
   try {
     await updateRawConfig((raw) => applyListenScope(raw, settings));
   } catch (err) {
-    fail(`Couldn't update ${paths.config()}: ${(err as Error).message}`);
+    die(`Couldn't update ${paths.config()}: ${(err as Error).message}`);
   }
   process.stdout.write(describeWrite(scopeArg, settings));
 
@@ -90,13 +86,13 @@ async function settingsForScope(
   if (scope === "tailnet") {
     const status = tailscaleStatus();
     if (status.kind === "not-installed") {
-      fail(
+      die(
         "tailscale not found on PATH. Install it (https://tailscale.com/download), " +
           "or use `hydra-acp daemon listen all` for a self-signed cert on every interface.",
       );
     }
     if (status.kind === "error") {
-      fail(status.message);
+      die(status.message);
     }
     process.stdout.write(`Tailnet: ${status.dnsName} (${status.ip})\n`);
     process.stdout.write("Requesting cert from Tailscale (network call, can take a few seconds)...\n");
@@ -113,13 +109,13 @@ async function settingsForScope(
       },
     });
     if (minted.kind === "certs-unavailable") {
-      fail(CERTS_UNAVAILABLE_MESSAGE);
+      die(CERTS_UNAVAILABLE_MESSAGE);
     }
     if (minted.kind === "declined-sudo") {
-      fail("Run `sudo tailscale set --operator=$(whoami)`, then re-run this command.");
+      die("Run `sudo tailscale set --operator=$(whoami)`, then re-run this command.");
     }
     if (minted.kind === "error") {
-      fail(minted.message);
+      die(minted.message);
     }
     if (minted.chownFailed) {
       process.stderr.write(
@@ -136,7 +132,7 @@ async function settingsForScope(
       "On a tailnet, `hydra-acp daemon listen tailnet` is narrower and gets a CA-signed cert.\n",
   );
   if (!opts.yes && !(await promptYesNo("Continue? [y/N]: "))) {
-    fail("Aborted.");
+    die("Aborted.");
   }
   // Every client that ran `remote add` pinned this cert's fingerprint, so a
   // re-run must not replace a cert that is still good.
@@ -151,10 +147,10 @@ async function settingsForScope(
     keyPath: tls.key,
   });
   if (minted.kind === "no-openssl") {
-    fail("openssl not found on PATH; it's needed to generate a self-signed cert.");
+    die("openssl not found on PATH; it's needed to generate a self-signed cert.");
   }
   if (minted.kind === "error") {
-    fail(minted.message);
+    die(minted.message);
   }
   return { host: "0.0.0.0", tls, publicHost: opts.publicHost };
 }
@@ -191,11 +187,11 @@ async function promptInitialPassword(): Promise<void> {
   process.stdout.write("Remote clients log in with a master password, and none is set yet.\n");
   const next = await promptPassword("New password: ");
   if (next.length === 0) {
-    fail("Password must not be empty.", 2);
+    die("Password must not be empty.", 2);
   }
   const confirm = await promptPassword("Confirm new password: ");
   if (next !== confirm) {
-    fail("Passwords did not match.");
+    die("Passwords did not match.");
   }
   await setPassword(next);
   process.stdout.write("Password set.\n");

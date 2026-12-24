@@ -33,6 +33,7 @@ import {
   makeSessionPathDisplay,
   type SessionPathContext,
 } from "../session-path-display.js";
+import { die } from "../die.js";
 
 export interface SessionsDiffOptions {
   json?: boolean;
@@ -52,10 +53,7 @@ export async function runSessionsDiff(
   opts: SessionsDiffOptions = {},
 ): Promise<void> {
   if (!id) {
-    process.stderr.write(
-      "Usage: hydra-acp session diff <session-id> [--json] [--no-color]\n",
-    );
-    process.exit(2);
+    die("Usage: hydra-acp session diff <session-id> [--json] [--no-color]", 2);
   }
   // Prefer the daemon's /diff endpoint (single fetch, server-side
   // aggregation). Fall back to /export + local aggregate only when the
@@ -93,16 +91,12 @@ export async function runSessionsDiff(
     try {
       bundle = decodeBundle(raw);
     } catch (err) {
-      process.stderr.write(
-        `Failed to decode session bundle: ${(err as Error).message}\n`,
-      );
-      process.exit(1);
+      die(`Failed to decode session bundle: ${(err as Error).message}`);
     }
     const rawFiles = aggregateFileEdits(bundle.history);
     files = opts.fold === true ? foldForDisplay(rawFiles, { fold: true, steps: true }) : rawFiles;
   } else {
-    process.stderr.write(`Daemon returned HTTP ${diffRes.status}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${diffRes.status}`);
   }
   if (opts.json) {
     process.stdout.write(JSON.stringify(files, null, 2) + "\n");

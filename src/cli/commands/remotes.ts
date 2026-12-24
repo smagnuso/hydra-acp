@@ -8,6 +8,8 @@ import {
 import { formatFingerprint } from "../../core/tls-trust.js";
 import { daemonFetch } from "./_shared.js";
 import { resolveOption } from "../parse-args.js";
+import { formatTable } from "../table.js";
+import { die } from "../die.js";
 
 interface PeerSummary {
   name: string;
@@ -42,8 +44,7 @@ export async function runRemoteAdd(
   flags: Record<string, string | boolean>,
 ): Promise<void> {
   if (!first) {
-    process.stderr.write("Usage: hydra remote add [<name>] <host[:port]>\n");
-    process.exit(2);
+    die("Usage: hydra remote add [<name>] <host[:port]>", 2);
   }
   const name = second === undefined ? undefined : first;
   const hostArg = second ?? first;
@@ -51,8 +52,7 @@ export async function runRemoteAdd(
   try {
     target = parseHostArg(hostArg);
   } catch (err) {
-    process.stderr.write(`${(err as Error).message}\n`);
-    process.exit(2);
+    die((err as Error).message, 2);
   }
   // TOFU, same as the human hydra:// login path (resolveRemoteTarget)
   // — probe BEFORE asking for a password so credentials never cross an
@@ -77,10 +77,7 @@ export async function runRemoteAdd(
 
     const probe = await defaultTlsHandshake(target.host, target.port);
     if (probe.kind === "error") {
-      process.stderr.write(
-        `Could not connect to ${target.host}:${target.port} for TLS handshake: ${probe.message}\n`,
-      );
-      process.exit(1);
+      die(`Could not connect to ${target.host}:${target.port} for TLS handshake: ${probe.message}`);
     }
     if (probe.kind === "untrusted") {
       if (previousPin === probe.fingerprint) {
@@ -110,8 +107,7 @@ export async function runRemoteAdd(
           `Trust this certificate for ${target.host}:${target.port}? [y/N]: `,
         );
         if (!ok) {
-          process.stderr.write("Aborted: certificate not trusted.\n");
-          process.exit(1);
+          die("Aborted: certificate not trusted.");
         }
         pinnedFingerprint = probe.fingerprint;
       }
@@ -127,8 +123,7 @@ export async function runRemoteAdd(
     `Password for ${target.host}:${target.port}: `,
   );
   if (password.length === 0) {
-    process.stderr.write("Password is required to add a remote.\n");
-    process.exit(2);
+    die("Password is required to add a remote.", 2);
   }
 
   const res = await daemonFetch("/v1/remotes", {
@@ -150,8 +145,7 @@ export async function runRemoteAdd(
     return;
   }
   const body = res.body as { error?: string };
-  process.stderr.write(`${body.error ?? `HTTP ${res.status}`}\n`);
-  process.exit(1);
+  die(body.error ?? `HTTP ${res.status}`);
 }
 
 export async function runRemoteList(): Promise<void> {
@@ -161,16 +155,6 @@ export async function runRemoteList(): Promise<void> {
     process.stdout.write("No remotes configured.\n");
     return;
   }
-  const header = {
-    name: "NAME",
-    host: "HOST",
-    status: "STATUS",
-    version: "VERSION",
-    os: "OS",
-    label: "LABEL",
-    addedAt: "ADDED",
-    expiresAt: "EXPIRES",
-  };
   const rows = body.remotes.map((r) => ({
     name: r.name,
     host: `${r.host}:${r.port}`,
@@ -183,36 +167,17 @@ export async function runRemoteList(): Promise<void> {
     addedAt: r.addedAt,
     expiresAt: r.expiresAt,
   }));
-  const widths = {
-    name: maxLen(header.name, rows.map((r) => r.name)),
-    host: maxLen(header.host, rows.map((r) => r.host)),
-    status: maxLen(header.status, rows.map((r) => r.status)),
-    version: maxLen(header.version, rows.map((r) => r.version)),
-    os: maxLen(header.os, rows.map((r) => r.os)),
-    label: maxLen(header.label, rows.map((r) => r.label)),
-    addedAt: maxLen(header.addedAt, rows.map((r) => r.addedAt)),
-  };
-  const fmt = (r: typeof header): string =>
-    [
-      r.name.padEnd(widths.name),
-      r.host.padEnd(widths.host),
-      r.status.padEnd(widths.status),
-      r.version.padEnd(widths.version),
-      r.os.padEnd(widths.os),
-      r.label.padEnd(widths.label),
-      r.addedAt.padEnd(widths.addedAt),
-      r.expiresAt,
-    ].join("  ");
-  process.stdout.write(fmt(header) + "\n");
-  for (const r of rows) {
-    process.stdout.write(fmt(r) + "\n");
-  }
+  process.stdout.write(
+    formatTable([
+      ["NAME", "HOST", "STATUS", "VERSION", "OS", "LABEL", "ADDED", "EXPIRES"],
+      ...rows.map((r) => Object.values(r)),
+    ]),
+  );
 }
 
 export async function runRemoteRemove(name: string | undefined): Promise<void> {
   if (!name) {
-    process.stderr.write("Usage: hydra remote remove <name>\n");
-    process.exit(2);
+    die("Usage: hydra remote remove <name>", 2);
   }
   const res = await daemonFetch(`/v1/remotes/${encodeURIComponent(name)}`, {
     method: "DELETE",
@@ -222,19 +187,7 @@ export async function runRemoteRemove(name: string | undefined): Promise<void> {
     return;
   }
   if (res.status === 404) {
-    process.stderr.write(`No remote named ${name}\n`);
-    process.exit(1);
+    die(`No remote named ${name}`);
   }
-  process.stderr.write(`Daemon returned HTTP ${res.status}\n`);
-  process.exit(1);
-}
-
-function maxLen(headerCell: string, values: string[]): number {
-  let max = headerCell.length;
-  for (const v of values) {
-    if (v.length > max) {
-      max = v.length;
-    }
-  }
-  return max;
+  die(`Daemon returned HTTP ${res.status}`);
 }

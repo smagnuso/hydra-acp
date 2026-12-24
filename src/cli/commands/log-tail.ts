@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import { resolveRollingLogPath } from "../../core/rolling-log.js";
+import { die } from "../die.js";
 
 interface LogTailOptions {
   tail: number;
@@ -23,9 +24,7 @@ export async function runLogTail(
   } catch (err) {
     const e = err as NodeJS.ErrnoException;
     if (e.code === "ENOENT") {
-      process.stderr.write(`${notFoundMessage} (${logPath})\n`);
-      process.exit(1);
-      return;
+      return die(`${notFoundMessage} (${logPath})`);
     }
     throw err;
   }
@@ -163,8 +162,7 @@ function parseLogTailFlags(argv: string[]): LogTailOptions {
       const v = argv[i + 1];
       const n = Number.parseInt(v ?? "", 10);
       if (!Number.isInteger(n) || n < 0) {
-        process.stderr.write(`Invalid --tail value: ${v}\n`);
-        process.exit(2);
+        die(`Invalid --tail value: ${v}`, 2);
       }
       tail = n;
       i += 2;
@@ -175,8 +173,7 @@ function parseLogTailFlags(argv: string[]): LogTailOptions {
       i += 1;
       continue;
     }
-    process.stderr.write(`Unknown flag: ${tok}\n`);
-    process.exit(2);
+    die(`Unknown flag: ${tok}`, 2);
     return { tail: 50, follow: false };
   }
   return { tail, follow };

@@ -18,6 +18,8 @@ import {
   parseAddFlags,
   readRawConfig,
 } from "./_shared.js";
+import { formatTable } from "../table.js";
+import { die } from "../die.js";
 
 interface AgentSummary {
   id: string;
@@ -51,37 +53,12 @@ export async function runAgentsList(): Promise<void> {
     installed: a.installed,
     description: a.description ?? "",
   }));
-  const header = {
-    id: "ID",
-    name: "NAME",
-    version: "VERSION",
-    source: "SOURCE",
-    distributions: "DIST",
-    installed: "INSTALLED",
-    description: "DESCRIPTION",
-  };
-  const widths = {
-    id: maxLen(header.id, rows.map((r) => r.id)),
-    name: maxLen(header.name, rows.map((r) => r.name)),
-    version: maxLen(header.version, rows.map((r) => r.version)),
-    source: maxLen(header.source, rows.map((r) => r.source)),
-    distributions: maxLen(header.distributions, rows.map((r) => r.distributions)),
-    installed: maxLen(header.installed, rows.map((r) => r.installed)),
-  };
-  const fmt = (r: typeof header): string =>
-    [
-      r.id.padEnd(widths.id),
-      r.name.padEnd(widths.name),
-      r.version.padEnd(widths.version),
-      r.source.padEnd(widths.source),
-      r.distributions.padEnd(widths.distributions),
-      r.installed.padEnd(widths.installed),
-      r.description,
-    ].join("  ");
-  process.stdout.write(fmt(header) + "\n");
-  for (const r of rows) {
-    process.stdout.write(fmt(r) + "\n");
-  }
+  process.stdout.write(
+    formatTable([
+      ["ID", "NAME", "VERSION", "SOURCE", "DIST", "INSTALLED", "DESCRIPTION"],
+      ...rows.map((r) => Object.values(r)),
+    ]),
+  );
   const syncSuffix =
     body.fetchedAt !== undefined
       ? ` (synced ${formatRelative(body.fetchedAt)})`
@@ -156,10 +133,7 @@ export async function assertKnownAgent(agentId: string): Promise<void> {
   if (canonicalAgentId(agentId, known) !== undefined) {
     return;
   }
-  process.stderr.write(
-    `hydra-acp: unknown agent '${agentId}'. Run 'hydra-acp agent list' to see available agents.\n`,
-  );
-  process.exit(2);
+  die(`hydra-acp: unknown agent '${agentId}'. Run 'hydra-acp agent list' to see available agents.`, 2);
 }
 
 // Resolve a user-typed agent id to its canonical registry id using the
@@ -193,16 +167,10 @@ export async function resolveAgentIdOrExit(
   if (lc.length > 0) {
     const prefixHits = known.filter((id) => id.toLowerCase().startsWith(lc));
     if (prefixHits.length > 1) {
-      process.stderr.write(
-        `${commandLabel}: '${agentId}' is ambiguous (matches ${prefixHits.join(", ")}).\n`,
-      );
-      process.exit(2);
+      die(`${commandLabel}: '${agentId}' is ambiguous (matches ${prefixHits.join(", ")}).`, 2);
     }
   }
-  process.stderr.write(
-    `${commandLabel}: unknown agent '${agentId}'. Run 'hydra-acp agent list' to see available agents.\n`,
-  );
-  process.exit(2);
+  die(`${commandLabel}: unknown agent '${agentId}'. Run 'hydra-acp agent list' to see available agents.`, 2);
 }
 
 interface SyncedSession {
@@ -218,9 +186,7 @@ export async function runAgentsInstall(
   agentId: string | undefined,
 ): Promise<void> {
   if (!agentId) {
-    process.stderr.write("Usage: hydra-acp agent install <agent-id>\n");
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent install <agent-id>", 2);
   }
   const canonical = await resolveAgentIdOrExit(agentId, "hydra agent install");
   process.stdout.write(`Installing ${canonical}…\n`);
@@ -257,9 +223,7 @@ export async function runAgentsInstall(
 
 export async function runAgentsSync(agentId: string | undefined): Promise<void> {
   if (!agentId) {
-    process.stderr.write("Usage: hydra-acp agent sync <agent-id>\n");
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent sync <agent-id>", 2);
   }
   const canonical = await resolveAgentIdOrExit(agentId, "hydra agent sync");
   const res = await daemonFetch(
@@ -285,23 +249,12 @@ export async function runAgentsSync(agentId: string | undefined): Promise<void> 
     cwd: s.cwd,
     title: s.title ?? "-",
   }));
-  const header = { id: "ID", upstream: "UPSTREAM", cwd: "CWD", title: "TITLE" };
-  const widths = {
-    id: maxLen(header.id, rows.map((r) => r.id)),
-    upstream: maxLen(header.upstream, rows.map((r) => r.upstream)),
-    cwd: maxLen(header.cwd, rows.map((r) => r.cwd)),
-  };
-  const fmt = (r: typeof header): string =>
-    [
-      r.id.padEnd(widths.id),
-      r.upstream.padEnd(widths.upstream),
-      r.cwd.padEnd(widths.cwd),
-      r.title,
-    ].join("  ");
-  process.stdout.write(fmt(header) + "\n");
-  for (const r of rows) {
-    process.stdout.write(fmt(r) + "\n");
-  }
+  process.stdout.write(
+    formatTable([
+      ["ID", "UPSTREAM", "CWD", "TITLE"],
+      ...rows.map((r) => Object.values(r)),
+    ]),
+  );
   process.stdout.write(
     `\nSynced ${body.synced.length} session(s); skipped ${body.skipped} already tracked.\n`,
   );
@@ -312,11 +265,7 @@ export async function runAgentsLogs(
   rest: string[],
 ): Promise<void> {
   if (!agentId) {
-    process.stderr.write(
-      "Usage: hydra-acp agent log <id> [--tail N] [--follow]\n",
-    );
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent log <id> [--tail N] [--follow]", 2);
   }
   const logPath = paths.agentLogFile(agentId);
   await runLogTail(logPath, rest, "No log file (agent never ran?)");
@@ -362,17 +311,9 @@ export async function runAgentsSet(
     if (prefixHits.length === 1) {
       agentId = prefixHits[0]!;
     } else if (prefixHits.length > 1) {
-      process.stderr.write(
-        `hydra agent set: '${agentId}' is ambiguous (matches ${prefixHits.join(", ")}).\n`,
-      );
-      process.exit(1);
-      return;
+      return die(`hydra agent set: '${agentId}' is ambiguous (matches ${prefixHits.join(", ")}).`);
     } else {
-      process.stderr.write(
-        `hydra agent set: '${agentId}' is not in the registry or config.agents. Known ids: ${known.join(", ")}\n`,
-      );
-      process.exit(1);
-      return;
+      return die(`hydra agent set: '${agentId}' is not in the registry or config.agents. Known ids: ${known.join(", ")}`);
     }
   }
 
@@ -383,11 +324,7 @@ export async function runAgentsSet(
   // `hydra agent set <agent>` with neither.
   if (configId !== undefined) {
     if (value === undefined) {
-      process.stderr.write(
-        `hydra agent set: '${configId}' needs a value, e.g. hydra agent set ${agentId} ${configId} <value>\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`hydra agent set: '${configId}' needs a value, e.g. hydra agent set ${agentId} ${configId} <value>`, 2);
     }
     await setSessionDefaultForAgent(agentId, configId, value);
   } else {
@@ -476,11 +413,7 @@ export async function runAgentsPin(
   packageSpec: string | undefined,
 ): Promise<void> {
   if (!agentId) {
-    process.stderr.write(
-      "Usage: hydra-acp agent pin <id> [packageSpec]   (omit packageSpec to clear)\n",
-    );
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent pin <id> [packageSpec]   (omit packageSpec to clear)", 2);
   }
   await setAgentOverride(agentId, packageSpec);
   if (packageSpec === undefined) {
@@ -532,29 +465,17 @@ export async function runAgentsAdd(
   argv: string[],
 ): Promise<void> {
   if (!agentId) {
-    process.stderr.write(
-      "Usage: hydra-acp agent add <id> [--extends BASE] [--command CMD] [--args A,B,C] [--env K=V]...\n",
-    );
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent add <id> [--extends BASE] [--command CMD] [--args A,B,C] [--env K=V]...", 2);
   }
   if (!/^[A-Za-z0-9._-]+$/.test(agentId)) {
-    process.stderr.write(
-      `Invalid agent id '${agentId}': must match [A-Za-z0-9._-]+\n`,
-    );
-    process.exit(2);
-    return;
+    return die(`Invalid agent id '${agentId}': must match [A-Za-z0-9._-]+`, 2);
   }
   const parsed = parseAddFlags(argv, "agent");
   const base = parsed.extendsBase;
   if (base !== undefined) {
     const cycle = await extendsCycleFrom(agentId, base);
     if (cycle) {
-      process.stderr.write(
-        `Cannot add ${agentId}: --extends ${base} would create a cycle (${cycle.join(" -> ")}).\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`Cannot add ${agentId}: --extends ${base} would create a cycle (${cycle.join(" -> ")}).`, 2);
     }
   }
   const command = parsed.command as string | undefined;
@@ -595,9 +516,7 @@ export async function runAgentsAdd(
 // `hydra agent remove <id>` — delete a local agent from config.
 export async function runAgentsRemove(agentId: string | undefined): Promise<void> {
   if (!agentId) {
-    process.stderr.write("Usage: hydra-acp agent remove <id>\n");
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent remove <id>", 2);
   }
   await setLocalAgent(agentId, undefined);
   process.stdout.write(`Removed local agent ${agentId}.\n`);
@@ -630,18 +549,12 @@ export async function runAgentsUninstall(
   agentId: string | undefined,
 ): Promise<void> {
   if (!agentId) {
-    process.stderr.write("Usage: hydra-acp agent uninstall <id>\n");
-    process.exit(2);
-    return;
+    return die("Usage: hydra-acp agent uninstall <id>", 2);
   }
   const canonical = await resolveAgentIdOrExit(agentId, "hydra agent uninstall");
   const platform = currentPlatformKey();
   if (platform === undefined) {
-    process.stderr.write(
-      "hydra agent uninstall: cannot determine current platform; nothing removed.\n",
-    );
-    process.exit(1);
-    return;
+    return die("hydra agent uninstall: cannot determine current platform; nothing removed.");
   }
   const installRoot = path.join(paths.agentsDir(), platform, canonical);
   let existed = false;
@@ -676,14 +589,4 @@ export async function runRegistryPin(pinned: boolean): Promise<void> {
   process.stdout.write(
     "Restart with `hydra-acp daemon restart` to apply.\n",
   );
-}
-
-function maxLen(headerCell: string, values: string[]): number {
-  let max = headerCell.length;
-  for (const v of values) {
-    if (v.length > max) {
-      max = v.length;
-    }
-  }
-  return max;
 }

@@ -17,6 +17,8 @@ import {
 import { stripHydraSessionPrefix } from "../../core/session.js";
 import { flagString, resolveOption } from "../parse-args.js";
 import { daemonFetch } from "./_shared.js";
+import { formatTable } from "../table.js";
+import { die } from "../die.js";
 
 type Flags = Record<string, string | boolean>;
 
@@ -27,14 +29,9 @@ const USAGE =
   "       list hides completed one-time schedules unless --all; they are removed after 3 days\n" +
   "       hydra schedule cancel <id> <run-id>\n";
 
-function fail(message: string): never {
-  process.stderr.write(`${message}\n`);
-  process.exit(2);
-}
-
 function requireId(id: string | undefined): string {
   if (!id) {
-    fail(USAGE);
+    die(USAGE, 2);
   }
   return encodeURIComponent(id);
 }
@@ -108,7 +105,7 @@ export async function runSchedules(positional: string[], flags: Flags): Promise<
     process.stdout.write(`cancelling ${second}\n`);
     return;
   }
-  fail(`Unknown schedule subcommand: ${sub}\n${USAGE}`);
+  die(`Unknown schedule subcommand: ${sub}\n${USAGE}`, 2);
 }
 
 async function runAdd(
@@ -118,7 +115,7 @@ async function runAdd(
 ): Promise<void> {
   const prompt = words.join(" ").trim();
   if (!prompt) {
-    fail(USAGE);
+    die(USAGE, 2);
   }
   const timing: TimingFlags = {};
   for (const key of TIMING_KEYS) {
@@ -131,7 +128,7 @@ async function runAdd(
   try {
     triggers = buildTriggers(timing, resolveOption(flags, "tz") ?? localTimeZone());
   } catch (err) {
-    fail((err as Error).message);
+    die((err as Error).message, 2);
   }
   const number = (name: string): number | undefined => {
     const value = resolveOption(flags, name);
@@ -143,7 +140,7 @@ async function runAdd(
   const model = resolveOption(flags, "model");
   const reuse = flags.reuse === true;
   if (reuse && sessionId) {
-    fail("--reuse is for schedules that start their own session; it cannot go with --session");
+    die("--reuse is for schedules that start their own session; it cannot go with --session", 2);
   }
   const res = await daemonFetch("/v1/schedules", {
     method: "POST",
@@ -180,7 +177,7 @@ function formatList(schedules: ScheduleView[]): string {
   if (schedules.length === 0) {
     return "Nothing scheduled\n";
   }
-  return table([
+  return formatTable([
     ["ID", "OWNER", "SESSION", "WHEN", "NEXT", "STATE", "TITLE"],
     ...schedules.map((s) => [
       shortScheduleId(s.id),
@@ -228,7 +225,7 @@ function formatRuns(runs: ScheduleRun[]): string {
   if (runs.length === 0) {
     return "no runs\n";
   }
-  return table([
+  return formatTable([
     ["RUN", "ORIGIN", "STATUS", "STARTED", "SESSION", "ERROR"],
     ...[...runs].reverse().map((r) => [
       r.id,
@@ -239,12 +236,4 @@ function formatRuns(runs: ScheduleRun[]): string {
       r.error ?? "",
     ]),
   ]);
-}
-
-function table(rows: string[][]): string {
-  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
-  return rows
-    .map((r) => r.map((cell, i) => cell.padEnd(widths[i]!)).join("  ").trimEnd())
-    .join("\n")
-    .concat("\n");
 }

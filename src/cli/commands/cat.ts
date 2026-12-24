@@ -32,6 +32,7 @@ import {
   buildTitleFromArgv,
   setHydraProcessTitle,
 } from "../../core/process-title.js";
+import { die } from "../die.js";
 
 // `hydra-acp cat` — pipe-friendly headless mode.
 //
@@ -296,11 +297,7 @@ export async function runCat(opts: CatOptions): Promise<void> {
     // say and nothing to listen to. Refuse rather than block on a TTY
     // hoping the user knows to type and hit ^D for a brand-new
     // session that has no agent yet primed to do anything.
-    process.stderr.write(
-      "hydra-acp cat: nothing to send. Pipe input on stdin, pass -p <text>, or attach to an existing session with --session.\n",
-    );
-    process.exit(2);
-    return;
+    return die("hydra-acp cat: nothing to send. Pipe input on stdin, pass -p <text>, or attach to an existing session with --session.", 2);
   }
 
   // Sandbox new sessions in an empty temp dir by default so the agent's

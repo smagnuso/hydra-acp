@@ -40,6 +40,7 @@ import {
 } from "../../core/workspace/refs.js";
 import { daemonFetch } from "./_shared.js";
 import { toRow, type SessionSummary } from "../session-row.js";
+import { formatTable } from "../table.js";
 
 interface Binding {
   sessionId: string;
@@ -1270,12 +1271,7 @@ export async function runWorkspaceList(
         cols.push([cells.session, cells.state, cells.seen, shared, ...tail]);
       }
     }
-    const widths = cols[0]!.map((_, i) => Math.max(...cols.map((row) => (row[i] ?? "").length)));
-    for (const row of cols) {
-      process.stdout.write(
-        row.map((c, i) => (c ?? "").padEnd(widths[i] ?? 0)).join("  ").trimEnd() + "\n",
-      );
-    }
+    process.stdout.write(formatTable(cols));
     if (live === undefined) {
       process.stdout.write(
         `\nLIVE is \`?\` for every session: the daemon could not be reached, so ` +

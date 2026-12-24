@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { paths } from "../core/paths.js";
+import { die } from "./die.js";
 
 // Every subcommand the top-level CLI handles internally. Anything not in
 // this set is a candidate for external dispatch. Keep in sync with the
@@ -156,10 +157,7 @@ export function execExternalSubcommand(
     env: process.env,
   });
   if (result.error) {
-    process.stderr.write(
-      `hydra-acp: failed to exec ${binPath}: ${result.error.message}\n`,
-    );
-    process.exit(1);
+    die(`hydra-acp: failed to exec ${binPath}: ${result.error.message}`);
   }
   if (typeof result.status === "number") {
     process.exit(result.status);

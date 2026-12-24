@@ -12,6 +12,7 @@ import {
   isProcessAlive,
   readDaemonPidFile,
 } from "../../core/daemon-pidfile.js";
+import { die } from "../die.js";
 // Wildcard addresses (0.0.0.0, ::) are bind-only; rewrite them to
 // loopback for outbound dialing so commands keep working after the
 // daemon is configured to listen on every interface.
@@ -99,10 +100,7 @@ export async function daemonFetch(
     if (opts.rethrowNetworkError) {
       throw err;
     }
-    process.stderr.write(
-      `Could not reach daemon at ${baseUrl}: ${(err as Error).message}\n`,
-    );
-    process.exit(1);
+    die(`Could not reach daemon at ${baseUrl}: ${(err as Error).message}`);
   }
   let parsed: unknown = null;
   // 204 has no body. Anything else: best-effort JSON parse, swallow
@@ -130,8 +128,7 @@ export async function daemonFetch(
       }
     }
     const prefix = opts.errorPrefix ?? "Daemon returned";
-    process.stderr.write(`${prefix} ${detail}\n`);
-    process.exit(1);
+    die(`${prefix} ${detail}`);
   }
   return { ok: response.ok, status: response.status, body: parsed };
 }
@@ -201,8 +198,7 @@ export function parseAddFlags(
     if (tok === "--command") {
       const v = argv[i + 1];
       if (v === undefined) {
-        process.stderr.write("--command requires a value\n");
-        process.exit(2);
+        die("--command requires a value", 2);
       }
       command = splitCommand ? splitShellWords(v) : v;
       i += 2;
@@ -211,8 +207,7 @@ export function parseAddFlags(
     if (tok === "--args") {
       const v = argv[i + 1];
       if (v === undefined) {
-        process.stderr.write("--args requires a value\n");
-        process.exit(2);
+        die("--args requires a value", 2);
       }
       argList = v.split(",").filter((s) => s.length > 0);
       i += 2;
@@ -221,15 +216,11 @@ export function parseAddFlags(
     if (tok === "--env") {
       const v = argv[i + 1];
       if (v === undefined) {
-        process.stderr.write("--env requires KEY=VALUE\n");
-        process.exit(2);
+        die("--env requires KEY=VALUE", 2);
       }
       const eq = v.indexOf("=");
       if (eq <= 0) {
-        process.stderr.write(
-          `Invalid --env value '${v}': expected KEY=VALUE\n`,
-        );
-        process.exit(2);
+        die(`Invalid --env value '${v}': expected KEY=VALUE`, 2);
       }
       env[v.slice(0, eq)] = v.slice(eq + 1);
       i += 2;
@@ -238,8 +229,7 @@ export function parseAddFlags(
     if (tok === "--extends" && kind === "agent") {
       const v = argv[i + 1];
       if (v === undefined) {
-        process.stderr.write("--extends requires an agent id\n");
-        process.exit(2);
+        die("--extends requires an agent id", 2);
       }
       extendsBase = v;
       i += 2;
@@ -250,8 +240,7 @@ export function parseAddFlags(
       i += 1;
       continue;
     }
-    process.stderr.write(`Unknown flag: ${tok}\n`);
-    process.exit(2);
+    die(`Unknown flag: ${tok}`, 2);
   }
   return { command, args: argList, env, enabled, extendsBase };
 }

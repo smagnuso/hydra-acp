@@ -110,6 +110,14 @@ function matchUnread<T extends { unread?: boolean }>(
   return rows.filter((r) => (r.unread === true) === unread);
 }
 
+function notFound(reply: FastifyReply): FastifyReply {
+  return reply.code(404).send({ error: "session not found" });
+}
+
+function noContent(reply: FastifyReply, found: boolean): FastifyReply {
+  return found ? reply.code(204).send() : notFound(reply);
+}
+
 export function registerSessionRoutes(
   app: FastifyInstance,
   manager: SessionManager,
@@ -132,6 +140,12 @@ export function registerSessionRoutes(
   // rather than fetching peers live per-request.
   foreignSessions?: ForeignSessionCache,
 ): void {
+  // The :id path segment, resolved from a short or prefixed form.
+  async function sessionId(request: FastifyRequest): Promise<string> {
+    const raw = (request.params as { id: string }).id;
+    return (await manager.resolveCanonicalId(raw)) ?? raw;
+  }
+
   app.get("/v1/sessions", async (request, reply) => {
     const query = request.query as
       | {
@@ -304,10 +318,9 @@ export function registerSessionRoutes(
   // minus `cursor`. A session that is deleted arrives as `removed: [id]` and
   // ends the stream. An unknown id is a 404 before the stream opens.
   app.get("/v1/sessions/:id/stream", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     if ((await manager.getOne(id)) === undefined) {
-      return reply.code(404).send({ error: "session not found" });
+      return notFound(reply);
     }
     const diff = new SessionStreamDiff(false);
     let known = false;
@@ -338,12 +351,10 @@ export function registerSessionRoutes(
   // agent/model immediately — before any new `session_info_update`
   // happens to fire.
   app.get("/v1/sessions/:id", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const entry = await manager.getOne(id);
     if (!entry) {
-      reply.code(404).send({ error: "session not found" });
-      return reply;
+      return notFound(reply);
     }
     return entry;
   });
@@ -559,8 +570,7 @@ export function registerSessionRoutes(
   // session that's already cold returns 204 without touching disk. Use
   // DELETE /v1/sessions/:id when you want the record gone too.
   app.post("/v1/sessions/:id/kill", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const session = manager.get(id);
     if (session) {
       // Fire-and-forget kill. Agent dies immediately; the synopsis is
@@ -574,8 +584,7 @@ export function registerSessionRoutes(
     }
     const exists = await manager.hasRecord(id);
     if (!exists) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     reply.code(204).send();
   });
@@ -585,12 +594,10 @@ export function registerSessionRoutes(
   // `hydra-acp-stdin` MCP server. `open` sizes the ring; `POST /stdin`
   // appends a base64 chunk (and optionally marks EOF).
   app.post("/v1/sessions/:id/stdin/open", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const session = manager.get(id);
     if (!session) {
-      reply.code(404).send({ error: "session not found" });
-      return reply;
+      return notFound(reply);
     }
     const body = (request.body ?? {}) as {
       mode?: unknown;
@@ -620,12 +627,10 @@ export function registerSessionRoutes(
   });
 
   app.post("/v1/sessions/:id/stdin", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const session = manager.get(id);
     if (!session) {
-      reply.code(404).send({ error: "session not found" });
-      return reply;
+      return notFound(reply);
     }
     const body = (request.body ?? {}) as { chunk?: unknown; eof?: unknown };
     const chunk = typeof body.chunk === "string" ? body.chunk : "";
@@ -650,8 +655,7 @@ export function registerSessionRoutes(
   // doesn't hang waiting for an in-flight turn to finish. The new title
   // surfaces on the next list/refresh once the regen completes.
   app.patch("/v1/sessions/:id", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const body = (request.body ?? {}) as {
       title?: unknown;
       regen?: unknown;
@@ -672,8 +676,7 @@ export function registerSessionRoutes(
       }
       const outcome = await manager.setCwd(id, body.cwd);
       if (outcome === "missing") {
-        reply.code(404).send({ error: "session not found" });
-        return;
+        return notFound(reply);
       }
       if (outcome === "not-a-directory") {
         reply.code(400).send({ error: `${body.cwd} is not a directory` });
@@ -708,8 +711,7 @@ export function registerSessionRoutes(
       }
       const outcome = await manager.clearWorkspaceBinding(id);
       if (outcome === "missing") {
-        reply.code(404).send({ error: "session not found" });
-        return;
+        return notFound(reply);
       }
       if (outcome === "live") {
         reply.code(409).send({
@@ -737,13 +739,7 @@ export function registerSessionRoutes(
         });
         return;
       }
-      const ok = await manager.setPriority(id, next);
-      if (!ok) {
-        reply.code(404).send({ error: "session not found" });
-        return;
-      }
-      reply.code(204).send();
-      return;
+      return noContent(reply, await manager.setPriority(id, next));
     }
     if (body.tags !== undefined) {
       const raw = body.tags;
@@ -761,13 +757,7 @@ export function registerSessionRoutes(
         });
         return;
       }
-      const ok = await manager.setTags(id, list as string[]);
-      if (!ok) {
-        reply.code(404).send({ error: "session not found" });
-        return;
-      }
-      reply.code(204).send();
-      return;
+      return noContent(reply, await manager.setTags(id, list as string[]));
     }
     if (body.read !== undefined) {
       // Clients call this when a person has seen (or wants to flag) the
@@ -777,26 +767,14 @@ export function registerSessionRoutes(
         reply.code(400).send({ error: "read must be a boolean" });
         return;
       }
-      const ok = await manager.setRead(id, body.read);
-      if (!ok) {
-        reply.code(404).send({ error: "session not found" });
-        return;
-      }
-      reply.code(204).send();
-      return;
+      return noContent(reply, await manager.setRead(id, body.read));
     }
     if (body.interactive !== undefined) {
       if (body.interactive !== true) {
         reply.code(400).send({ error: "interactive can only be set to true" });
         return;
       }
-      const ok = await manager.setInteractive(id);
-      if (!ok) {
-        reply.code(404).send({ error: "session not found" });
-        return;
-      }
-      reply.code(204).send();
-      return;
+      return noContent(reply, await manager.setInteractive(id));
     }
     if (body.regen === true) {
       // Picker T and /hydra title (no arg) both land here. The synopsis
@@ -805,8 +783,7 @@ export function registerSessionRoutes(
       // from the cold record + history.jsonl. Return 202 immediately.
       const exists = manager.get(id) !== undefined || (await manager.hasRecord(id));
       if (!exists) {
-        reply.code(404).send({ error: "session not found" });
-        return;
+        return notFound(reply);
       }
       manager.scheduleSynopsis(id);
       reply.code(202).send();
@@ -816,17 +793,11 @@ export function registerSessionRoutes(
       reply.code(400).send({ error: "title must be a non-empty string" });
       return;
     }
-    const ok = await manager.setTitle(id, body.title);
-    if (!ok) {
-      reply.code(404).send({ error: "session not found" });
-      return;
-    }
-    reply.code(204).send();
+    return noContent(reply, await manager.setTitle(id, body.title));
   });
 
   app.delete("/v1/sessions/:id", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const session = manager.get(id);
     if (session) {
       await session.close({ deleteRecord: true, by: "REST DELETE /v1/sessions" });
@@ -844,8 +815,7 @@ export function registerSessionRoutes(
     }
     const removed = await manager.deleteRecord(id);
     if (!removed) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     reply.code(204).send();
   });
@@ -857,8 +827,7 @@ export function registerSessionRoutes(
   // consistent. Filename in Content-Disposition uses the local id and
   // a UTC timestamp; consumers can rename freely.
   app.get("/v1/sessions/:id/export", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     // `?tools=` shapes tool payload in the bundle:
     //   inline (default) — byte-for-byte the recorded history.
     //   references       — ref-form history + deduped, gzipped toolBlobs
@@ -874,8 +843,7 @@ export function registerSessionRoutes(
       toolMode === "references" ? { tools: "references" } : {},
     );
     if (!exported) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     const bundle = encodeBundle({
       record: exported.record,
@@ -914,12 +882,10 @@ export function registerSessionRoutes(
   //   ?paths=a,b,c     — filter results to only the listed paths.
   //                      Order is preserved from the aggregation.
   app.get("/v1/sessions/:id/diff", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const exported = await manager.exportBundle(id, { includeArchivedHistory: true });
     if (!exported) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     const query = (request.query as
       | { fold?: string; paths?: string }
@@ -1052,12 +1018,10 @@ export function registerSessionRoutes(
   // bundleToMarkdown — the same function the CLI's file-path branch
   // calls locally — so output is byte-identical across surfaces.
   app.get("/v1/sessions/:id/transcript", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const exported = await manager.exportBundle(id);
     if (!exported) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     const bundle = encodeBundle({
       record: exported.record,
@@ -1131,8 +1095,7 @@ export function registerSessionRoutes(
   // and agentId default to the source's. The new session carries
   // upstreamSessionId="" so its first attach triggers seedFromImport.
   const forkRoute = (side: boolean) => async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const body = (request.body ?? {}) as {
       forkAt?: unknown;
       cwd?: unknown;
@@ -1236,8 +1199,7 @@ export function registerSessionRoutes(
   // Edit-and-resend: drop every turn after the one holding keepThrough
   // (null drops them all), in place, under the same session id.
   app.post("/v1/sessions/:id/rewind", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const keepThrough = ((request.body ?? {}) as { keepThrough?: unknown }).keepThrough;
     if (keepThrough !== null && (typeof keepThrough !== "string" || keepThrough.length === 0)) {
       reply.code(400).send({ error: "keepThrough must be a non-empty messageId, or null to drop every turn" });
@@ -1315,8 +1277,7 @@ export function registerSessionRoutes(
   // user. Read-only; does not schedule any work. POST /compact is the
   // separate endpoint that actually starts a compaction.
   app.get("/v1/sessions/:id/compact/status", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const session = manager.get(id);
     let summarizedThroughEntry: number | undefined;
     if (session) {
@@ -1325,8 +1286,7 @@ export function registerSessionRoutes(
       summarizedThroughEntry = await manager.getSummarizedThroughEntry(id);
     }
     if (summarizedThroughEntry === undefined && !(await manager.hasRecord(id))) {
-      reply.code(404).send({ error: "session not found" });
-      return reply;
+      return notFound(reply);
     }
     // synopsisCoordinator.size() is global; if any compaction is
     // in flight or queued session-wide, report inFlight=true.
@@ -1418,8 +1378,7 @@ export function registerSessionRoutes(
   // immediately and the synopsis coordinator runs the compaction
   // asynchronously (it may defer if the session is non-quiesced).
   app.post("/v1/sessions/:id/compact", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const session = manager.get(id);
     if (session) {
       manager.scheduleCompaction(id);
@@ -1428,8 +1387,7 @@ export function registerSessionRoutes(
     }
     const exists = await manager.hasRecord(id);
     if (!exists) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     // Cold session — still schedule (coordinator reads from disk).
     manager.scheduleCompaction(id);
@@ -1441,11 +1399,9 @@ export function registerSessionRoutes(
   // quiesced with no new turns since the swap. Returns 202 on success,
   // 404 for unknown sessions, 409 for guard failures.
   app.post("/v1/sessions/:id/compact/rollback", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     if (!(await manager.hasRecord(id))) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     try {
       await manager.performUncompact(id);
@@ -1471,16 +1427,14 @@ export function registerSessionRoutes(
   // command prints, including the recovery refs, which a caller has no
   // other way to obtain.
   app.post("/v1/sessions/:id/workspace/clean", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const body = (request.body ?? {}) as { deep?: unknown };
     if (body.deep !== undefined && typeof body.deep !== "boolean") {
       reply.code(400).send({ error: "deep must be a boolean" });
       return;
     }
     if (!(await manager.hasRecord(id))) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     if (manager.get(id) === undefined) {
       reply.code(409).send({
@@ -1525,8 +1479,7 @@ export function registerSessionRoutes(
       turns: Math.min(turnsRaw, 100),
     });
     if (!page) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     reply.code(200).send({
       entries: page.entries,
@@ -1594,8 +1547,7 @@ export function registerSessionRoutes(
     } else {
       const cold = await manager.getHistory(id);
       if (cold === undefined) {
-        reply.code(404).send({ error: "session not found" });
-        return reply;
+        return notFound(reply);
       }
       snapshot = cold;
     }
@@ -1990,8 +1942,7 @@ export function registerSessionRoutes(
       if (!session) {
         const exists = await manager.hasRecord(id);
         if (!exists) {
-          reply.code(404).send({ error: "session not found" });
-          return reply;
+          return notFound(reply);
         }
       }
 
@@ -2146,12 +2097,10 @@ export function registerSessionRoutes(
   // GET /v1/sessions/:id/attention — return the attention flags for a
   // single session. 404 when the session is unknown.
   app.get<{ Params: { id: string } }>("/v1/sessions/:id/attention", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const flags = await manager.listAttentionFlags(id);
     if (!flags) {
-      reply.code(404).send({ error: "session not found" });
-      return reply;
+      return notFound(reply);
     }
     return { flags };
   });
@@ -2183,8 +2132,7 @@ export function registerSessionRoutes(
   // session. Body `{source, reason}` clears exactly that flag; body `{}`
   // clears all flags.
   app.post<{ Params: { id: string } }>("/v1/sessions/:id/attention/clear", async (request, reply) => {
-    const raw = (request.params as { id: string }).id;
-    const id = (await manager.resolveCanonicalId(raw)) ?? raw;
+    const id = await sessionId(request);
     const body = request.body as Record<string, unknown> | undefined;
     const parsed = (body ?? {}) as { source?: unknown; reason?: unknown };
 
@@ -2198,8 +2146,7 @@ export function registerSessionRoutes(
     }
     const only = src.length > 0 ? { source: src, reason: rsn } : undefined;
     if (!(await manager.clearAttentionFlags(id, only))) {
-      reply.code(404).send({ error: "session not found" });
-      return;
+      return notFound(reply);
     }
     reply.code(204).send();
   });

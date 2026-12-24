@@ -40,6 +40,7 @@ import {
 } from "../session-row.js";
 import type { FileEditAggregate } from "../../core/history-edits.js";
 import { workspacePathNormalizer } from "../../core/history-search.js";
+import { die } from "../die.js";
 
 export interface SessionsChangesOptions {
   json?: boolean;
@@ -108,10 +109,7 @@ export async function runSessionsChanges(
   // The query is embedded in a quoted search term, so a double quote in
   // the path would end the term early and silently search for a prefix.
   if (query.includes('"')) {
-    process.stderr.write(
-      `Cannot search for a path containing a double quote: ${query}\n`,
-    );
-    process.exit(2);
+    die(`Cannot search for a path containing a double quote: ${query}`, 2);
   }
   const config = await loadConfig();
 
@@ -156,12 +154,9 @@ export async function runSessionsChanges(
     hits.length > 0 &&
     !hits.some((h) => h.snippets.some((s) => s.kind === "edit"))
   ) {
-    process.stderr.write(
-      "The daemon does not support the `edit:` search scope, so these " +
+    die("The daemon does not support the `edit:` search scope, so these " +
         "results would be file mentions (reads, greps) rather than changes.\n" +
-        "Restart the daemon to pick up the current build: hydra daemon restart\n",
-    );
-    process.exit(1);
+        "Restart the daemon to pick up the current build: hydra daemon restart");
   }
 
   // Warm first, then most-recently-updated — same ordering as the list,

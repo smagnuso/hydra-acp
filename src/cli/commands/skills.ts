@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { samePath, shortenHomePath } from "../../core/paths.js";
+import { die } from "../die.js";
 
 export interface SkillOptions {
   // Link into this one directory instead of the default two.
@@ -223,8 +224,7 @@ async function exitOnError(fn: () => Promise<void>): Promise<void> {
   try {
     await fn();
   } catch (err) {
-    process.stderr.write(`hydra-acp: ${(err as Error).message}\n`);
-    process.exit(1);
+    die(`hydra-acp: ${(err as Error).message}`);
   }
 }
 

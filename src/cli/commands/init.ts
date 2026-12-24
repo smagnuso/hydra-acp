@@ -8,6 +8,7 @@ import {
 } from "../../core/service-token.js";
 import { flagBool } from "../parse-args.js";
 import { daemonFetch } from "./_shared.js";
+import { die } from "../die.js";
 
 export async function runInit(flags: Record<string, string | boolean>): Promise<void> {
   await fs.mkdir(paths.home(), { recursive: true });
@@ -40,11 +41,8 @@ export async function runInit(flags: Record<string, string | boolean>): Promise<
         rethrowNetworkError: true,
       });
       if (!res.ok) {
-        process.stderr.write(
-          `Daemon rejected the token rotation (HTTP ${res.status}). Not writing the new token to ` +
-            `disk — that would leave it out of sync with what the running daemon still accepts.\n`,
-        );
-        process.exit(1);
+        die(`Daemon rejected the token rotation (HTTP ${res.status}). Not writing the new token to ` +
+            `disk — that would leave it out of sync with what the running daemon still accepts.`);
       }
       await writeServiceToken(newToken);
       process.stdout.write(

@@ -124,6 +124,7 @@ import {
   formatUpdateNoticeLine,
   getPendingUpdate,
 } from "./core/update-check.js";
+import { die } from "./cli/die.js";
 
 // Set when a code path takes over the process for the long haul (shim
 // over piped stdio, or the TUI's alternate screen) so the post-main
@@ -161,10 +162,7 @@ function rejectContradictorySkipFlags(
     flags["dangerously-skip-permissions"] === true &&
     flags["no-dangerously-skip-permissions"] === true
   ) {
-    process.stderr.write(
-      "hydra-acp: --dangerously-skip-permissions and --no-dangerously-skip-permissions contradict each other; pass one.\n",
-    );
-    process.exit(2);
+    die("hydra-acp: --dangerously-skip-permissions and --no-dangerously-skip-permissions contradict each other; pass one.", 2);
   }
 }
 
@@ -226,20 +224,12 @@ async function main(): Promise<void> {
     const { flags } = parseArgs(beforeLaunch);
     rejectUnknownFlags(flags);
     if (flags.reattach === true) {
-      process.stderr.write(
-        "hydra-acp launch: --reattach is not valid here. Pass --session <id-or-url> to attach to a specific session.\n",
-      );
-      process.exit(2);
-      return;
+      return die("hydra-acp launch: --reattach is not valid here. Pass --session <id-or-url> to attach to a specific session.", 2);
     }
     const agentId =
       positionalAgentId ?? resolveOption(flags, "agent");
     if (!agentId) {
-      process.stderr.write(
-        "Usage: hydra-acp launch <agent> [agent-args...]\n",
-      );
-      process.exit(2);
-      return;
+      return die("Usage: hydra-acp launch <agent> [agent-args...]", 2);
     }
     // `launch` is a non-interactive editor-spawned path (it produces a
     // shim that talks JSON-RPC over stdio), so we never prompt for a
@@ -346,10 +336,7 @@ async function main(): Promise<void> {
     resolved.sessionId !== undefined &&
     flags.reattach === true
   ) {
-    process.stderr.write(
-      "hydra-acp: --session <id> and --reattach are mutually exclusive. Use one or the other.\n",
-    );
-    process.exit(2);
+    die("hydra-acp: --session <id> and --reattach are mutually exclusive. Use one or the other.", 2);
   }
   const sessionId = resolved?.sessionId;
   const sessionTarget = resolved?.fromUrl ? resolved.target : undefined;
@@ -448,10 +435,7 @@ async function main(): Promise<void> {
       if (timeoutRaw !== undefined) {
         const seconds = Number(timeoutRaw);
         if (!Number.isFinite(seconds) || seconds <= 0) {
-          process.stderr.write(
-            "hydra-acp: --timeout takes a positive number of seconds\n",
-          );
-          process.exit(2);
+          die("hydra-acp: --timeout takes a positive number of seconds", 2);
         }
         catOpts.timeoutSeconds = seconds;
       }
@@ -509,9 +493,7 @@ async function main(): Promise<void> {
         await runDaemonListen(positional[2], flags);
         return;
       }
-      process.stderr.write(`Unknown daemon subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown daemon subcommand: ${sub}`, 2);
     }
     case "workspace":
     case "workspaces": {
@@ -534,8 +516,7 @@ async function main(): Promise<void> {
             deep: flags.deep === true,
           });
         } catch (err) {
-          process.stderr.write(`${(err as Error).message}\n`);
-          process.exit(1);
+          die((err as Error).message);
         }
         return;
       }
@@ -549,8 +530,7 @@ async function main(): Promise<void> {
             force: flags.force === true,
           });
         } catch (err) {
-          process.stderr.write(`${(err as Error).message}\n`);
-          process.exit(1);
+          die((err as Error).message);
         }
         return;
       }
@@ -577,18 +557,13 @@ async function main(): Promise<void> {
             });
           }
         } catch (err) {
-          process.stderr.write(`${(err as Error).message}\n`);
-          process.exit(1);
+          die((err as Error).message);
         }
         return;
       }
-      process.stderr.write(
-        `Unknown workspace subcommand: ${sub}\n` +
+      return die(`Unknown workspace subcommand: ${sub}\n` +
           `Usage: hydra workspace [list|prune|merge|apply|clean|remove] [<session>] ` +
-          `[--json] [--inactive] [--force] [--deep] [-m <msg>] [--into <path>] [--remove]\n`,
-      );
-      process.exit(2);
-      return;
+          `[--json] [--inactive] [--force] [--deep] [-m <msg>] [--into <path>] [--remove]`, 2);
     }
     case "session":
     case "sessions": {
@@ -600,9 +575,7 @@ async function main(): Promise<void> {
           try {
             columns = parseColumns(columnsRaw);
           } catch (err) {
-            process.stderr.write(`${(err as Error).message}\n`);
-            process.exit(2);
-            return;
+            return die((err as Error).message, 2);
           }
         }
         // Bare `--dir` means "here". No env fallback (cf. --host): an
@@ -652,9 +625,7 @@ async function main(): Promise<void> {
           try {
             changesColumns = parseColumns(changesColumnsRaw);
           } catch (err) {
-            process.stderr.write(`${(err as Error).message}\n`);
-            process.exit(2);
-            return;
+            return die((err as Error).message, 2);
           }
         }
         await runSessionsChanges(positional[2], {
@@ -707,18 +678,14 @@ async function main(): Promise<void> {
         if (maxAgeRaw !== undefined) {
           const n = Number(maxAgeRaw);
           if (!Number.isFinite(n) || n < 0) {
-            process.stderr.write("--max-age-days must be a non-negative number\n");
-            process.exit(2);
-            return;
+            return die("--max-age-days must be a non-negative number", 2);
           }
           collectOpts.maxAgeDays = n;
         }
         if (limitRaw !== undefined) {
           const n = Number(limitRaw);
           if (!Number.isFinite(n) || n <= 0) {
-            process.stderr.write("--limit must be a positive number\n");
-            process.exit(2);
-            return;
+            return die("--limit must be a positive number", 2);
           }
           collectOpts.limit = n;
         }
@@ -745,10 +712,7 @@ async function main(): Promise<void> {
           }
           const value = typeof raw === "string" ? Number(raw) : Number.NaN;
           if (!Number.isInteger(value) || value === 0) {
-            process.stderr.write(
-              `hydra-acp: --${name} takes a non-zero integer turn number (negatives count from the end)\n`,
-            );
-            process.exit(2);
+            die(`hydra-acp: --${name} takes a non-zero integer turn number (negatives count from the end)`, 2);
           }
           return value;
         };
@@ -767,8 +731,7 @@ async function main(): Promise<void> {
         const last = turnFlag("last");
         if (last !== undefined) {
           if (last < 0) {
-            process.stderr.write("hydra-acp: --last takes a positive count\n");
-            process.exit(2);
+            die("hydra-acp: --last takes a positive count", 2);
           }
           transcriptOpts.last = last;
         }
@@ -776,10 +739,7 @@ async function main(): Promise<void> {
         if (sinceRaw !== undefined) {
           const sinceMs = parseSinceToEpochMs(sinceRaw);
           if (sinceMs === undefined) {
-            process.stderr.write(
-              "hydra-acp: --since takes a duration (45s, 10m, 2h, 3d) or epoch millis\n",
-            );
-            process.exit(2);
+            die("hydra-acp: --since takes a duration (45s, 10m, 2h, 3d) or epoch millis", 2);
           }
           transcriptOpts.sinceMs = sinceMs;
         }
@@ -790,8 +750,7 @@ async function main(): Promise<void> {
         const limitRaw = resolveOption(flags, "limit");
         const limit = limitRaw === undefined ? undefined : Number(limitRaw);
         if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
-          process.stderr.write("hydra-acp: --limit takes a positive integer\n");
-          process.exit(2);
+          die("hydra-acp: --limit takes a positive integer", 2);
         }
         const tool = resolveOption(flags, "tool");
         const kind = resolveOption(flags, "kind");
@@ -825,9 +784,7 @@ async function main(): Promise<void> {
         });
         return;
       }
-      process.stderr.write(`Unknown session subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown session subcommand: ${sub}`, 2);
     }
     case "extension":
     case "extensions": {
@@ -864,9 +821,7 @@ async function main(): Promise<void> {
         await runExtensionsLogs(tail.slice(1));
         return;
       }
-      process.stderr.write(`Unknown extension subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown extension subcommand: ${sub}`, 2);
     }
     case "transformer":
     case "transformers": {
@@ -903,9 +858,7 @@ async function main(): Promise<void> {
         await runTransformersLogs(tail.slice(1));
         return;
       }
-      process.stderr.write(`Unknown transformer subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown transformer subcommand: ${sub}`, 2);
     }
     case "agent":
     case "agents": {
@@ -961,9 +914,7 @@ async function main(): Promise<void> {
         await runAgentAuth(positional[2], flags);
         return;
       }
-      process.stderr.write(`Unknown agent subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown agent subcommand: ${sub}`, 2);
     }
     case "registry": {
       const sub = positional[1];
@@ -979,9 +930,7 @@ async function main(): Promise<void> {
         await runRegistryPin(false);
         return;
       }
-      process.stderr.write(`Unknown registry subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown registry subcommand: ${sub}`, 2);
     }
     case "auth": {
       const sub = positional[1];
@@ -991,9 +940,7 @@ async function main(): Promise<void> {
           await runAuthPasswordSet(flags);
           return;
         }
-        process.stderr.write(`Unknown auth password action: ${action}\n`);
-        process.exit(2);
-        return;
+        return die(`Unknown auth password action: ${action}`, 2);
       }
       if (sub === undefined || sub === "list") {
         await runAuthList();
@@ -1003,9 +950,7 @@ async function main(): Promise<void> {
         await runAuthRevoke(positional[2]);
         return;
       }
-      process.stderr.write(`Unknown auth subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown auth subcommand: ${sub}`, 2);
     }
     case "remote":
     case "remotes": {
@@ -1022,9 +967,7 @@ async function main(): Promise<void> {
         await runRemoteRemove(positional[2]);
         return;
       }
-      process.stderr.write(`Unknown remote subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown remote subcommand: ${sub}`, 2);
     }
     case "skill":
     case "skills": {
@@ -1045,9 +988,7 @@ async function main(): Promise<void> {
         await runSkillsUninstall(positional.slice(2), skillOpts);
         return;
       }
-      process.stderr.write(`Unknown skill subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown skill subcommand: ${sub}`, 2);
     }
     case "schedule":
     case "schedules":
@@ -1075,9 +1016,7 @@ async function main(): Promise<void> {
         runConfigPath();
         return;
       }
-      process.stderr.write(`Unknown config subcommand: ${sub}\n`);
-      process.exit(2);
-      return;
+      return die(`Unknown config subcommand: ${sub}`, 2);
     }
     case "tui":
       suppressUpdateNotice = true;
@@ -1121,10 +1060,7 @@ async function dispatchTui(
   const launcherFlag = flags["terminal-host-launcher"] === true;
   const launcherOffFlag = flags["no-terminal-host-launcher"] === true;
   if (launcherFlag && launcherOffFlag) {
-    process.stderr.write(
-      "hydra-acp: --terminal-host-launcher and --no-terminal-host-launcher contradict each other; pass one.\n",
-    );
-    process.exit(2);
+    die("hydra-acp: --terminal-host-launcher and --no-terminal-host-launcher contradict each other; pass one.", 2);
   }
   // --terminal-host (or HYDRA_ACP_TERMINAL_HOST behind it, via
   // resolveOption): forces or disables the term-host adapter for this run,
@@ -1137,18 +1073,12 @@ async function dispatchTui(
       await import("./tui/term-host/index.js");
     const parsed = parseTerminalHostOverride(terminalHostRaw);
     if (parsed === undefined) {
-      process.stderr.write(
-        `hydra-acp: --terminal-host must be one of ${terminalHostOverrideKeywords().join(", ")} (got ${JSON.stringify(terminalHostRaw)}).\n`,
-      );
-      process.exit(2);
+      die(`hydra-acp: --terminal-host must be one of ${terminalHostOverrideKeywords().join(", ")} (got ${JSON.stringify(terminalHostRaw)}).`, 2);
     }
     terminalHostOverride = parsed;
   }
   if (readonly && base.sessionId === undefined) {
-    process.stderr.write(
-      "hydra-acp: --readonly requires a session id. Pass --session <id-or-url> --readonly, or open the picker and press `v` on a session.\n",
-    );
-    process.exit(2);
+    die("hydra-acp: --readonly requires a session id. Pass --session <id-or-url> --readonly, or open the picker and press `v` on a session.", 2);
   }
   // Validate an explicit --agent against the registry before the TUI
   // takes over the terminal, so a typo'd id fails at the shell rather
@@ -1172,10 +1102,7 @@ async function dispatchTui(
   // attach it would vanish with no diagnostic.
   const initialPrompt = resolveOption(flags, "prompt");
   if (initialPrompt !== undefined && base.sessionId !== undefined) {
-    process.stderr.write(
-      "hydra-acp: --prompt applies to a new session; it can't be combined with --session. Use `hydra cat --session <id> -p <prompt>` to prompt an existing session.\n",
-    );
-    process.exit(2);
+    die("hydra-acp: --prompt applies to a new session; it can't be combined with --session. Use `hydra cat --session <id> -p <prompt>` to prompt an existing session.", 2);
   }
   let terminalHostLauncher = false;
   // Launcher mode is meaningless with nowhere to launch, and failing here
@@ -1190,8 +1117,7 @@ async function dispatchTui(
     );
     const why = launcherModeUnavailable(process.env);
     if (why) {
-      process.stderr.write(`hydra-acp: --terminal-host-launcher ${why}\n`);
-      process.exit(2);
+      die(`hydra-acp: --terminal-host-launcher ${why}`, 2);
     }
     terminalHostLauncher = true;
   } else if (!launcherOffFlag) {
@@ -1277,10 +1203,7 @@ async function dispatchTui(
   // render behavior (e.g. flicker) deterministically.
   if (flags.drip === true) {
     if (base.sessionId === undefined) {
-      process.stderr.write(
-        "hydra-acp: --drip requires a session id. Pass --session <id-or-url> --drip.\n",
-      );
-      process.exit(2);
+      die("hydra-acp: --drip requires a session id. Pass --session <id-or-url> --drip.", 2);
     }
     tuiOpts.drip = true;
     const dripSpeed = parseNumericFlag(flags, "drip-speed");

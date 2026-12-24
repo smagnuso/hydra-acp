@@ -30,6 +30,8 @@ import {
 } from "../session-row.js";
 import { sessionMatchesDir } from "../session-dir-filter.js";
 import { matchesHostFilter } from "../session-host-filter.js";
+import { formatTable } from "../table.js";
+import { die } from "../die.js";
 
 export async function runSessionsList(
   opts: {
@@ -192,13 +194,11 @@ export async function runSessionsList(
 
 export async function runSessionsKill(id: string | undefined): Promise<void> {
   if (!id) {
-    process.stderr.write("Usage: hydra-acp sessions kill <session-id>\n");
-    process.exit(2);
+    die("Usage: hydra-acp sessions kill <session-id>", 2);
   }
   const res = await daemonFetch(`/v1/sessions/${id}/kill`, { method: "POST" });
   if (!res.ok && res.status !== 204) {
-    process.stderr.write(`Daemon returned HTTP ${res.status}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${res.status}`);
   }
   process.stdout.write(`Killed ${id}\n`);
 }
@@ -209,31 +209,25 @@ export async function runSessionsSet(
   value: string | undefined,
 ): Promise<void> {
   if (!id || field !== "interactive" || value !== "true") {
-    process.stderr.write(
-      "Usage: hydra-acp session set <session-id> interactive true\n",
-    );
-    process.exit(2);
+    die("Usage: hydra-acp session set <session-id> interactive true", 2);
   }
   const res = await daemonFetch(`/v1/sessions/${id}`, {
     method: "PATCH",
     body: { interactive: true },
   });
   if (!res.ok && res.status !== 204) {
-    process.stderr.write(`Daemon returned HTTP ${res.status}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${res.status}`);
   }
   process.stdout.write(`Marked ${id} interactive\n`);
 }
 
 export async function runSessionsRemove(id: string | undefined): Promise<void> {
   if (!id) {
-    process.stderr.write("Usage: hydra-acp session delete <session-id>\n");
-    process.exit(2);
+    die("Usage: hydra-acp session delete <session-id>", 2);
   }
   const res = await daemonFetch(`/v1/sessions/${id}`, { method: "DELETE" });
   if (!res.ok && res.status !== 204) {
-    process.stderr.write(`Daemon returned HTTP ${res.status}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${res.status}`);
   }
   process.stdout.write(`Removed ${id}\n`);
 }
@@ -364,9 +358,7 @@ export async function runSessionsUndelete(
     const ms =
       parseSinceToEpochMs(opts.since) ?? Date.parse(opts.since);
     if (!Number.isFinite(ms)) {
-      process.stderr.write("--since must be a duration (7d, 2h) or an ISO timestamp\n");
-      process.exit(2);
-      return;
+      return die("--since must be a duration (7d, 2h) or an ISO timestamp", 2);
     }
     params.set("since", new Date(ms).toISOString());
   }
@@ -402,17 +394,7 @@ export async function runSessionsUndelete(
     shortenCwd(t.cwd ?? ""),
     (t.title ?? "").replace(/\s+/g, " ").slice(0, 70),
   ]);
-  const widths = header.map((h, i) =>
-    Math.max(h.length, ...rows.map((r) => r[i]!.length)),
-  );
-  const fmt = (cells: string[]): string =>
-    cells
-      .map((c, i) => (i === cells.length - 1 ? c : c.padEnd(widths[i]!)))
-      .join("  ");
-  process.stdout.write(`${fmt(header)}\n`);
-  for (const r of rows) {
-    process.stdout.write(`${fmt(r)}\n`);
-  }
+  process.stdout.write(formatTable([header, ...rows]));
   process.stdout.write(
     `\n${tombstones.length} deleted session(s). Restore with: hydra session undelete <id>...\n`,
   );
@@ -424,10 +406,7 @@ export async function runSessionsExport(
   tools?: string,
 ): Promise<void> {
   if (!id) {
-    process.stderr.write(
-      "Usage: hydra-acp sessions export <session-id> [--out <file>] [--tools inline|summary]\n",
-    );
-    process.exit(2);
+    die("Usage: hydra-acp sessions export <session-id> [--out <file>] [--tools inline|summary]", 2);
   }
   const serviceToken = await loadServiceToken();
   const baseUrl = await localDaemonBaseUrl();
@@ -442,8 +421,7 @@ export async function runSessionsExport(
   );
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    process.stderr.write(`Daemon returned HTTP ${response.status}: ${text}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${response.status}: ${text}`);
   }
   const body = await response.text();
   if (!outPath) {
@@ -499,10 +477,7 @@ export async function runSessionsTranscript(
   options: TranscriptWindowOptions = {},
 ): Promise<void> {
   if (!idOrFile) {
-    process.stderr.write(
-      "Usage: hydra-acp sessions transcript <session-id>|<file> [--out <file>|.] [--tools] [--thoughts] [--last <n>] [--from <n>] [--to <n>] [--since <dur>]\n",
-    );
-    process.exit(2);
+    die("Usage: hydra-acp sessions transcript <session-id>|<file> [--out <file>|.] [--tools] [--thoughts] [--last <n>] [--from <n>] [--to <n>] [--since <dur>]", 2);
   }
   const includeTools = options.includeTools ?? false;
   const includeThoughts = options.includeThoughts ?? false;
@@ -567,8 +542,7 @@ export async function runSessionsTranscript(
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      process.stderr.write(`Daemon returned HTTP ${response.status}: ${text}\n`);
-      process.exit(1);
+      die(`Daemon returned HTTP ${response.status}: ${text}`);
     }
     body = await response.text();
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -610,8 +584,7 @@ async function readBundleFileIfExists(
   try {
     return { raw: JSON.parse(text) };
   } catch (err) {
-    process.stderr.write(`Failed to parse bundle file: ${(err as Error).message}\n`);
-    process.exit(1);
+    die(`Failed to parse bundle file: ${(err as Error).message}`);
   }
 }
 
@@ -619,8 +592,7 @@ function decodeBundleOrExit(raw: unknown): Bundle {
   try {
     return decodeBundle(raw);
   } catch (err) {
-    process.stderr.write(`Not a valid bundle: ${(err as Error).message}\n`);
-    process.exit(1);
+    die(`Not a valid bundle: ${(err as Error).message}`);
   }
 }
 
@@ -629,10 +601,7 @@ export async function runSessionsImport(
   opts: { replace?: boolean; cwd?: string; info?: boolean } = {},
 ): Promise<void> {
   if (!file) {
-    process.stderr.write(
-      "Usage: hydra-acp sessions import <file>|- [--replace] [--cwd <path>] [--info]\n",
-    );
-    process.exit(2);
+    die("Usage: hydra-acp sessions import <file>|- [--replace] [--cwd <path>] [--info]", 2);
   }
   let cwdOverride: string | undefined;
   if (opts.cwd !== undefined) {
@@ -640,12 +609,10 @@ export async function runSessionsImport(
     try {
       const stat = await fs.stat(resolved);
       if (!stat.isDirectory()) {
-        process.stderr.write(`--cwd ${resolved} is not a directory\n`);
-        process.exit(1);
+        die(`--cwd ${resolved} is not a directory`);
       }
     } catch {
-      process.stderr.write(`--cwd ${resolved} does not exist\n`);
-      process.exit(1);
+      die(`--cwd ${resolved} does not exist`);
     }
     cwdOverride = resolved;
   }
@@ -659,8 +626,7 @@ export async function runSessionsImport(
   try {
     bundle = JSON.parse(body);
   } catch (err) {
-    process.stderr.write(`Failed to parse bundle: ${(err as Error).message}\n`);
-    process.exit(1);
+    die(`Failed to parse bundle: ${(err as Error).message}`);
   }
   if (opts.info === true) {
     const inspectConfig = await loadConfig();
@@ -677,14 +643,10 @@ export async function runSessionsImport(
   });
   if (res.status === 409) {
     const detail = (res.body ?? {}) as { existingSessionId?: string };
-    process.stderr.write(
-      `Bundle already imported as ${detail.existingSessionId ?? "unknown"}. Use --replace to overwrite.\n`,
-    );
-    process.exit(1);
+    die(`Bundle already imported as ${detail.existingSessionId ?? "unknown"}. Use --replace to overwrite.`);
   }
   if (!res.ok) {
-    process.stderr.write(`Daemon returned HTTP ${res.status}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${res.status}`);
   }
   const result = res.body as {
     sessionId: string;
@@ -731,8 +693,7 @@ function printBundleInfo(raw: unknown, cwdColumnMaxWidth: number): void {
   try {
     parsed = decodeBundle(raw);
   } catch (err) {
-    process.stderr.write(`Not a valid bundle: ${(err as Error).message}\n`);
-    process.exit(1);
+    die(`Not a valid bundle: ${(err as Error).message}`);
   }
   const summary = bundleToSummary(parsed);
   const row = toRow(summary);
@@ -805,8 +766,7 @@ export async function runSessionsShare(
     const sessions = await listSessions(target, { cwd, all: true });
     const recent = pickMostRecent(sessions, cwd);
     if (!recent) {
-      process.stderr.write(`No sessions found for ${cwd}.\n`);
-      process.exit(1);
+      die(`No sessions found for ${cwd}.`);
     }
     sessionId = recent.sessionId;
   }
@@ -997,8 +957,7 @@ export async function runSessionsRecall(
   );
   if (!response.ok) {
     const text = await response.text().catch(() => "");
-    process.stderr.write(`Daemon returned HTTP ${response.status}: ${text}\n`);
-    process.exit(1);
+    die(`Daemon returned HTTP ${response.status}: ${text}`);
   }
   const body = (await response.json()) as Record<string, unknown>;
   if (options.json) {

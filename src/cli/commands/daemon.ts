@@ -26,6 +26,7 @@ import { HYDRA_VERSION } from "../../core/hydra-version.js";
 import { computeConfigDigest } from "../../core/config-digest.js";
 import { flagBool } from "../parse-args.js";
 import { runLogTail } from "./log-tail.js";
+import { die } from "../die.js";
 
 export async function runDaemonStart(
   flags: Record<string, string | boolean> = {},
@@ -122,16 +123,10 @@ export async function runDaemonRestart(): Promise<void> {
     try {
       outcome = await stopDaemonProcess(info.pid, realStopDeps());
     } catch (err) {
-      process.stderr.write(
-        `Failed to signal daemon: ${(err as Error).message}\n`,
-      );
-      process.exit(1);
+      die(`Failed to signal daemon: ${(err as Error).message}`);
     }
     if (outcome.how !== "graceful" && !(await waitForExit(info.pid))) {
-      process.stderr.write(
-        `Daemon pid ${info.pid} did not exit within 15s of SIGTERM; aborting restart. See \`hydra daemon logs\`.\n`,
-      );
-      process.exit(1);
+      die(`Daemon pid ${info.pid} did not exit within 15s of SIGTERM; aborting restart. See \`hydra daemon logs\`.`);
     }
   } else {
     process.stdout.write("No running daemon found; starting a fresh one.\n");

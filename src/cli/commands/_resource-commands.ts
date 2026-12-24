@@ -8,6 +8,8 @@ import {
   readRawConfig,
   writeRawConfig,
 } from "./_shared.js";
+import { formatTable } from "../table.js";
+import { die } from "../die.js";
 
 // Shape returned by GET /v1/{extensions,transformers}[/:name][/:verb].
 // extensions.ts and transformers.ts each used a locally-named copy of this
@@ -60,16 +62,6 @@ function errorDetail(body: unknown): string {
   return "";
 }
 
-function maxLen(headerCell: string, values: string[]): number {
-  let max = headerCell.length;
-  for (const v of values) {
-    if (v.length > max) {
-      max = v.length;
-    }
-  }
-  return max;
-}
-
 export interface ResourceCommands {
   list: () => Promise<void>;
   add: (name: string | undefined, argv: string[]) => Promise<void>;
@@ -103,37 +95,15 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
       started: e.startedAt ? formatRelative(e.startedAt) : "-",
       log: e.logPath,
     }));
-    const header = {
-      name: "NAME",
-      status: "STATUS",
-      version: "VERSION",
-      pid: "PID",
-      restarts: "RESTARTS",
-      started: "STARTED",
-      log: "LOG",
-    };
-    const widths = {
-      name: maxLen(header.name, rows.map((r) => r.name)),
-      status: maxLen(header.status, rows.map((r) => r.status)),
-      version: maxLen(header.version, rows.map((r) => r.version)),
-      pid: maxLen(header.pid, rows.map((r) => r.pid)),
-      restarts: maxLen(header.restarts, rows.map((r) => r.restarts)),
-      started: maxLen(header.started, rows.map((r) => r.started)),
-    };
-    const fmt = (r: typeof header): string =>
-      [
-        r.name.padEnd(widths.name),
-        r.status.padEnd(widths.status),
-        r.version.padEnd(widths.version),
-        r.pid.padStart(widths.pid),
-        r.restarts.padStart(widths.restarts),
-        r.started.padEnd(widths.started),
-        r.log,
-      ].join("  ");
-    process.stdout.write(fmt(header) + "\n");
-    for (const r of rows) {
-      process.stdout.write(fmt(r) + "\n");
-    }
+    process.stdout.write(
+      formatTable(
+        [
+          ["NAME", "STATUS", "VERSION", "PID", "RESTARTS", "STARTED", "LOG"],
+          ...rows.map((r) => Object.values(r)),
+        ],
+        [3, 4],
+      ),
+    );
     for (const e of items) {
       if (e.failureReason) {
         process.stdout.write(`  └ ${e.name}: ${e.failureReason}\n`);
@@ -146,18 +116,10 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
     argv: string[],
   ): Promise<void> {
     if (!name) {
-      process.stderr.write(
-        `Usage: hydra-acp ${spec.plural} add <name> [--command CMD] [--args A,B,C] [--env K=V]... [--disabled]\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`Usage: hydra-acp ${spec.plural} add <name> [--command CMD] [--args A,B,C] [--env K=V]... [--disabled]`, 2);
     }
     if (!/^[A-Za-z0-9._-]+$/.test(name)) {
-      process.stderr.write(
-        `Invalid ${spec.singular} name '${name}': must match [A-Za-z0-9._-]+\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`Invalid ${spec.singular} name '${name}': must match [A-Za-z0-9._-]+`, 2);
     }
 
     // Validate the existing config parses cleanly (so we don't blindly write
@@ -172,11 +134,7 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
     }
     const entries = rawMap[spec.plural] as Record<string, unknown>;
     if (entries[name]) {
-      process.stderr.write(
-        `${capitalize(spec.singular)} '${name}' already exists in config.\n`,
-      );
-      process.exit(1);
-      return;
+      return die(`${capitalize(spec.singular)} '${name}' already exists in config.`);
     }
 
     const parsed = parseAddFlags(argv, spec.singular);
@@ -224,22 +182,14 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
 
   async function remove(name: string | undefined): Promise<void> {
     if (!name) {
-      process.stderr.write(
-        `Usage: hydra-acp ${spec.plural} remove <name>\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`Usage: hydra-acp ${spec.plural} remove <name>`, 2);
     }
     await loadConfig();
     const raw = await readRawConfig();
     const rawMap = raw as Record<string, unknown>;
     const entries = (rawMap[spec.plural] ?? {}) as Record<string, unknown>;
     if (!entries[name]) {
-      process.stderr.write(
-        `${capitalize(spec.singular)} '${name}' not found in config.\n`,
-      );
-      process.exit(1);
-      return;
+      return die(`${capitalize(spec.singular)} '${name}' not found in config.`);
     }
     delete entries[name];
     rawMap[spec.plural] = entries;
@@ -272,11 +222,7 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
     verb: "start" | "stop" | "restart",
   ): Promise<void> {
     if (!name) {
-      process.stderr.write(
-        `Usage: hydra-acp ${spec.plural} ${verb} <name|all>\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`Usage: hydra-acp ${spec.plural} ${verb} <name|all>`, 2);
     }
     if (name === "all") {
       await postLifecycleAll(verb);
@@ -287,9 +233,7 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
       { method: "POST" },
     );
     if (!res.ok) {
-      process.stderr.write(`HTTP ${res.status}${errorDetail(res.body)}\n`);
-      process.exit(1);
-      return;
+      return die(`HTTP ${res.status}${errorDetail(res.body)}`);
     }
     const info = res.body as ResourceInfo;
     const pid = info.pid != null ? ` pid=${info.pid}` : "";
@@ -353,11 +297,7 @@ export function createResourceCommands(kind: ResourceKind): ResourceCommands {
   async function logs(argv: string[]): Promise<void> {
     const { name, rest } = splitNameFromLogTailArgs(argv);
     if (!name) {
-      process.stderr.write(
-        `Usage: hydra-acp ${spec.plural} log <name> [--tail N] [--follow]\n`,
-      );
-      process.exit(2);
-      return;
+      return die(`Usage: hydra-acp ${spec.plural} log <name> [--tail N] [--follow]`, 2);
     }
     const logPath = spec.logFile(name);
     await runLogTail(logPath, rest, `No log file (${spec.singular} never ran?)`);

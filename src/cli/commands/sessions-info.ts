@@ -32,6 +32,7 @@ import {
   type SessionPathContext,
 } from "../session-path-display.js";
 import { renderDiff } from "./sessions-diff.js";
+import { die } from "../die.js";
 
 export interface SessionsInfoOptions {
   verbose?: boolean;
@@ -114,10 +115,7 @@ export async function runSessionsInfo(
   opts: SessionsInfoOptions = {},
 ): Promise<void> {
   if (!id) {
-    process.stderr.write(
-      "Usage: hydra-acp sessions info <session-id> [--verbose] [--json] [--diff] [--fold] [--no-color] [--no-pager]\n",
-    );
-    process.exit(2);
+    die("Usage: hydra-acp sessions info <session-id> [--verbose] [--json] [--diff] [--fold] [--no-color] [--no-pager]", 2);
   }
   // Resolve `live` vs `cold` from the single-session endpoint — /export
   // doesn't carry it. Previously this hit /v1/sessions and scanned the
@@ -140,10 +138,7 @@ export async function runSessionsInfo(
   try {
     bundle = decodeBundle(raw);
   } catch (err) {
-    process.stderr.write(
-      `Failed to decode session bundle: ${(err as Error).message}\n`,
-    );
-    process.exit(1);
+    die(`Failed to decode session bundle: ${(err as Error).message}`);
   }
 
   const data = aggregate(bundle, liveStatus ?? "cold", liveEntry?.armedTasks);

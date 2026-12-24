@@ -15,6 +15,7 @@ import {
   handleAuthMethodSelection,
   type TerminalAuthPlan,
 } from "../../tui/auth-required-banner.js";
+import { die } from "../die.js";
 
 // ---- Core logic (testable) -----------------------------------------------
 
@@ -155,10 +156,7 @@ async function pickAuthMethod(
       return found;
     }
     const ids = methods.map((m) => m.id).join(", ");
-    process.stderr.write(
-      `unknown auth method "${flag}" — valid ids: ${ids}\n`,
-    );
-    process.exit(2);
+    die(`unknown auth method "${flag}" — valid ids: ${ids}`, 2);
   }
 
   if (methods.length === 1) {
@@ -181,19 +179,13 @@ async function pickAuthMethod(
     rl.close();
     const choice = parseInt(raw.trim(), 10);
     if (Number.isNaN(choice) || choice < 1 || choice > methods.length) {
-      process.stderr.write(
-        `invalid selection "${raw}" — enter a number between 1 and ${methods.length}\n`,
-      );
-      process.exit(2);
+      die(`invalid selection "${raw}" — enter a number between 1 and ${methods.length}`, 2);
     }
     return methods[choice - 1]!;
   }
 
   const ids = methods.map((m) => m.id).join(", ");
-  process.stderr.write(
-    `multiple auth methods available; pass --method <id> (one of: ${ids})\n`,
-  );
-  process.exit(2);
+  die(`multiple auth methods available; pass --method <id> (one of: ${ids})`, 2);
 }
 
 export async function runAgentAuth(
@@ -201,8 +193,7 @@ export async function runAgentAuth(
   flags: Record<string, string | boolean>,
 ): Promise<void> {
   if (agentId === undefined || agentId.length === 0) {
-    process.stderr.write("Usage: hydra agent auth <agent-id>\n");
-    process.exit(2);
+    die("Usage: hydra agent auth <agent-id>", 2);
   }
 
   const { resolveAgentIdOrExit } = await import("./agents.js");
