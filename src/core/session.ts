@@ -10341,6 +10341,10 @@ export class Session {
     for (const messageId of [...this.inFlightExtensionDispatches.keys()]) {
       this.cancelExtensionDispatch(messageId, "abandoned");
     }
+    // Their own settling comes too late: the clients are dropped below.
+    for (const command of this.runningCommandsSnapshot()) {
+      this.endCommand(command.messageId, command.cancellable ? "cancelled" : "done");
+    }
     // If a user-prompt turn is currently in-flight, synthesize a
     // turn_complete before clearing clients. This writes a proper close
     // record to history so clients that replay after a restart don't see

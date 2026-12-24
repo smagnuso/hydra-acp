@@ -2574,7 +2574,8 @@ A client that attaches in between finds the command in the attach response's
 `ended` can come well after the originator's `session/prompt` response, which
 stops waiting after 10 seconds. Extension verbs are cancellable; built-ins are
 not. `session/cancel` never touches a running command. A cancelled command
-records a reply saying so. Most commands finish within a few milliseconds, so
+records a reply saying so, except when the session itself is closing: then
+`ended` arrives ahead of `hydra-acp/session/closed` with no reply. Most commands finish within a few milliseconds, so
 wait briefly (about 300 ms) before showing one as running.
 
 #### Notification: `hydra-acp/prompt/amended`

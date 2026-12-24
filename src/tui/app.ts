@@ -16,7 +16,6 @@ import {
   extractRecordedAt,
   type CancelPromptResult,
   type JsonRpcRequest,
-  type PromptQueueEntry,
   type SessionListUsage,
   type UpdatePromptResult,
   ACP_PROTOCOL_VERSION,
@@ -2669,6 +2668,165 @@ async function runSession(
   // where turnsInFlight is empty and nothing else would ever escalate.
   let remoteCancelAckTimer: NodeJS.Timeout | null = null;
 
+  // Queue state sits above the handlers that use it: they can fire while
+  // session/attach is in flight, and one that throws loses its event silently.
+
+  // Per-chip view of a queued entry, derived from the prompt array on the
+  // wire. text/attachmentCount are pre-computed once at add/update time so
+  // refreshQueueDisplay doesn't re-walk the prompt blocks on every render.
+  interface QueueChipEntry {
+    messageId: string;
+    text: string;
+    attachmentCount: number;
+    // Set while the daemon is holding this entry back because the agent is
+    // mid-way through a turn it started by itself. Without the marker the
+    // chip just sits there looking stuck. The reason is already spelled out
+    // in scrollback by the "agent resumed" header, so the chip only needs
+    // to say that it's waiting on purpose.
+    held?: boolean;
+  }
+
+  const formatQueueChipText = (entry: QueueChipEntry): string => {
+    const body = entry.attachmentCount > 0
+      ? `${entry.text} · ${entry.attachmentCount} img`
+      : entry.text;
+    return entry.held ? `|| ${body}` : body;
+  };
+
+  // Convert a wire-shaped prompt array (the session/prompt prompt blocks)
+  // into the chip-display shape. Mirrors the on-send projection so a chip
+  // for a self-originated entry matches what the user typed.
+  const chipFromPrompt = (
+    messageId: string,
+    prompt: unknown,
+  ): QueueChipEntry => {
+    const blocks = Array.isArray(prompt) ? prompt : [];
+    let text = "";
+    let attachmentCount = 0;
+    for (const raw of blocks) {
+      if (!raw || typeof raw !== "object") continue;
+      const b = raw as Record<string, unknown>;
+      if (b.type === "text" && typeof b.text === "string") {
+        text += b.text;
+      } else if (b.type === "image") {
+        attachmentCount += 1;
+      }
+    }
+    return {
+      messageId,
+      text: sanitizeSingleLine(text),
+      attachmentCount,
+    };
+  };
+
+  // Server-driven view of the daemon-owned prompt queue. Populated by
+  // hydra-acp/prompt_queue/added notifications and by the queue snapshot
+  // delivered on attach (_meta["hydra-acp"].queue). Entries are removed
+  // by prompt_queue_removed regardless of reason — once gone, the chip
+  // disappears whether the entry started, was cancelled, or abandoned.
+  //
+  // The cache holds ALL user-visible entries (self + peers) so two TUIs
+  // on the same session see each other's queues. The chip row renders
+  // straight from this map; the dispatcher's queue-edit / queue-remove
+  // index into it by insertion order to resolve a slot to its messageId
+  // for the wire request.
+  const queueCache = new Map<string, QueueChipEntry>();
+
+  // Listed after the queue. They share its rows so Up + ^C cancels them too.
+  const runningCommands = new RunningCommands<QueueChipEntry>(() => {
+    if (!teardownStarted && screenRef && dispatcherRef) {
+      refreshQueueDisplay();
+    }
+  });
+  const editableRows = (): QueueChipEntry[] => [
+    ...queueCache.values(),
+    ...runningCommands.rows(),
+  ];
+  const adoptRunningCommands = (list: unknown[]): void => {
+    const rows = new Map<string, QueueChipEntry>();
+    for (const raw of list) {
+      const command = (raw ?? {}) as { messageId?: unknown; prompt?: unknown };
+      if (typeof command.messageId === "string") {
+        rows.set(command.messageId, chipFromPrompt(command.messageId, command.prompt));
+      }
+    }
+    runningCommands.reset(rows);
+  };
+
+  // Deferred-echo plumbing. Own prompts are NOT echoed to scrollback at
+  // submit time — they're held here until hydra signals the prompt has
+  // actually been forwarded upstream (prompt_queue_removed{started}).
+  // Otherwise a prompt typed while another turn runs would land in
+  // scrollback as if it had started, even though the chip area shows it
+  // as queued.
+  interface PendingEcho {
+    // Wire form (paste placeholders expanded) — what the daemon sees.
+    text: string;
+    // As-typed form with paste placeholders intact — used to render the
+    // scrollback echo so a large paste stays compact. Falls back to
+    // `text` when no placeholders were involved.
+    displayText: string;
+    attachments: Attachment[];
+    messageId?: string;
+    // True once the prompt actually started processing and we flushed
+    // the user-text to scrollback. Used by runPrompt's finally to
+    // gate the synthesized turn-complete: a prompt cancelled while
+    // still in the queue never started a turn, so there's nothing
+    // to mark complete and rendering "stopped (cancelled): <text>"
+    // for a never-run prompt is just noise.
+    flushed: boolean;
+  }
+  // Own prompts awaiting their prompt_queue_added confirmation from hydra,
+  // in send order. See takeEchoFor for how one is matched.
+  const pendingEchoes: PendingEcho[] = [];
+  // Echoes that have already been bound to a messageId. Held here
+  // until prompt_queue_removed for that messageId tells us to flush
+  // (started) or drop (cancelled / abandoned).
+  const ownPendingByMid = new Map<string, PendingEcho>();
+  // Stash the user-text echo for later flush, holding a reference so the
+  // caller can splice the entry out on error even if other prompts have
+  // been pushed behind it in the meantime.
+  const pushPendingEcho = (
+    echoText: string,
+    echoDisplayText: string | undefined,
+    echoAttachments: Attachment[],
+  ): { echo: PendingEcho; popEcho: () => void } => {
+    const echo: PendingEcho = {
+      text: echoText,
+      displayText: echoDisplayText ?? echoText,
+      attachments: echoAttachments,
+      flushed: false,
+    };
+    pendingEchoes.push(echo);
+    const popEcho = (): void => {
+      const idx = pendingEchoes.indexOf(echo);
+      if (idx >= 0) {
+        pendingEchoes.splice(idx, 1);
+      }
+      if (echo.messageId !== undefined) {
+        ownPendingByMid.delete(echo.messageId);
+      }
+    };
+    return { echo, popEcho };
+  };
+  // messageIds that were the target of a hydra-acp/prompt/amend — used
+  // by runPrompt's finally to synthesize a turn-complete with
+  // amended: true so the cancelled turn renders as "stopped (amended)"
+  // instead of "stopped (cancelled)". The daemon broadcasts
+  // prompt_amended to the originator (unlike turn_complete itself which
+  // excludes the originator), so by the time the session/prompt
+  // response returns, this set already has the id.
+  const amendedMessageIds = new Set<string>();
+  // The echo currently associated with the visible tools block. Set
+  // by the prompt_queue_removed{started} handler immediately after it
+  // flushes user-text to scrollback; cleared by any subsequent
+  // user-text render (peer prompt, replay, or our own next queued
+  // prompt). runPrompt's finally consults this to decide whether to
+  // fire its synthetic turn-complete: if a newer prompt has already
+  // taken over the block, freezing it would render as "thought · 0s"
+  // — the bug we're avoiding here.
+  let currentTurnEcho: PendingEcho | null = null;
+
   conn.onNotification("hydra-acp/prompt_queue/added", (params) => {
     if (teardownStarted) return;
     const p = (params ?? {}) as {
@@ -3005,7 +3163,7 @@ async function runSession(
   // indicator to clear since nothing was in flight.
   conn.onNotification("hydra-acp/context_self_compacted", () => {
     if (teardownStarted) return;
-    screen.notify("agent compacted its own context — recall armed", 4000);
+    screenRef?.notify("agent compacted its own context — recall armed", 4000);
   });
 
   const handleCompactionUpdate = (update: unknown): void => {
@@ -3691,12 +3849,6 @@ async function runSession(
   // PoC: configOptions is a top-level response field (not _meta), so it's
   // captured directly from the response object alongside the _meta hints.
   let initialConfigOptions: ConfigOption[] | undefined;
-  // Snapshot of the daemon-owned prompt queue at attach time. Lets the
-  // chip row paint stale-but-correct queue state right after the
-  // dispatcher is constructed, without waiting for new
-  // prompt_queue_added notifications to arrive on the wire.
-  let initialQueue: PromptQueueEntry[] | undefined;
-  let initialRunningCommands: unknown[] | undefined;
   // Last-known usage at attach time, surfaced by the daemon's meta so the
   // sessionbar can show tokens/cost immediately on reopen rather than
   // waiting for the next live usage_update event.
@@ -3750,8 +3902,18 @@ async function runSession(
       initialModes = hydraMeta.availableModes;
     }
     initialConfigOptions = parseResponseConfigOptions(configOptions);
-    initialQueue = hydraMeta.queue;
-    initialRunningCommands = hydraMeta.runningCommands;
+    // Applied now rather than once the screen is up, so a live event that
+    // lands in between isn't undone by this older snapshot. The in-flight
+    // head gets no chip (its text is already in scrollback), but amend
+    // needs its messageId, and its "started" fired before we attached.
+    for (const entry of hydraMeta.queue ?? []) {
+      if (entry.position === 0) {
+        currentHeadMessageId = entry.messageId;
+      } else {
+        queueCache.set(entry.messageId, chipFromPrompt(entry.messageId, entry.prompt));
+      }
+    }
+    adoptRunningCommands(hydraMeta.runningCommands ?? []);
   };
   if (ctx.sessionId === "__new__") {
     const hydraNewMeta: Record<string, unknown> = {};
@@ -7746,162 +7908,6 @@ async function runSession(
     screen.refreshPrompt();
   };
 
-  // Per-chip view of a queued entry, derived from the prompt array on the
-  // wire. text/attachmentCount are pre-computed once at add/update time so
-  // refreshQueueDisplay doesn't re-walk the prompt blocks on every render.
-  interface QueueChipEntry {
-    messageId: string;
-    text: string;
-    attachmentCount: number;
-    // Set while the daemon is holding this entry back because the agent is
-    // mid-way through a turn it started by itself. Without the marker the
-    // chip just sits there looking stuck. The reason is already spelled out
-    // in scrollback by the "agent resumed" header, so the chip only needs
-    // to say that it's waiting on purpose.
-    held?: boolean;
-  }
-
-  const formatQueueChipText = (entry: QueueChipEntry): string => {
-    const body = entry.attachmentCount > 0
-      ? `${entry.text} · ${entry.attachmentCount} img`
-      : entry.text;
-    return entry.held ? `|| ${body}` : body;
-  };
-
-  // Convert a wire-shaped prompt array (the session/prompt prompt blocks)
-  // into the chip-display shape. Mirrors the on-send projection so a chip
-  // for a self-originated entry matches what the user typed.
-  const chipFromPrompt = (
-    messageId: string,
-    prompt: unknown,
-  ): QueueChipEntry => {
-    const blocks = Array.isArray(prompt) ? prompt : [];
-    let text = "";
-    let attachmentCount = 0;
-    for (const raw of blocks) {
-      if (!raw || typeof raw !== "object") continue;
-      const b = raw as Record<string, unknown>;
-      if (b.type === "text" && typeof b.text === "string") {
-        text += b.text;
-      } else if (b.type === "image") {
-        attachmentCount += 1;
-      }
-    }
-    return {
-      messageId,
-      text: sanitizeSingleLine(text),
-      attachmentCount,
-    };
-  };
-
-  // Server-driven view of the daemon-owned prompt queue. Populated by
-  // hydra-acp/prompt_queue/added notifications and by the queue snapshot
-  // delivered on attach (_meta["hydra-acp"].queue). Entries are removed
-  // by prompt_queue_removed regardless of reason — once gone, the chip
-  // disappears whether the entry started, was cancelled, or abandoned.
-  //
-  // The cache holds ALL user-visible entries (self + peers) so two TUIs
-  // on the same session see each other's queues. The chip row renders
-  // straight from this map; the dispatcher's queue-edit / queue-remove
-  // index into it by insertion order to resolve a slot to its messageId
-  // for the wire request.
-  const queueCache = new Map<string, QueueChipEntry>();
-
-  // Listed after the queue. They share its rows so Up + ^C cancels them too.
-  const runningCommands = new RunningCommands<QueueChipEntry>(() => {
-    if (!teardownStarted && screenRef && dispatcherRef) {
-      refreshQueueDisplay();
-    }
-  });
-  const editableRows = (): QueueChipEntry[] => [
-    ...queueCache.values(),
-    ...runningCommands.rows(),
-  ];
-  const adoptRunningCommands = (list: unknown[]): void => {
-    const rows = new Map<string, QueueChipEntry>();
-    for (const raw of list) {
-      const command = (raw ?? {}) as { messageId?: unknown; prompt?: unknown };
-      if (typeof command.messageId === "string") {
-        rows.set(command.messageId, chipFromPrompt(command.messageId, command.prompt));
-      }
-    }
-    runningCommands.reset(rows);
-  };
-
-  // Deferred-echo plumbing. Own prompts are NOT echoed to scrollback at
-  // submit time — they're held here until hydra signals the prompt has
-  // actually been forwarded upstream (prompt_queue_removed{started}).
-  // Otherwise a prompt typed while another turn runs would land in
-  // scrollback as if it had started, even though the chip area shows it
-  // as queued.
-  interface PendingEcho {
-    // Wire form (paste placeholders expanded) — what the daemon sees.
-    text: string;
-    // As-typed form with paste placeholders intact — used to render the
-    // scrollback echo so a large paste stays compact. Falls back to
-    // `text` when no placeholders were involved.
-    displayText: string;
-    attachments: Attachment[];
-    messageId?: string;
-    // True once the prompt actually started processing and we flushed
-    // the user-text to scrollback. Used by runPrompt's finally to
-    // gate the synthesized turn-complete: a prompt cancelled while
-    // still in the queue never started a turn, so there's nothing
-    // to mark complete and rendering "stopped (cancelled): <text>"
-    // for a never-run prompt is just noise.
-    flushed: boolean;
-  }
-  // Own prompts awaiting their prompt_queue_added confirmation from hydra,
-  // in send order. See takeEchoFor for how one is matched.
-  const pendingEchoes: PendingEcho[] = [];
-  // Echoes that have already been bound to a messageId. Held here
-  // until prompt_queue_removed for that messageId tells us to flush
-  // (started) or drop (cancelled / abandoned).
-  const ownPendingByMid = new Map<string, PendingEcho>();
-  // Stash the user-text echo for later flush, holding a reference so the
-  // caller can splice the entry out on error even if other prompts have
-  // been pushed behind it in the meantime.
-  const pushPendingEcho = (
-    echoText: string,
-    echoDisplayText: string | undefined,
-    echoAttachments: Attachment[],
-  ): { echo: PendingEcho; popEcho: () => void } => {
-    const echo: PendingEcho = {
-      text: echoText,
-      displayText: echoDisplayText ?? echoText,
-      attachments: echoAttachments,
-      flushed: false,
-    };
-    pendingEchoes.push(echo);
-    const popEcho = (): void => {
-      const idx = pendingEchoes.indexOf(echo);
-      if (idx >= 0) {
-        pendingEchoes.splice(idx, 1);
-      }
-      if (echo.messageId !== undefined) {
-        ownPendingByMid.delete(echo.messageId);
-      }
-    };
-    return { echo, popEcho };
-  };
-  // messageIds that were the target of a hydra-acp/prompt/amend — used
-  // by runPrompt's finally to synthesize a turn-complete with
-  // amended: true so the cancelled turn renders as "stopped (amended)"
-  // instead of "stopped (cancelled)". The daemon broadcasts
-  // prompt_amended to the originator (unlike turn_complete itself which
-  // excludes the originator), so by the time the session/prompt
-  // response returns, this set already has the id.
-  const amendedMessageIds = new Set<string>();
-  // The echo currently associated with the visible tools block. Set
-  // by the prompt_queue_removed{started} handler immediately after it
-  // flushes user-text to scrollback; cleared by any subsequent
-  // user-text render (peer prompt, replay, or our own next queued
-  // prompt). runPrompt's finally consults this to decide whether to
-  // fire its synthetic turn-complete: if a newer prompt has already
-  // taken over the block, freezing it would render as "thought · 0s"
-  // — the bug we're avoiding here.
-  let currentTurnEcho: PendingEcho | null = null;
-
   const refreshQueueDisplay = (): void => {
     const entries = editableRows();
     const running = runningCommands.rows();
@@ -7929,29 +7935,9 @@ async function runSession(
     return editableRows()[index]?.messageId;
   };
 
-  // Hydrate the cache from the attach-response queue snapshot so the
-  // chip row reflects daemon state immediately, not just after the
-  // first live prompt_queue_added arrives. Skips the in-flight head
-  // (position 0) — that prompt's user-text is already in scrollback
-  // history; only waiting entries get visible chips.
-  adoptRunningCommands(initialRunningCommands ?? []);
-  if (initialQueue && initialQueue.length > 0) {
-    for (const entry of initialQueue) {
-      if (entry.position === 0) {
-        // In-flight head. The live "started" notification already fired
-        // before we attached, so capture the head's messageId here so
-        // Shift+Enter amend doesn't silently degrade to a regular send.
-        currentHeadMessageId = entry.messageId;
-        continue;
-      }
-      queueCache.set(
-        entry.messageId,
-        chipFromPrompt(entry.messageId, entry.prompt),
-      );
-    }
-    if (queueCache.size > 0) {
-      refreshQueueDisplay();
-    }
+  // Paint what the attach response and any event since then put in the cache.
+  if (editableRows().length > 0) {
+    refreshQueueDisplay();
   }
 
   const enqueuePrompt = (

@@ -8247,6 +8247,22 @@ describe("Session", () => {
         };
       }
 
+      it("closing the session ends a running command before clients are dropped", async () => {
+        const c = await slowCommand();
+        await c.session.close();
+        const methods = (c.stream.sent as Array<{ method?: string }>).map((m) => m.method);
+        expect(c.signals().at(-1)).toMatchObject({
+          method: "hydra-acp/command/ended",
+          params: { outcome: "cancelled" },
+        });
+        expect(methods.indexOf("hydra-acp/command/ended")).toBeLessThan(
+          methods.indexOf("hydra-acp/session/closed"),
+        );
+        await c.pending;
+        expect(c.signals()).toHaveLength(2);
+        expect(c.session.runningCommandsSnapshot()).toEqual([]);
+      });
+
       it.each(["prompt", "steer"] as const)(
         "a %s command is announced ahead of its echo and ended after its reply",
         async (how) => {
