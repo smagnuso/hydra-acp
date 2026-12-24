@@ -3977,6 +3977,14 @@ export class Session {
     if (!ancillary) {
       this.promoteInteractive();
     }
+    // Immediate-flagged built-ins skip the queue when the session is
+    // busy (see tryImmediateSlashDispatch). Checked after the seeding/
+    // promotion side effects above so a slash command still counts as
+    // "this session got a prompt", same as the queued path.
+    const immediate = this.tryImmediateSlashDispatch(client, params, messageId);
+    if (immediate !== undefined) {
+      return immediate;
+    }
     return this.enqueueUserPrompt(client, params, messageId, sentBy, opts);
   }
 
@@ -8137,6 +8145,174 @@ export class Session {
     fireAll(this.titleHandlers, trimmed);
   }
 
+  // Parse a prompt into its slash-invocation shape. Trailing whitespace is
+  // trimmed; a leading space or newline escapes interception so users can
+  // send a literal prompt like " /model ..." or a paste that happens to
+  // start with a slash on a non-first line. `intercepted` is true when the
+  // text names something the daemon handles instead of the agent.
+  private parseSlashPrompt(prompt: unknown[]): {
+    promptText: string;
+    slashFirstWord: string;
+    bareWord: string;
+    isBareAlias: boolean;
+    intercepted: boolean;
+  } {
+    const promptText = extractPromptText(prompt).replace(/\s+$/, "");
+    const slashFirstWord =
+      !promptText.includes("\n") && promptText.startsWith("/")
+        ? (promptText.split(/\s+/)[0] ?? "")
+        : "";
+    const bareWord = slashFirstWord.startsWith("/") ? slashFirstWord.slice(1) : "";
+    // Bare-alias resolution excludes anything already handled by the
+    // dedicated top-level set (hydra/model/mode/sessions/help) and
+    // anything the underlying agent advertises; same reserved-set
+    // logic that gates advertising in aliasableBareVerbs().
+    const isBareAlias = bareWord.length > 0 && this.aliasableBareVerbs().has(bareWord);
+    const intercepted =
+      slashFirstWord === "/model" ||
+      slashFirstWord === "/mode" ||
+      slashFirstWord === "/sessions" ||
+      slashFirstWord === "/help" ||
+      slashFirstWord === "/hydra" ||
+      isBareAlias;
+    return { promptText, slashFirstWord, bareWord, isBareAlias, intercepted };
+  }
+
+  // Dispatch one intercepted slash invocation. Shared by runQueueEntry
+  // (queued path) and runImmediateSlashCommand (busy out-of-band path);
+  // callers own the surrounding turn/broadcast framing.
+  private async dispatchBuiltinSlash(
+    parsed: {
+      promptText: string;
+      slashFirstWord: string;
+      bareWord: string;
+      isBareAlias: boolean;
+    },
+    messageId: string,
+  ): Promise<unknown> {
+    if (parsed.slashFirstWord === "/sessions") {
+      return this.handleSessionsCommand();
+    }
+    if (parsed.slashFirstWord === "/help") {
+      return this.handleHelpCommand();
+    }
+    if (parsed.slashFirstWord === "/mode") {
+      return this.handleModeCommand(parsed.promptText);
+    }
+    if (parsed.slashFirstWord === "/model") {
+      return this.handleModelCommand(parsed.promptText);
+    }
+    if (parsed.isBareAlias) {
+      const rest = parsed.promptText.slice(parsed.slashFirstWord.length).trim();
+      const rewritten = rest
+        ? `/hydra ${parsed.bareWord} ${rest}`
+        : `/hydra ${parsed.bareWord}`;
+      return this.handleSlashCommand(rewritten, messageId);
+    }
+    return this.handleSlashCommand(parsed.promptText, messageId);
+  }
+
+  // True when the parsed invocation names a built-in verb flagged
+  // `immediate` in HYDRA_COMMANDS (or one of the always-immediate
+  // top-level reads). A bare alias only counts when it resolves to a
+  // built-in: an elided extension name keeps queue dispatch, since the
+  // daemon cannot know whether an extension verb tolerates running
+  // mid-turn.
+  private isImmediateSlash(parsed: {
+    promptText: string;
+    slashFirstWord: string;
+    bareWord: string;
+    isBareAlias: boolean;
+  }): boolean {
+    const w = parsed.slashFirstWord;
+    if (w === "/model" || w === "/mode" || w === "/sessions" || w === "/help") {
+      return true;
+    }
+    let verb: string | undefined;
+    if (w === "/hydra") {
+      verb = /^\S+/.exec(parsed.promptText.slice("/hydra".length).trim())?.[0];
+    } else if (
+      parsed.isBareAlias &&
+      this.aliasableBareVerbs().get(parsed.bareWord) === "__hydra__"
+    ) {
+      verb = parsed.bareWord;
+    }
+    if (verb === undefined) {
+      return false;
+    }
+    return HYDRA_COMMANDS.some((c) => c.verb === verb && c.immediate === true);
+  }
+
+  // An immediate-flagged built-in typed while the session is busy runs
+  // out-of-band instead of waiting in the prompt queue: the originator's
+  // session/prompt response settles it, and the echo + reply ride the
+  // synthetic-chunk path. No turn frames are emitted: a nested
+  // prompt_received/turn_complete pair inside the open turn would corrupt
+  // the turn grammar that replay snapping, events paging and fork
+  // anchoring all rely on. When the session is strictly idle the queue
+  // path is already immediate, so flagged verbs take it unchanged and
+  // keep the full chip/turn choreography.
+  private tryImmediateSlashDispatch(
+    client: AttachedClient,
+    params: unknown,
+    messageId: string,
+  ): Promise<unknown> | undefined {
+    const busy =
+      this.promptInFlight ||
+      this.promptQueue.length > 0 ||
+      this.unsolicitedTurn !== undefined;
+    if (!busy) {
+      return undefined;
+    }
+    const promptArray = (((params ?? {}) as { prompt?: unknown[] }).prompt ??
+      []) as unknown[];
+    const parsed = this.parseSlashPrompt(promptArray);
+    if (!parsed.intercepted || !this.isImmediateSlash(parsed)) {
+      return undefined;
+    }
+    return this.runImmediateSlashCommand(client, parsed, messageId);
+  }
+
+  private async runImmediateSlashCommand(
+    client: AttachedClient,
+    parsed: {
+      promptText: string;
+      slashFirstWord: string;
+      bareWord: string;
+      isBareAlias: boolean;
+    },
+    messageId: string,
+  ): Promise<unknown> {
+    // Echo the command for peers (the originator renders its own locally,
+    // so it is excluded like a prompt_received). Recording the echo under
+    // the command's messageId also gives /hydra fork's anchor walk a row
+    // to stop before, so a busy fork carries exactly the history up to
+    // the moment the command was typed.
+    this.recordAndBroadcast(
+      "session/update",
+      {
+        sessionId: this.upstreamSessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `\n» ${parsed.promptText}\n` },
+          messageId,
+          _meta: { "hydra-acp": { synthetic: true, commandEcho: true } },
+        },
+      },
+      client.clientId,
+    );
+    try {
+      return await this.dispatchBuiltinSlash(parsed, messageId);
+    } catch (err) {
+      // The originator gets the JSON-RPC error; peers saw the echo, so
+      // give them the outcome too.
+      this.emitExtensionReply(
+        `${parsed.slashFirstWord} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw err;
+    }
+  }
+
   // Dispatch a /hydra <verb> [args] slash command typed in any client's
   // composer. Returns a synthesized session/prompt response so the
   // caller's promise resolves like a normal turn. To add a verb: append
@@ -11465,55 +11641,12 @@ export class Session {
     // broadcast) but before forwarding to the agent. This includes
     // `/hydra ...` which routes to handleSlashCommand for built-in
     // /hydra verbs and extension-registered commands.
-    //
-    // Trim trailing whitespace only — a leading space or newline
-    // should escape the slash interception so users can send a
-    // literal prompt like " /model ..." or a paste that happens to
-    // start with a slash on a non-first line.
-    const promptText = extractPromptText(entry.prompt).replace(/\s+$/, "");
-    const slashFirstWord =
-      !promptText.includes("\n") && promptText.startsWith("/")
-        ? (promptText.split(/\s+/)[0] ?? "")
-        : "";
-    // Bare aliases: `/verb ...` transparently rewritten to
-    // `/hydra verb ...` when `verb` is a safe non-colliding alias.
-    // Reserved top-level names below are checked first so they always
-    // win over any accidental alias.
-    const bareWord = slashFirstWord.startsWith("/") ? slashFirstWord.slice(1) : "";
-    // Bare-alias resolution excludes anything already handled by the
-    // dedicated top-level switch below (hydra/model/mode/sessions/help)
-    // and anything the underlying agent advertises — same reserved-set
-    // logic that gates advertising in aliasableBareVerbs().
-    const isBareAlias = bareWord.length > 0 && this.aliasableBareVerbs().has(bareWord);
-    if (
-      slashFirstWord === "/model" ||
-      slashFirstWord === "/mode" ||
-      slashFirstWord === "/sessions" ||
-      slashFirstWord === "/help" ||
-      slashFirstWord === "/hydra" ||
-      isBareAlias
-    ) {
+    const parsed = this.parseSlashPrompt(entry.prompt);
+    const { slashFirstWord } = parsed;
+    if (parsed.intercepted) {
       let result: unknown;
       try {
-        if (slashFirstWord === "/sessions") {
-          result = await this.handleSessionsCommand();
-        } else if (slashFirstWord === "/help") {
-          result = await this.handleHelpCommand();
-        } else if (slashFirstWord === "/mode") {
-          result = await this.handleModeCommand(promptText);
-        } else if (slashFirstWord === "/model") {
-          result = await this.handleModelCommand(promptText);
-        } else if (isBareAlias) {
-          const rest = promptText.slice(slashFirstWord.length).trim();
-          const rewritten = rest ? `/hydra ${bareWord} ${rest}` : `/hydra ${bareWord}`;
-          result = await this.handleSlashCommand(rewritten, entry.messageId);
-        } else {
-          // /hydra ... — dispatch via the shared handler, passing the
-          // queue entry's messageId so extension commands can correlate
-          // amends and other queue events back to their in-flight
-          // dispatch.
-          result = await this.handleSlashCommand(promptText, entry.messageId);
-        }
+        result = await this.dispatchBuiltinSlash(parsed, entry.messageId);
       } catch (err) {
         if (!this.closed) {
           this.broadcastTurnComplete(

@@ -13,17 +13,28 @@ export interface HydraCommandSpec {
   description: string;
   // Optional argument hint shown in completions, e.g. "<agent>".
   argsHint?: string;
+  // Dispatch out-of-band when the session is busy instead of waiting in
+  // the prompt queue. Only safe on verbs whose inline body never drives
+  // the upstream agent's conversation (record mutations, reads, or
+  // schedule-and-return actions). When the session is idle the queue
+  // path is already immediate, so flagged verbs take it unchanged and
+  // keep the full prompt_received/turn_complete choreography; the busy
+  // path settles the originator via its session/prompt response and
+  // renders echo + reply as synthetic chunks, emitting no turn frames.
+  immediate?: boolean;
 }
 
 export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   {
     verb: "title",
+    immediate: true,
     name: "hydra title",
     description:
       "Regenerate the session title + synopsis via the agent (or set title manually with an arg)",
   },
   {
     verb: "agent",
+    immediate: true,
     name: "hydra agent",
     argsHint: "<agent | status>",
     description:
@@ -46,6 +57,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "kill",
+    immediate: true,
     name: "hydra kill",
     description:
       "Close this session (kills the agent; record is kept so it can be resumed later)",
@@ -58,6 +70,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "compact",
+    immediate: true,
     name: "hydra compact",
     description:
       "Compact this session's history. Use '/hydra compact status' to inspect current compaction state without triggering.",
@@ -76,6 +89,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "tag",
+    immediate: true,
     name: "hydra tag",
     argsHint: "[<tag...>]",
     description:
@@ -83,12 +97,14 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "untag",
+    immediate: true,
     name: "hydra untag",
     argsHint: "<tag...> | --all",
     description: "Remove tags from this session",
   },
   {
     verb: "priority",
+    immediate: true,
     name: "hydra priority",
     argsHint: "[high | normal]",
     description:
@@ -96,6 +112,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "fork",
+    immediate: true,
     name: "hydra fork",
     argsHint: "[--verbatim] [prompt]",
     description:
@@ -103,6 +120,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "config",
+    immediate: true,
     name: "hydra config",
     argsHint: "[<id> [<value>]]",
     description:
@@ -110,6 +128,7 @@ export const HYDRA_COMMANDS: readonly HydraCommandSpec[] = [
   },
   {
     verb: "schedule",
+    immediate: true,
     name: "hydra schedule",
     argsHint: "[--new] <when> <prompt> | list | run <id> | rm <id>",
     description:

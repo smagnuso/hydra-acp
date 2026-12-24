@@ -3634,6 +3634,183 @@ describe("Session", () => {
       expect(session.turnStartedAt).toBeUndefined();
     });
 
+    it("a flagged built-in typed mid-turn dispatches immediately with a synthetic echo and no turn frames", async () => {
+      const { session, mock } = makeSession("hydra_session_IM1", "u_IM1");
+      const { client: alice, stream: aliceStream } = makeClient();
+      const { client: bob, stream: bobStream } = makeClient();
+      await session.attach(alice, "full");
+      await session.attach(bob, "full");
+      const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+      let releaseTurn: (() => void) | undefined;
+      requestMock.mockImplementation(async (method: string) => {
+        if (method !== "session/prompt") {
+          return undefined;
+        }
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve;
+        });
+        return { stopReason: "end_turn" };
+      });
+      const stuck = session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      while (releaseTurn === undefined) {
+        await new Promise((r) => setImmediate(r));
+      }
+
+      // Would hang until the turn ended if this went through the queue.
+      const result = await session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "/hydra title immediate title" }],
+      });
+      expect(result).toMatchObject({ stopReason: "end_turn" });
+      expect(session.title).toBe("immediate title");
+
+      const updatesOf = (
+        stream: { sent: unknown[] },
+        kind: string,
+      ): unknown[] =>
+        stream.sent.filter(
+          (m) =>
+            typeof m === "object" &&
+            m !== null &&
+            "method" in m &&
+            (m as { method: string }).method === "session/update" &&
+            ((m as { params?: { update?: { sessionUpdate?: string } } }).params
+              ?.update?.sessionUpdate ?? "") === kind,
+        );
+      // The only prompt_received / queue chip is the stuck turn's own; the
+      // command emitted no turn frames and the open turn has no
+      // turn_complete yet.
+      expect(updatesOf(bobStream, "prompt_received")).toHaveLength(1);
+      expect(
+        bobStream.sent.filter(
+          (m) =>
+            "method" in (m as object) &&
+            (m as { method: string }).method === "hydra-acp/prompt_queue/added",
+        ),
+      ).toHaveLength(1);
+      expect(updatesOf(bobStream, "turn_complete")).toHaveLength(0);
+
+      // Peers get the synthetic echo; the originator renders its own, so
+      // it is excluded from the live broadcast.
+      const isEcho = (m: unknown): boolean =>
+        ((m as { params?: { update?: { _meta?: Record<string, unknown> } } })
+          .params?.update?._meta?.["hydra-acp"] as
+          | { commandEcho?: boolean }
+          | undefined)?.commandEcho === true;
+      const bobEcho = updatesOf(bobStream, "agent_message_chunk").find(isEcho);
+      expect(bobEcho).toBeDefined();
+      expect(
+        (bobEcho as { params: { update: { content: { text: string } } } })
+          .params.update.content.text,
+      ).toContain("/hydra title immediate title");
+      expect(
+        updatesOf(aliceStream, "agent_message_chunk").find(isEcho),
+      ).toBeUndefined();
+
+      releaseTurn?.();
+      await stuck;
+
+      // The echo is recorded, so a late-joining client replays it.
+      const { client: carol } = makeClient();
+      const { entries } = await session.attach(carol, "full");
+      const replayedEcho = entries.find(
+        (e: { method: string; params?: unknown }) =>
+          e.method === "session/update" &&
+          ((e.params as { update?: { _meta?: Record<string, unknown> } })
+            .update?._meta?.["hydra-acp"] as
+            | { commandEcho?: boolean }
+            | undefined)?.commandEcho === true,
+      );
+      expect(replayedEcho).toBeDefined();
+    });
+
+    it("an unflagged /hydra verb typed mid-turn still waits in the queue", async () => {
+      const { session, mock } = makeSession("hydra_session_IM2", "u_IM2");
+      const { client: alice } = makeClient();
+      await session.attach(alice, "full");
+      const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+      let releaseTurn: (() => void) | undefined;
+      requestMock.mockImplementation(async (method: string) => {
+        if (method !== "session/prompt") {
+          return undefined;
+        }
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve;
+        });
+        return { stopReason: "end_turn" };
+      });
+      const stuck = session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      while (releaseTurn === undefined) {
+        await new Promise((r) => setImmediate(r));
+      }
+
+      let settled = false;
+      const pending = session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "/hydra nosuchverb" }],
+      });
+      pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      for (let i = 0; i < 5; i++) {
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(settled).toBe(false);
+
+      releaseTurn?.();
+      await stuck;
+      await expect(pending).rejects.toThrow(/unknown \/hydra verb/);
+    });
+
+    it("/model typed mid-turn answers immediately and broadcasts the reply to everyone", async () => {
+      const { session, mock } = makeSession("hydra_session_IM3", "u_IM3");
+      const { client: alice, stream: aliceStream } = makeClient();
+      await session.attach(alice, "full");
+      const requestMock = mock.agent.connection.request as ReturnType<typeof vi.fn>;
+      let releaseTurn: (() => void) | undefined;
+      requestMock.mockImplementation(async (method: string) => {
+        if (method !== "session/prompt") {
+          return undefined;
+        }
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve;
+        });
+        return { stopReason: "end_turn" };
+      });
+      const stuck = session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "hello" }],
+      });
+      while (releaseTurn === undefined) {
+        await new Promise((r) => setImmediate(r));
+      }
+
+      const result = await session.prompt(alice.clientId, {
+        prompt: [{ type: "text", text: "/model" }],
+      });
+      expect(result).toMatchObject({ stopReason: "end_turn" });
+      // The reply (unlike the echo) goes to the originator too.
+      const reply = aliceStream.sent.find(
+        (m) =>
+          "method" in (m as object) &&
+          (m as { method: string }).method === "session/update" &&
+          (
+            (m as { params?: { update?: { content?: { text?: string } } } })
+              .params?.update?.content?.text ?? ""
+          ).includes("no models advertised"),
+      );
+      expect(reply).toBeDefined();
+
+      releaseTurn?.();
+      await stuck;
+    });
+
     it("/hydra title does not seed the session title from the slash text", async () => {
       // A slash command shouldn't become the session title, even if
       // it's the very first prompt (e.g. user fires `/hydra title
