@@ -890,6 +890,11 @@ export interface TuiOptions {
   // over the default "Resuming session…" launch banner when the record
   // is warm.
   resolved?: DiscoveredSession;
+  // Mirror of SessionContext.isFreshFork: set by the in-session picker's
+  // fork hand-off so the restarted runSession labels the launch
+  // "Forking session…" instead of "Resuming session…". One-shot: every
+  // other switch path clears it, exactly like resumeHint.
+  isFreshFork?: boolean;
 }
 
 // Shared view-only preferences that persist across the runSession loop
@@ -6667,7 +6672,7 @@ async function runSession(
       // "back" to re-show the picker, same as the initial-picker flow.
       // Picker abort exits the loop and resumes the warm session.
       let resolvedChoice: { choice: PickerResult; sessions: DiscoveredSession[] } | null = null;
-      let attachOverrides: { readonly?: boolean; cwd?: string; resumeHint?: { agentId: string; cwd: string; upstreamSessionId: string } } | null = null;
+      let attachOverrides: { readonly?: boolean; cwd?: string; isFreshFork?: boolean; resumeHint?: { agentId: string; cwd: string; upstreamSessionId: string } } | null = null;
       // The composer's configDefaultAgent fallback must be the true
       // global default, not `config` (which already carries whatever
       // `.hydra-acp.json` overlay applied at launch cwd) — otherwise ^O
@@ -6831,6 +6836,7 @@ async function runSession(
           attachOverrides = {
             readonly: false,
             cwd: decided.ctx.cwd,
+            isFreshFork: true,
           };
           if (decided.ctx.resumeHint !== undefined) {
             attachOverrides.resumeHint = decided.ctx.resumeHint;
@@ -7040,6 +7046,23 @@ async function runSession(
       if (choice.agentId !== undefined) {
         nextOpts.agentId = choice.agentId;
       }
+      // The launch-label hints must describe the TARGET session, not ride
+      // along from the one being left: re-resolve the row from the
+      // picker's own list, and drop it when the target isn't there (a
+      // just-created fork, whose id postdates the list).
+      const targetRow = resolvedChoice.sessions.find(
+        (s) => s.sessionId === choice.sessionId,
+      );
+      if (targetRow !== undefined) {
+        nextOpts.resolved = targetRow;
+      } else {
+        delete nextOpts.resolved;
+      }
+      if (attachOverrides?.isFreshFork === true) {
+        nextOpts.isFreshFork = true;
+      } else {
+        delete nextOpts.isFreshFork;
+      }
       if (attachOverrides?.resumeHint !== undefined) {
         nextOpts.resumeHint = attachOverrides.resumeHint;
       } else {
@@ -7120,6 +7143,7 @@ async function runSession(
     };
     if (next.agentId !== undefined)
       nextOpts.agentId = next.agentId;
+    delete nextOpts.isFreshFork;
     resume(nextOpts);
   };
 
@@ -7243,6 +7267,7 @@ async function runSession(
     if (match.agentId !== undefined)
       nextOpts.agentId = match.agentId;
     delete nextOpts.resumeHint;
+    delete nextOpts.isFreshFork;
     resume(nextOpts);
   };
 
@@ -12151,6 +12176,9 @@ async function resolveSession(
     }
     if (opts.resolved !== undefined) {
       ctx.resolved = opts.resolved;
+    }
+    if (opts.isFreshFork === true) {
+      ctx.isFreshFork = true;
     }
     const foreignOwner = foreignCwdOwner(opts.resolved);
     if (foreignOwner !== undefined) {
