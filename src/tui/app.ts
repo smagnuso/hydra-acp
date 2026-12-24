@@ -3688,6 +3688,42 @@ async function runSession(
   // UX (currently the compaction prompt) so re-attaches to an already
   // hot session don't keep nagging.
   let attachJustResurrected = false;
+  // Fold the _meta["hydra-acp"] hints from a session/new or
+  // session/attach response into the initial*/resolved* slots above.
+  // workspaceInfo must come off the response: a session isolated with
+  // --workspace moved before this client existed, so no workspace phase
+  // event is coming; without this the bar shows the raw hash path and
+  // the sidebar says nothing about isolation.
+  const applyResponseMeta = (
+    hydraMeta: ReturnType<typeof extractHydraMeta>,
+    configOptions: unknown,
+  ): void => {
+    upstreamSessionId = hydraMeta.upstreamSessionId;
+    if (hydraMeta.agentId) {
+      resolvedAgentId = hydraMeta.agentId;
+    }
+    if (hydraMeta.cwd) {
+      resolvedCwd = hydraMeta.cwd;
+    }
+    initialWorkspace = hydraMeta.workspaceInfo;
+    if (hydraMeta.title) {
+      resolvedTitle = hydraMeta.title;
+    }
+    initialModel = hydraMeta.currentModel;
+    initialMode = hydraMeta.currentMode;
+    initialUsage = hydraMeta.currentUsage;
+    initialTurnStartedAt = hydraMeta.turnStartedAt;
+    initialArmedSince = hydraMeta.armedSince;
+    initialArmedTaskList = hydraMeta.armedTaskList;
+    if (hydraMeta.availableCommands) {
+      initialCommands = normalizeAdvertisedCommands(hydraMeta.availableCommands);
+    }
+    if (hydraMeta.availableModes) {
+      initialModes = hydraMeta.availableModes;
+    }
+    initialConfigOptions = parseResponseConfigOptions(configOptions);
+    initialQueue = hydraMeta.queue;
+  };
   if (ctx.sessionId === "__new__") {
     const hydraNewMeta: Record<string, unknown> = {};
     if (opts.agentId) {
@@ -3835,34 +3871,7 @@ async function runSession(
     if (hydraMeta.clientId) {
       ownClientId = hydraMeta.clientId;
     }
-    upstreamSessionId = hydraMeta.upstreamSessionId;
-    if (hydraMeta.agentId) {
-      resolvedAgentId = hydraMeta.agentId;
-    }
-    if (hydraMeta.cwd) {
-      resolvedCwd = hydraMeta.cwd;
-    }
-    // A session created with --workspace is isolated before any phase
-    // event could reach us, so the binding is read off the response.
-    // The attach branch below needs the same read for the same reason.
-    initialWorkspace = hydraMeta.workspaceInfo;
-    if (hydraMeta.title) {
-      resolvedTitle = hydraMeta.title;
-    }
-    initialModel = hydraMeta.currentModel;
-    initialMode = hydraMeta.currentMode;
-    initialUsage = hydraMeta.currentUsage;
-    initialTurnStartedAt = hydraMeta.turnStartedAt;
-    initialArmedSince = hydraMeta.armedSince;
-    initialArmedTaskList = hydraMeta.armedTaskList;
-    if (hydraMeta.availableCommands) {
-      initialCommands = normalizeAdvertisedCommands(hydraMeta.availableCommands);
-    }
-    if (hydraMeta.availableModes) {
-      initialModes = hydraMeta.availableModes;
-    }
-    initialConfigOptions = parseResponseConfigOptions(created.configOptions);
-    initialQueue = hydraMeta.queue;
+    applyResponseMeta(hydraMeta, created.configOptions);
   } else {
     // Hydra-specific attach options (readonly / drip pacing) and the
     // resume hint all ride under _meta["hydra-acp"] — session/attach
@@ -3957,36 +3966,7 @@ async function runSession(
     exitHint.readonly = opts.readonly === true;
     const hydraMeta = extractHydraMeta(attached._meta ?? undefined);
     attachJustResurrected = hydraMeta.resurrected === true;
-    upstreamSessionId = hydraMeta.upstreamSessionId;
-    if (hydraMeta.agentId) {
-      resolvedAgentId = hydraMeta.agentId;
-    }
-    if (hydraMeta.cwd) {
-      resolvedCwd = hydraMeta.cwd;
-    }
-    // Read with cwd, because for an isolated session cwd alone is a
-    // hash directory that names no project. The move into the workspace
-    // happened before this client existed, so no workspace phase event
-    // is coming: without this the bar showed the raw hash path and the
-    // sidebar said nothing about isolation at all.
-    initialWorkspace = hydraMeta.workspaceInfo;
-    if (hydraMeta.title) {
-      resolvedTitle = hydraMeta.title;
-    }
-    initialModel = hydraMeta.currentModel;
-    initialMode = hydraMeta.currentMode;
-    initialUsage = hydraMeta.currentUsage;
-    initialTurnStartedAt = hydraMeta.turnStartedAt;
-    initialArmedSince = hydraMeta.armedSince;
-    initialArmedTaskList = hydraMeta.armedTaskList;
-    if (hydraMeta.availableCommands) {
-      initialCommands = normalizeAdvertisedCommands(hydraMeta.availableCommands);
-    }
-    if (hydraMeta.availableModes) {
-      initialModes = hydraMeta.availableModes;
-    }
-    initialConfigOptions = parseResponseConfigOptions(attached.configOptions);
-    initialQueue = hydraMeta.queue;
+    applyResponseMeta(hydraMeta, attached.configOptions);
   }
 
   const historyFile = paths.tuiHistoryFile(resolvedSessionId);
@@ -7802,6 +7782,32 @@ async function runSession(
   // until prompt_queue_removed for that messageId tells us to flush
   // (started) or drop (cancelled / abandoned).
   const ownPendingByMid = new Map<string, PendingEcho>();
+  // Stash the user-text echo for later flush, holding a reference so the
+  // caller can splice the entry out on error even if other prompts have
+  // been pushed behind it in the meantime.
+  const pushPendingEcho = (
+    echoText: string,
+    echoDisplayText: string | undefined,
+    echoAttachments: Attachment[],
+  ): { echo: PendingEcho; popEcho: () => void } => {
+    const echo: PendingEcho = {
+      text: echoText,
+      displayText: echoDisplayText ?? echoText,
+      attachments: echoAttachments,
+      flushed: false,
+    };
+    pendingEchoes.push(echo);
+    const popEcho = (): void => {
+      const idx = pendingEchoes.indexOf(echo);
+      if (idx >= 0) {
+        pendingEchoes.splice(idx, 1);
+      }
+      if (echo.messageId !== undefined) {
+        ownPendingByMid.delete(echo.messageId);
+      }
+    };
+    return { echo, popEcho };
+  };
   // messageIds that were the target of a hydra-acp/prompt/amend — used
   // by runPrompt's finally to synthesize a turn-complete with
   // amended: true so the cancelled turn renders as "stopped (amended)"
@@ -7915,22 +7921,7 @@ async function runSession(
     // amendment's messageId. Without this, the user's input would be
     // invisible: amend_prompt doesn't drive runPrompt, and the daemon
     // broadcasts prompt_received for M2 excluding the originator (us).
-    const echo: PendingEcho = {
-      text,
-      displayText: displayText ?? text,
-      attachments,
-      flushed: false,
-    };
-    pendingEchoes.push(echo);
-    const popEcho = (): void => {
-      const idx = pendingEchoes.indexOf(echo);
-      if (idx >= 0) {
-        pendingEchoes.splice(idx, 1);
-      }
-      if (echo.messageId !== undefined) {
-        ownPendingByMid.delete(echo.messageId);
-      }
-    };
+    const { echo, popEcho } = pushPendingEcho(text, displayText, attachments);
     conn
       .request("hydra-acp/prompt/amend", {
         sessionId: resolvedSessionId,
@@ -8009,22 +8000,7 @@ async function runSession(
       return;
     }
     const blocks = buildPromptBlocks(text, attachments);
-    const echo: PendingEcho = {
-      text,
-      displayText: displayText ?? text,
-      attachments,
-      flushed: false,
-    };
-    pendingEchoes.push(echo);
-    const popEcho = (): void => {
-      const idx = pendingEchoes.indexOf(echo);
-      if (idx >= 0) {
-        pendingEchoes.splice(idx, 1);
-      }
-      if (echo.messageId !== undefined) {
-        ownPendingByMid.delete(echo.messageId);
-      }
-    };
+    const { echo, popEcho } = pushPendingEcho(text, displayText, attachments);
     conn
       .request("_session/steering", {
         sessionId: resolvedSessionId,
@@ -8628,16 +8604,7 @@ async function runSession(
     const wasColdWatching = coldWatchTimer !== null;
     stopColdWatch();
     adjustPendingTurns(1, "self");
-    // Stash the user-text echo for later flush. Hold a reference so
-    // we can splice this entry out on error even if other prompts
-    // have been pushed behind it in the meantime.
-    const echo: PendingEcho = {
-      text,
-      displayText: displayText ?? text,
-      attachments,
-      flushed: false,
-    };
-    pendingEchoes.push(echo);
+    const { echo } = pushPendingEcho(text, displayText, attachments);
 
     // Each new turn starts un-escalated: the first cancel is always a soft
     // session/cancel; only a failed/ignored one arms the force-stop.

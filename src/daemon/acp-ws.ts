@@ -1102,44 +1102,8 @@ export function registerAcpWsEndpoint(
         ...(mode !== undefined ? { mode } : {}),
         ...(model !== undefined ? { model } : {}),
       });
-      // forkSession only persists a cold record — no live Session is
-      // spawned. Bind this connection now (resurrect + attach, same as
-      // session/load's cold path) so the fork is immediately promptable
-      // instead of requiring a follow-up session/attach. Same fix as the
-      // standard session/fork alias below — see that handler's comment.
-      let session = deps.manager.get(result.sessionId);
-      if (!session) {
-        const fromDisk = await deps.manager.loadFromDisk(result.sessionId);
-        if (!fromDisk) {
-          throw rpcError(
-            JsonRpcErrorCodes.InternalError,
-            `fork ${result.sessionId} vanished before it could be attached`,
-          );
-        }
-        session = await resurrectFromDisk(deps, {
-          ...fromDisk,
-          onInstallProgress: makeInstallProgressForwarder(connection),
-        });
-      }
-      evictPriorAttachment(state, session, session.sessionId);
-      const client = bindClientToSession(connection, session, state);
-      const { entries: replay } = await session.attach(client, "full");
-      state.attached.set(session.sessionId, {
-        sessionId: session.sessionId,
-        clientId: client.clientId,
-        readonly: false,
-      });
-      for (const note of replay) {
-        if (connection.isClosed()) {
-          break;
-        }
-        await connection
-          .notify(
-            note.method,
-            withFrameSeq(withRecordedAt(note.params, note.recordedAt), note.seq),
-          )
-          .catch(() => undefined);
-      }
+      const session = await liveForkedSession(deps, connection, result.sessionId);
+      await attachWithFullReplay(connection, state, session);
       return { ...result, sessionId: session.sessionId };
     };
     connection.onRequest("hydra-acp/session/fork", (raw) => forkAndAttach(raw, false));
@@ -1200,44 +1164,10 @@ export function registerAcpWsEndpoint(
         ...(cwd !== undefined ? { cwd } : {}),
         mode: "verbatim",
       });
-      // forkSession only persists a cold record — no live Session is
-      // spawned. In plain ACP a returned sessionId is immediately
-      // usable, so bind this connection now (resurrect + attach, same
-      // as session/load's cold path) instead of leaving the caller to
-      // discover it needs a hydra-specific session/attach first.
-      let session = deps.manager.get(result.sessionId);
-      if (!session) {
-        const fromDisk = await deps.manager.loadFromDisk(result.sessionId);
-        if (!fromDisk) {
-          throw rpcError(
-            JsonRpcErrorCodes.InternalError,
-            `fork ${result.sessionId} vanished before it could be attached`,
-          );
-        }
-        session = await resurrectFromDisk(deps, {
-          ...fromDisk,
-          onInstallProgress: makeInstallProgressForwarder(connection),
-        });
-      }
-      evictPriorAttachment(state, session, session.sessionId);
-      const client = bindClientToSession(connection, session, state);
-      const { entries: replay } = await session.attach(client, "full");
-      state.attached.set(session.sessionId, {
-        sessionId: session.sessionId,
-        clientId: client.clientId,
-        readonly: false,
-      });
-      for (const note of replay) {
-        if (connection.isClosed()) {
-          break;
-        }
-        await connection
-          .notify(
-            note.method,
-            withFrameSeq(withRecordedAt(note.params, note.recordedAt), note.seq),
-          )
-          .catch(() => undefined);
-      }
+      // In plain ACP a returned sessionId is immediately usable, so the
+      // caller must not need to discover a hydra-specific session/attach.
+      const session = await liveForkedSession(deps, connection, result.sessionId);
+      await attachWithFullReplay(connection, state, session);
       return { sessionId: session.sessionId };
     });
 
@@ -2396,19 +2326,7 @@ export function registerAcpWsEndpoint(
           "session/resume requires sessionId",
         );
       }
-      const sessionId =
-        (await deps.manager.resolveCanonicalId(rawSessionId)) ?? rawSessionId;
-      let session = deps.manager.get(sessionId);
-      if (!session) {
-        const fromDisk = await deps.manager.loadFromDisk(sessionId);
-        if (!fromDisk) {
-          throw rpcError(
-            JsonRpcErrorCodes.SessionNotFound,
-            `session ${rawSessionId} not found in memory or on disk`,
-          );
-        }
-        session = await resurrectFromDisk(deps, fromDisk);
-      }
+      const session = await getOrResurrect(deps, rawSessionId);
       evictPriorAttachment(state, session, session.sessionId);
       const client = bindClientToSession(connection, session, state);
       await session.attach(client, "pending_only");
@@ -2418,17 +2336,7 @@ export function registerAcpWsEndpoint(
         readonly: false,
       });
       session.replayPendingPermissions(client);
-      const modesPayload = buildModesPayload(session);
-      const modelsPayload = buildModelsPayload(session);
-      return {
-        sessionId: session.sessionId,
-        ...(modesPayload ? { modes: modesPayload } : {}),
-        ...(modelsPayload ? { models: modelsPayload } : {}),
-        configOptions: session.buildConfigOptions(),
-        _meta: buildResponseMeta(deps.manager, session, {
-          clientId: client.clientId,
-        }),
-      };
+      return loadResponse(deps, session, client.clientId);
     });
 
     connection.onRequest("session/load", async (raw) => {
@@ -2441,53 +2349,10 @@ export function registerAcpWsEndpoint(
           "session/load requires sessionId",
         );
       }
-      const sessionId =
-        (await deps.manager.resolveCanonicalId(rawSessionId)) ?? rawSessionId;
-      let session = deps.manager.get(sessionId);
-      if (!session) {
-        const fromDisk = await deps.manager.loadFromDisk(sessionId);
-        if (!fromDisk) {
-          throw rpcError(
-            JsonRpcErrorCodes.SessionNotFound,
-            `session ${rawSessionId} not found in memory or on disk`,
-          );
-        }
-        session = await resurrectFromDisk(deps, fromDisk);
-      }
-      evictPriorAttachment(state, session, session.sessionId);
-      const client = bindClientToSession(connection, session, state);
-      const { entries: replay } = await session.attach(client, "full");
-      state.attached.set(session.sessionId, {
-        sessionId: session.sessionId,
-        clientId: client.clientId,
-        readonly: false,
-      });
-      for (const note of replay) {
-        if (connection.isClosed()) {
-          break;
-        }
-        await connection
-          .notify(
-            note.method,
-            withFrameSeq(withRecordedAt(note.params, note.recordedAt), note.seq),
-          )
-          .catch(() => undefined);
-      }
+      const session = await getOrResurrect(deps, rawSessionId);
+      const client = await attachWithFullReplay(connection, state, session);
       session.replayPendingPermissions(client);
-      const modesPayload = buildModesPayload(session);
-      const modelsPayload = buildModelsPayload(session);
-      return {
-        sessionId: session.sessionId,
-        ...(modesPayload ? { modes: modesPayload } : {}),
-        ...(modelsPayload ? { models: modelsPayload } : {}),
-        configOptions: session.buildConfigOptions(),
-        // session/load is a core ACP spec method: clientId rides under
-        // _meta["hydra-acp"] (not top-level), same as session/new. Lets
-        // deferred-echo clients recognize their own broadcasts.
-        _meta: buildResponseMeta(deps.manager, session, {
-          clientId: client.clientId,
-        }),
-      };
+      return loadResponse(deps, session, client.clientId);
     });
 
     // Validate session/set_model against the session's cached
@@ -3660,6 +3525,105 @@ export function broadcastSessionStarting(
       })
       .catch(() => undefined);
   }
+}
+
+// Bind this connection to the session, attach with a full replay, and
+// stream the buffered notifications. Shared by session/load and both
+// fork verbs (a freshly forked session must be immediately promptable).
+async function attachWithFullReplay(
+  connection: JsonRpcConnection,
+  state: ClientState,
+  session: Session,
+): Promise<AttachedClient> {
+  evictPriorAttachment(state, session, session.sessionId);
+  const client = bindClientToSession(connection, session, state);
+  const { entries: replay } = await session.attach(client, "full");
+  state.attached.set(session.sessionId, {
+    sessionId: session.sessionId,
+    clientId: client.clientId,
+    readonly: false,
+  });
+  for (const note of replay) {
+    if (connection.isClosed()) {
+      break;
+    }
+    await connection
+      .notify(
+        note.method,
+        withFrameSeq(withRecordedAt(note.params, note.recordedAt), note.seq),
+      )
+      .catch(() => undefined);
+  }
+  return client;
+}
+
+// Resolve a sessionId to a live Session, cold-resurrecting from disk
+// when needed; shared by session/load and session/resume.
+async function getOrResurrect(
+  deps: AcpWsDeps,
+  rawSessionId: string,
+): Promise<Session> {
+  const sessionId =
+    (await deps.manager.resolveCanonicalId(rawSessionId)) ?? rawSessionId;
+  const session = deps.manager.get(sessionId);
+  if (session) {
+    return session;
+  }
+  const fromDisk = await deps.manager.loadFromDisk(sessionId);
+  if (!fromDisk) {
+    throw rpcError(
+      JsonRpcErrorCodes.SessionNotFound,
+      `session ${rawSessionId} not found in memory or on disk`,
+    );
+  }
+  return resurrectFromDisk(deps, fromDisk);
+}
+
+// forkSession only persists a cold record (no live Session is spawned);
+// bring the fork live so the caller's connection can attach immediately
+// instead of needing a follow-up session/attach.
+async function liveForkedSession(
+  deps: AcpWsDeps,
+  connection: JsonRpcConnection,
+  forkedSessionId: string,
+): Promise<Session> {
+  const session = deps.manager.get(forkedSessionId);
+  if (session) {
+    return session;
+  }
+  const fromDisk = await deps.manager.loadFromDisk(forkedSessionId);
+  if (!fromDisk) {
+    throw rpcError(
+      JsonRpcErrorCodes.InternalError,
+      `fork ${forkedSessionId} vanished before it could be attached`,
+    );
+  }
+  return resurrectFromDisk(deps, {
+    ...fromDisk,
+    onInstallProgress: makeInstallProgressForwarder(connection),
+  });
+}
+
+// Response payload shared by session/load and session/resume. These are
+// core ACP spec methods, so clientId rides under _meta["hydra-acp"] (not
+// top-level), same as session/new; lets deferred-echo clients recognize
+// their own broadcasts.
+function loadResponse(
+  deps: AcpWsDeps,
+  session: Session,
+  clientId: string,
+): Record<string, unknown> {
+  const modesPayload = buildModesPayload(session);
+  const modelsPayload = buildModelsPayload(session);
+  return {
+    sessionId: session.sessionId,
+    ...(modesPayload ? { modes: modesPayload } : {}),
+    ...(modelsPayload ? { models: modelsPayload } : {}),
+    configOptions: session.buildConfigOptions(),
+    _meta: buildResponseMeta(deps.manager, session, {
+      clientId,
+    }),
+  };
 }
 
 function bindClientToSession(
