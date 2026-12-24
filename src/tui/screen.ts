@@ -448,7 +448,7 @@ export type FormClickTarget =
   | { kind: "row"; row: number; caretOffset?: number; select?: boolean }
   | { kind: "hint"; action: FormHintAction };
 
-// A resolved click inside the permission modal.
+// A resolved click inside the permission or compaction modal.
 //
 //   option  the option row clicked (or hovered, with `select`). Without
 //           `select` this SUBMITS that option.
@@ -457,11 +457,7 @@ export type PermissionClickTarget =
   | { kind: "option"; index: number; select?: boolean }
   | { kind: "hint"; action: "commit" | "cancel" };
 
-// A resolved click inside the compaction modal. Same vocabulary as the
-// permission modal's — the two share a layout and a decision shape.
-export type CompactionClickTarget =
-  | { kind: "option"; index: number; select?: boolean }
-  | { kind: "hint"; action: "commit" | "cancel" };
+export type CompactionClickTarget = PermissionClickTarget;
 
 // Per-row click geometry recorded at paint time.
 interface FormRowHitInfo {
@@ -608,12 +604,6 @@ const MIN_FORM_WINDOW = 3;
 const MAX_HELP_ROWS = 30;
 const MAX_COMPLETION_ROWS = 6;
 const MAX_CHIP_ROWS = 4;
-// message line + options line + hint line
-// Compaction prompt is dynamic — see compactionRows() — but at least
-// 5 (title + question + 2 options + hint). Kept here only for tests
-// that need a baseline guard.
-const COMPACTION_PROMPT_MIN_ROWS = 5;
-void COMPACTION_PROMPT_MIN_ROWS;
 // Default minimum interval between content-driven repaints (agent text
 // chunks, tool/plan upserts, elapsed ticks). Without this we full-redraw
 // 10–50× per second during streaming, which is wasteful and made flicker
@@ -678,6 +668,210 @@ function mouseButtonFromEventName(name: string): MouseEvent["button"] {
     return "left";
   }
   return "other";
+}
+
+interface ChoiceSpec {
+  options: Array<{ label: string }>;
+  selectedIndex: number;
+}
+
+interface ChoiceLine {
+  sig: string;
+  token: "prompt-text" | "modal-hint" | "content";
+  text: string;
+}
+
+// The permission and compaction modals: a few lines of explanation, numbered
+// options and a row of hint words, drawn over the prompt area.
+class ChoiceModal<S extends ChoiceSpec> {
+  spec: S | null = null;
+  // Cleared by the screen when a higher-precedence modal is drawn on top.
+  region: { top: number; bottom: number } | null = null;
+  // Recorded at paint time, so hit-testing never re-derives the geometry.
+  private rowHits = new Map<number, number>();
+  private hintHits: Array<{ row: number; start: number; end: number; action: "commit" | "cancel" }> = [];
+  private pressHit: PermissionClickTarget | null = null;
+  // When the modal appeared. It arrives unbidden and its choices can't be
+  // taken back, so clicks right after that are dropped; hover and the
+  // keyboard are unaffected.
+  private armedAt = 0;
+
+  constructor(
+    private readonly options: {
+      sig: string;
+      marker: string;
+      hints: readonly FormHintSpec[];
+      maxRows: number;
+      tooSoon: string;
+      header: (spec: S, width: number) => ChoiceLine[];
+      onClick: ((target: PermissionClickTarget) => void) | undefined;
+    },
+  ) {}
+
+  // Returns true when the modal has just appeared.
+  set(spec: S | null): boolean {
+    const appeared = spec !== null && this.spec === null;
+    // Arm on appearance only: the app pushes a spec on every arrow key.
+    if (appeared) {
+      this.armedAt = Date.now();
+    }
+    this.spec = spec ? { ...spec } : null;
+    if (spec === null) {
+      this.rowHits.clear();
+      this.hintHits = [];
+      this.region = null;
+      this.pressHit = null;
+    }
+    return appeared;
+  }
+
+  private headerLines(width: number): ChoiceLine[] {
+    return this.spec ? this.options.header(this.spec, width) : [];
+  }
+
+  rows(width: number): number {
+    if (!this.spec) {
+      return 0;
+    }
+    // header + options + hint
+    return Math.min(
+      this.options.maxRows,
+      this.headerLines(width).length + this.spec.options.length + 1,
+    );
+  }
+
+  // Screen row of the selected option, for parking the cursor.
+  selectedRow(top: number, width: number): number {
+    return top + this.headerLines(width).length + (this.spec?.selectedIndex ?? 0);
+  }
+
+  draw(
+    term: Terminal,
+    top: number,
+    paintRow: (row: number, signature: string, paint: () => void) => void,
+  ): void {
+    const spec = this.spec;
+    if (!spec) {
+      return;
+    }
+    const w = term.width;
+    const rows = this.rows(w);
+    let row = top;
+    this.rowHits.clear();
+    this.hintHits = [];
+    this.region = { top, bottom: top + rows - 1 };
+    const writeRow = (sig: string, draw: () => void): void => {
+      if (row >= top + rows) {
+        return;
+      }
+      paintRow(row, `${this.options.sig}|${sig}`, draw);
+      row += 1;
+    };
+    for (const line of this.headerLines(w)) {
+      writeRow(line.sig, () => {
+        paint(term, line.token, line.text);
+      });
+    }
+    for (let i = 0; i < spec.options.length; i++) {
+      if (row >= top + rows - 1) {
+        break;
+      }
+      const opt = spec.options[i];
+      if (!opt) {
+        continue;
+      }
+      const isSel = i === spec.selectedIndex;
+      const marker = isSel ? this.options.marker : " ";
+      const body = ` ${marker} ${i + 1}. ${truncate(opt.label, w - 8)}`;
+      this.rowHits.set(row, i);
+      writeRow(`o|${w}|${i}|${isSel ? "1" : "0"}|${opt.label}`, () => {
+        paint(term, isSel ? "modal-option-selected" : "modal-option", body);
+      });
+    }
+    const hints = layoutFormHints(this.options.hints, w);
+    for (const span of hints.spans) {
+      // layoutFormHints is shared with the form, whose vocabulary is wider.
+      if (span.action === "commit" || span.action === "cancel") {
+        this.hintHits.push({ row, start: span.start, end: span.end, action: span.action });
+      }
+    }
+    writeRow(`hint|${w}|${hints.text}`, () => {
+      paint(term, "modal-hint", ` ${hints.text}`);
+    });
+  }
+
+  isCell(y: number): boolean {
+    const region = this.region;
+    return (
+      this.spec !== null &&
+      region !== null &&
+      y >= region.top &&
+      y <= region.bottom
+    );
+  }
+
+  hitAt(x: number, y: number): PermissionClickTarget | null {
+    if (!this.isCell(y)) {
+      return null;
+    }
+    for (const hint of this.hintHits) {
+      if (hint.row === y && x >= hint.start && x <= hint.end) {
+        return { kind: "hint", action: hint.action };
+      }
+    }
+    const index = this.rowHits.get(y);
+    return index === undefined ? null : { kind: "option", index };
+  }
+
+  // Moves the selection without submitting it.
+  select(index: number): void {
+    if (this.spec !== null && index !== this.spec.selectedIndex) {
+      this.options.onClick?.({ kind: "option", index, select: true });
+    }
+  }
+
+  step(delta: number): void {
+    if (this.spec === null || this.spec.options.length === 0) {
+      return;
+    }
+    this.select(
+      Math.max(0, Math.min(this.spec.options.length - 1, this.spec.selectedIndex + delta)),
+    );
+  }
+
+  // Claims the whole modal: nothing behind it is the user's target.
+  press(cell: { x: number; y: number }): boolean {
+    this.pressHit = this.hitAt(cell.x, cell.y);
+    return this.isCell(cell.y);
+  }
+
+  // `tooSoon` is told why a click was dropped rather than silently eating it.
+  release(
+    cell: { x: number; y: number } | null,
+    tooSoon: (message: string) => void,
+  ): boolean {
+    const pressed = this.pressHit;
+    this.pressHit = null;
+    if (pressed === null || cell === null || !this.isCell(cell.y)) {
+      return pressed !== null;
+    }
+    const hit = this.hitAt(cell.x, cell.y);
+    const same =
+      hit?.kind === "option"
+        ? pressed.kind === "option" && hit.index === pressed.index
+        : hit?.kind === "hint" &&
+          pressed.kind === "hint" &&
+          hit.action === pressed.action;
+    if (hit === null || !same) {
+      return true;
+    }
+    if (Date.now() - this.armedAt < PERMISSION_CLICK_ARM_MS) {
+      tooSoon(this.options.tooSoon);
+      return true;
+    }
+    this.options.onClick?.(hit);
+    return true;
+  }
 }
 
 export class Screen {
@@ -853,7 +1047,8 @@ export class Screen {
   // that was valid last frame can be stale now).
   private sidebarScrollOffset = 0;
   private sidebarOverflowRows = 0;
-  private permissionPrompt: PermissionPromptSpec | null = null;
+  readonly permission: ChoiceModal<PermissionPromptSpec>;
+  readonly compaction: ChoiceModal<CompactionPromptSpec>;
   private formPrompt: FormPromptSpec | null = null;
   // Click targets inside the form modal, recorded by drawFormPrompt the
   // same way barHits is: the renderer already knows the geometry, so
@@ -874,37 +1069,6 @@ export class Screen {
   // different form (or a changed row count) re-centres on its selection.
   private formWindowTop = 0;
   private formWindowKey: string | null = null;
-  // Permission modal click targets, recorded at paint time like the form's.
-  private permissionRowHits = new Map<number, number>();
-  private permissionHintHits: Array<{
-    row: number;
-    start: number;
-    end: number;
-    action: "commit" | "cancel";
-  }> = [];
-  private permissionRegion: { top: number; bottom: number } | null = null;
-  private permissionPressHit: PermissionClickTarget | null = null;
-  // When the modal appeared. A permission grant is not undoable, and this
-  // modal arrives unbidden mid-turn, so a click that was already travelling
-  // toward the transcript must not land on "Allow always". Clicks inside
-  // this window are dropped; hover and the keyboard are unaffected.
-  private permissionArmedAt = 0;
-  private compactionPrompt: CompactionPromptSpec | null = null;
-  // Compaction modal click targets. Same shape as the permission modal's:
-  // it borrows that modal's layout, so it borrows its mouse rules too.
-  private compactionRowHits = new Map<number, number>();
-  private compactionHintHits: Array<{
-    row: number;
-    start: number;
-    end: number;
-    action: "commit" | "cancel";
-  }> = [];
-  private compactionRegion: { top: number; bottom: number } | null = null;
-  private compactionPressHit: CompactionClickTarget | null = null;
-  // Like permissionArmedAt: this prompt appears unbidden right after
-  // attach, so a click already on its way to the transcript must not
-  // land on "Compact now".
-  private compactionArmedAt = 0;
   private helpRegion: { top: number; bottom: number } | null = null;
   private helpPressed = false;
   private helpPrompt: HelpPromptSpec | null = null;
@@ -1065,8 +1229,6 @@ export class Screen {
   private lastBarClick: { id: string; t: number } | null = null;
   private onBarAction: ScreenOptions["onBarAction"];
   private onFormClick: ScreenOptions["onFormClick"];
-  private onPermissionClick: ScreenOptions["onPermissionClick"];
-  private onCompactionClick: ScreenOptions["onCompactionClick"];
   private onHelpClick: ScreenOptions["onHelpClick"];
   private hoveredBlockKey: string | null = null;
   private hoveredSubKey: string | null = null;
@@ -1337,8 +1499,36 @@ export class Screen {
     this.onMouse = opts.onMouse;
     this.onBarAction = opts.onBarAction;
     this.onFormClick = opts.onFormClick;
-    this.onPermissionClick = opts.onPermissionClick;
-    this.onCompactionClick = opts.onCompactionClick;
+    this.permission = new ChoiceModal<PermissionPromptSpec>({
+      sig: "perm",
+      marker: "›",
+      hints: PERMISSION_HINTS,
+      maxRows: MAX_PERMISSION_ROWS,
+      tooSoon: "permission prompt just appeared, click again to confirm",
+      header: (spec, w) => {
+        const sub = spec.detail && spec.detail.length > 0
+          ? spec.detail
+          : "This action requires approval";
+        return [
+          { sig: `t|${w}|${spec.title}`, token: "prompt-text", text: ` ▲ ${truncate(spec.title, w - 4)}` },
+          { sig: `sub|${w}|${sub}`, token: "modal-hint", text: ` ${truncate(sub, w - 2)}` },
+          { sig: `q|${w}`, token: "content", text: " Do you want to proceed?" },
+        ];
+      },
+      onClick: opts.onPermissionClick,
+    });
+    this.compaction = new ChoiceModal<CompactionPromptSpec>({
+      sig: "cpct",
+      marker: "›",
+      hints: COMPACTION_HINTS,
+      maxRows: Number.POSITIVE_INFINITY,
+      tooSoon: "compaction prompt just appeared, click again to confirm",
+      header: (spec, w) => [
+        { sig: `msg|${w}|${spec.message}`, token: "prompt-text", text: ` ${truncate(spec.message, w - 2)}` },
+        { sig: `q|${w}`, token: "content", text: " Compact now to reduce future per-turn token cost?" },
+      ],
+      onClick: opts.onCompactionClick,
+    });
     this.onHelpClick = opts.onHelpClick;
     this.onHoverRun = opts.onHoverRun;
     this.onBlockVisible = opts.onBlockVisible;
@@ -2830,7 +3020,7 @@ export class Screen {
   // the "needs you" signal that reaches the taskbar while the window is in
   // the background. Disabled entirely when tui.progressIndicator is false.
   private syncProgressIndicator(): void {
-    if (this.permissionPrompt !== null) {
+    if (this.permission.spec !== null) {
       this.writeProgressIndicator(4);
       return;
     }
@@ -3641,24 +3831,13 @@ export class Screen {
   // While a permission prompt is active, the prompt area is replaced with
   // an interactive options list. Pass null to dismiss.
   setPermissionPrompt(spec: PermissionPromptSpec | null): void {
-    if (spec !== null && this.permissionPrompt === null) {
+    if (this.permission.set(spec)) {
       this.clearSelection();
-      // Start the arm timer on APPEARANCE only. The app re-pushes a spec on
-      // every arrow key, and restarting it there would make the modal
-      // unclickable for as long as you kept navigating.
-      this.permissionArmedAt = Date.now();
-    }
-    this.permissionPrompt = spec ? { ...spec } : null;
-    if (spec === null) {
-      this.permissionRowHits.clear();
-      this.permissionHintHits = [];
-      this.permissionRegion = null;
-      this.permissionPressHit = null;
     }
     // The one signal neither the session bar nor the banner carries;
     // A host renders it as `blocked`, which is what drives its attention
     // rollup.
-    reportPermission(this.permissionPrompt !== null);
+    reportPermission(spec !== null);
     this.syncProgressIndicator();
     this.repaint();
   }
@@ -3695,32 +3874,21 @@ export class Screen {
   }
 
   isCompactionPromptActive(): boolean {
-    return this.compactionPrompt !== null;
+    return this.compaction.spec !== null;
   }
 
   // Read-only view of the current spec for callers that need to cycle
   // the selection (TUI key handler) or check which option is active.
   compactionPromptSpec(): CompactionPromptSpec | null {
-    return this.compactionPrompt ? { ...this.compactionPrompt } : null;
+    return this.compaction.spec ? { ...this.compaction.spec } : null;
   }
 
   // Compaction prompt shown once per attach when the unsummarized tail
   // is large enough that the daemon's shouldCompact heuristic fires.
   // Pass null to dismiss.
   setCompactionPrompt(spec: CompactionPromptSpec | null): void {
-    if (spec !== null && this.compactionPrompt === null) {
+    if (this.compaction.set(spec)) {
       this.clearSelection();
-      // Arm on APPEARANCE only — the app re-pushes a spec on every arrow
-      // key, and restarting the timer there would keep the modal
-      // unclickable for as long as you kept navigating.
-      this.compactionArmedAt = Date.now();
-    }
-    this.compactionPrompt = spec ? { ...spec } : null;
-    if (spec === null) {
-      this.compactionRowHits.clear();
-      this.compactionHintHits = [];
-      this.compactionRegion = null;
-      this.compactionPressHit = null;
     }
     this.repaint();
   }
@@ -4139,8 +4307,8 @@ export class Screen {
         this.stepFormCursor(name === "MOUSE_WHEEL_UP" ? -3 : 3);
         return;
       }
-      if (wheelCell !== null && this.isCompactionCell(wheelCell.y)) {
-        this.stepCompactionCursor(name === "MOUSE_WHEEL_UP" ? -1 : 1);
+      if (wheelCell !== null && this.compaction.isCell(wheelCell.y)) {
+        this.compaction.step(name === "MOUSE_WHEEL_UP" ? -1 : 1);
         return;
       }
       if (
@@ -4221,40 +4389,15 @@ export class Screen {
             : "default",
         );
       }
-      // Permission modal: hover selects the option under the pointer, so
-      // the keyboard and the mouse agree on what Enter would submit.
-      if (cell !== null && this.isPermissionCell(cell.y)) {
-        const hit = this.permissionHitAt(cell.x, cell.y);
-        this.setPointerShape(hit !== null ? "pointer" : "default");
-        if (
-          hit !== null &&
-          hit.kind === "option" &&
-          this.permissionPrompt !== null &&
-          hit.index !== this.permissionPrompt.selectedIndex
-        ) {
-          this.onPermissionClick?.({
-            kind: "option",
-            index: hit.index,
-            select: true,
-          });
-        }
-      }
-      // Compaction modal: same rule as the permission modal it borrows
-      // its layout from.
-      if (cell !== null && this.isCompactionCell(cell.y)) {
-        const hit = this.compactionHitAt(cell.x, cell.y);
-        this.setPointerShape(hit !== null ? "pointer" : "default");
-        if (
-          hit !== null &&
-          hit.kind === "option" &&
-          this.compactionPrompt !== null &&
-          hit.index !== this.compactionPrompt.selectedIndex
-        ) {
-          this.onCompactionClick?.({
-            kind: "option",
-            index: hit.index,
-            select: true,
-          });
+      // Hover selects the option under the pointer, so the keyboard and the
+      // mouse agree on what Enter would submit.
+      for (const modal of [this.permission, this.compaction]) {
+        if (cell !== null && modal.isCell(cell.y)) {
+          const hit = modal.hitAt(cell.x, cell.y);
+          this.setPointerShape(hit !== null ? "pointer" : "default");
+          if (hit?.kind === "option") {
+            modal.select(hit.index);
+          }
         }
       }
       // Same affordance inside the form modal: its rows and hint words are
@@ -4397,11 +4540,11 @@ export class Screen {
       }
       // Likewise the modals: they own their rows while open. Permission
       // first, matching the key path, where it outranks the form.
-      if (cell !== null && this.handlePermissionPress(cell)) {
+      if (cell !== null && this.permission.press(cell)) {
         this.pressCell = null;
         return;
       }
-      if (cell !== null && this.handleCompactionPress(cell)) {
+      if (cell !== null && this.compaction.press(cell)) {
         this.pressCell = null;
         return;
       }
@@ -4468,11 +4611,12 @@ export class Screen {
         this.pressCell = null;
         return;
       }
-      if (this.handlePermissionRelease(cell)) {
+      const tooSoon = (message: string): void => this.notify(message);
+      if (this.permission.release(cell, tooSoon)) {
         this.pressCell = null;
         return;
       }
-      if (this.handleCompactionRelease(cell)) {
+      if (this.compaction.release(cell, tooSoon)) {
         this.pressCell = null;
         return;
       }
@@ -7116,8 +7260,8 @@ export class Screen {
       this.drawBar("sessionbar", this.term.height);
       this.placeCursor();
       if (
-        this.permissionPrompt ||
-        this.compactionPrompt ||
+        this.permission.spec ||
+        this.compaction.spec ||
         this.helpPrompt
       ) {
         this.term.hideCursor(false);
@@ -8098,7 +8242,7 @@ export class Screen {
 
   private completionRows(): number {
     if (
-      this.permissionPrompt ||
+      this.permission.spec ||
       this.formPrompt ||
       this.helpPrompt
     ) {
@@ -8312,9 +8456,9 @@ export class Screen {
     visualRows: PromptVisualRow[];
   } | null {
     if (
-      this.permissionPrompt ||
+      this.permission.spec ||
       this.formPrompt ||
-      this.compactionPrompt ||
+      this.compaction.spec ||
       this.helpPrompt ||
       this.scrollbackSearch ||
       this.readonly
@@ -8649,17 +8793,17 @@ export class Screen {
   private drawPrompt(): void {
     // A modal's click region is only live while it is the modal actually
     // on screen; a higher-precedence one stales it.
-    if (this.permissionPrompt || this.formPrompt) {
-      this.compactionRegion = null;
+    if (this.permission.spec || this.formPrompt) {
+      this.compaction.region = null;
     }
     if (
-      this.permissionPrompt ||
+      this.permission.spec ||
       this.formPrompt ||
-      this.compactionPrompt
+      this.compaction.spec
     ) {
       this.helpRegion = null;
     }
-    if (this.permissionPrompt) {
+    if (this.permission.spec) {
       this.drawPermissionPrompt();
       return;
     }
@@ -8667,7 +8811,7 @@ export class Screen {
       this.drawFormPrompt();
       return;
     }
-    if (this.compactionPrompt) {
+    if (this.compaction.spec) {
       this.drawCompactionPrompt();
       return;
     }
@@ -8773,169 +8917,18 @@ export class Screen {
   }
 
   private drawCompactionPrompt(): void {
-    const spec = this.compactionPrompt;
-    if (!spec) {
-      return;
-    }
-    const w = this.term.width;
-    const rows = this.compactionRows();
     const top =
       this.term.height -
-      rows -
+      this.compaction.rows(this.term.width) -
       BANNER_ROWS -
       BANNER_SEPARATOR_ROWS -
       SESSIONBAR_ROWS +
       1;
-    let row = top;
-    // Rebuilt every frame, like the permission modal's: the option rows
-    // move as the modal is redrawn.
-    this.compactionRowHits.clear();
-    this.compactionHintHits = [];
-    this.compactionRegion = { top, bottom: top + rows - 1 };
-    const writeRow = (sig: string, paint: () => void): void => {
-      if (row >= top + rows) {
-        return;
-      }
-      this.paintRow(row, sig, paint);
-      row += 1;
-    };
-    // Shares `prompt-text` with the permission prompt's title — both
-    // interrupt the user for a decision.
-    writeRow(`cpct|msg|${w}|${spec.message}`, () => {
-      paint(this.term, "prompt-text", ` ${truncate(spec.message, w - 2)}`);
-    });
-    writeRow(`cpct|q|${w}`, () => {
-      paint(
-        this.term,
-        "content",
-        " Compact now to reduce future per-turn token cost?",
-      );
-    });
-    for (let i = 0; i < spec.options.length; i++) {
-      if (row >= top + rows - 1) {
-        break;
-      }
-      const opt = spec.options[i];
-      if (!opt) {
-        continue;
-      }
-      const isSel = i === spec.selectedIndex;
-      const marker = isSel ? "\u276f" : " ";
-      const body = ` ${marker} ${i + 1}. ${truncate(opt.label, w - 8)}`;
-      this.compactionRowHits.set(row, i);
-      writeRow(`cpct|o|${w}|${i}|${isSel ? "1" : "0"}|${opt.label}`, () => {
-        if (isSel) {
-          paint(this.term, "modal-option-selected", body);
-        } else {
-          paint(this.term, "modal-option", body);
-        }
-      });
-    }
-    const hints = layoutFormHints(COMPACTION_HINTS, w);
-    const hintRow = row;
-    for (const span of hints.spans) {
-      if (span.action === "commit" || span.action === "cancel") {
-        this.compactionHintHits.push({
-          row: hintRow,
-          start: span.start,
-          end: span.end,
-          action: span.action,
-        });
-      }
-    }
-    writeRow(`cpct|hint|${w}|${hints.text}`, () => {
-      paint(this.term, "modal-hint", ` ${hints.text}`);
+    this.compaction.draw(this.term, top, (row, signature, draw) => {
+      this.paintRow(row, signature, draw);
     });
   }
 
-  isCompactionCell(y: number): boolean {
-    const region = this.compactionRegion;
-    return (
-      this.compactionPrompt !== null &&
-      region !== null &&
-      y >= region.top &&
-      y <= region.bottom
-    );
-  }
-
-  compactionHitAt(x: number, y: number): CompactionClickTarget | null {
-    if (!this.isCompactionCell(y)) {
-      return null;
-    }
-    for (const hint of this.compactionHintHits) {
-      if (hint.row === y && x >= hint.start && x <= hint.end) {
-        return { kind: "hint", action: hint.action };
-      }
-    }
-    const index = this.compactionRowHits.get(y);
-    return index === undefined ? null : { kind: "option", index };
-  }
-
-  // Wheel over the modal walks its options, the way it does over the form.
-  private stepCompactionCursor(delta: number): void {
-    const spec = this.compactionPrompt;
-    if (spec === null || spec.options.length === 0) {
-      return;
-    }
-    const next = Math.max(
-      0,
-      Math.min(spec.options.length - 1, spec.selectedIndex + delta),
-    );
-    if (next === spec.selectedIndex) {
-      return;
-    }
-    this.onCompactionClick?.({ kind: "option", index: next, select: true });
-  }
-
-  private handleCompactionPress(cell: { x: number; y: number }): boolean {
-    if (!this.isCompactionCell(cell.y)) {
-      this.compactionPressHit = null;
-      return false;
-    }
-    this.compactionPressHit = this.compactionHitAt(cell.x, cell.y);
-    // Claim the whole modal: nothing behind it is the user's target.
-    return true;
-  }
-
-  private handleCompactionRelease(cell: { x: number; y: number } | null): boolean {
-    const pressed = this.compactionPressHit;
-    this.compactionPressHit = null;
-    if (pressed === null || cell === null || !this.isCompactionCell(cell.y)) {
-      return pressed !== null;
-    }
-    const hit = this.compactionHitAt(cell.x, cell.y);
-    if (hit === null || hit.kind !== pressed.kind) {
-      return true;
-    }
-    if (
-      hit.kind === "option" &&
-      pressed.kind === "option" &&
-      hit.index !== pressed.index
-    ) {
-      return true;
-    }
-    if (
-      hit.kind === "hint" &&
-      pressed.kind === "hint" &&
-      hit.action !== pressed.action
-    ) {
-      return true;
-    }
-    if (Date.now() - this.compactionArmedAt < PERMISSION_CLICK_ARM_MS) {
-      this.notify("compaction prompt just appeared, click again to confirm");
-      return true;
-    }
-    this.onCompactionClick?.(hit);
-    return true;
-  }
-
-  private compactionRows(): number {
-    if (!this.compactionPrompt) {
-      return 0;
-    }
-    // title + question + N options + hint = 3 + N
-    return 3 + this.compactionPrompt.options.length;
-  }
 
   private drawHelpPrompt(): void {
     const spec = this.helpPrompt;
@@ -9034,148 +9027,16 @@ export class Screen {
   }
 
   private drawPermissionPrompt(): void {
-    const spec = this.permissionPrompt;
-    if (!spec) {
-      return;
-    }
-    const w = this.term.width;
-    const rows = this.permissionRows();
     const top =
       this.term.height -
-      rows -
+      this.permission.rows(this.term.width) -
       BANNER_ROWS -
       BANNER_SEPARATOR_ROWS -
       SESSIONBAR_ROWS +
       1;
-    let row = top;
-    // Rebuilt every frame: the option list and the row it lands on both
-    // move as the modal is redrawn.
-    this.permissionRowHits.clear();
-    this.permissionHintHits = [];
-    this.permissionRegion = { top, bottom: top + rows - 1 };
-    const writeRow = (sig: string, paint: () => void): void => {
-      if (row >= top + rows) {
-        return;
-      }
-      this.paintRow(row, sig, paint);
-      row += 1;
-    };
-    writeRow(`perm|t|${w}|${spec.title}`, () => {
-      paint(this.term, "prompt-text", ` ▲ ${truncate(spec.title, w - 4)}`);
+    this.permission.draw(this.term, top, (row, signature, draw) => {
+      this.paintRow(row, signature, draw);
     });
-    const sub = spec.detail && spec.detail.length > 0
-      ? spec.detail
-      : "This action requires approval";
-    writeRow(`perm|sub|${w}|${sub}`, () => {
-      paint(this.term, "modal-hint", ` ${truncate(sub, w - 2)}`);
-    });
-    writeRow(`perm|q|${w}`, () => {
-      paint(this.term, "content", " Do you want to proceed?");
-    });
-    for (let i = 0; i < spec.options.length; i++) {
-      if (row >= top + rows - 1) {
-        break;
-      }
-      const opt = spec.options[i];
-      if (!opt) {
-        continue;
-      }
-      const isSel = i === spec.selectedIndex;
-      const marker = isSel ? "›" : " ";
-      const body = ` ${marker} ${i + 1}. ${truncate(opt.label, w - 8)}`;
-      this.permissionRowHits.set(row, i);
-      writeRow(`perm|o|${w}|${i}|${isSel ? "1" : "0"}|${opt.label}`, () => {
-        if (isSel) {
-          paint(this.term, "modal-option-selected", body);
-        } else {
-          paint(this.term, "modal-option", body);
-        }
-      });
-    }
-    const hints = layoutFormHints(PERMISSION_HINTS, w);
-    const hintRow = row;
-    for (const span of hints.spans) {
-      // Only the two the permission modal understands; layoutFormHints is
-      // shared with the form, whose vocabulary is wider.
-      if (span.action === "commit" || span.action === "cancel") {
-        this.permissionHintHits.push({
-          row: hintRow,
-          start: span.start,
-          end: span.end,
-          action: span.action,
-        });
-      }
-    }
-    writeRow(`perm|hint|${w}|${hints.text}`, () => {
-      paint(this.term, "modal-hint", ` ${hints.text}`);
-    });
-  }
-
-  isPermissionCell(y: number): boolean {
-    const region = this.permissionRegion;
-    return (
-      this.permissionPrompt !== null &&
-      region !== null &&
-      y >= region.top &&
-      y <= region.bottom
-    );
-  }
-
-  permissionHitAt(x: number, y: number): PermissionClickTarget | null {
-    if (!this.isPermissionCell(y)) {
-      return null;
-    }
-    for (const hint of this.permissionHintHits) {
-      if (hint.row === y && x >= hint.start && x <= hint.end) {
-        return { kind: "hint", action: hint.action };
-      }
-    }
-    const index = this.permissionRowHits.get(y);
-    return index === undefined ? null : { kind: "option", index };
-  }
-
-  private handlePermissionPress(cell: { x: number; y: number }): boolean {
-    if (!this.isPermissionCell(cell.y)) {
-      this.permissionPressHit = null;
-      return false;
-    }
-    this.permissionPressHit = this.permissionHitAt(cell.x, cell.y);
-    // Claim the whole modal: nothing behind it is the user's target.
-    return true;
-  }
-
-  private handlePermissionRelease(cell: { x: number; y: number } | null): boolean {
-    const pressed = this.permissionPressHit;
-    this.permissionPressHit = null;
-    if (pressed === null || cell === null || !this.isPermissionCell(cell.y)) {
-      return pressed !== null;
-    }
-    const hit = this.permissionHitAt(cell.x, cell.y);
-    if (hit === null || hit.kind !== pressed.kind) {
-      return true;
-    }
-    if (
-      hit.kind === "option" &&
-      pressed.kind === "option" &&
-      hit.index !== pressed.index
-    ) {
-      return true;
-    }
-    if (
-      hit.kind === "hint" &&
-      pressed.kind === "hint" &&
-      hit.action !== pressed.action
-    ) {
-      return true;
-    }
-    if (Date.now() - this.permissionArmedAt < PERMISSION_CLICK_ARM_MS) {
-      // Too soon after the modal appeared to be a click the user aimed at
-      // it. Say so rather than silently eating the gesture.
-      this.notify("permission prompt just appeared, click again to confirm");
-      return true;
-    }
-    this.onPermissionClick?.(hit);
-    return true;
   }
 
   private drawBanner(): void {
@@ -9200,25 +9061,22 @@ export class Screen {
   }
 
 
+  // A cursor on the selected row reads as feedback while arrowing through it.
+  private parkOnSelectedOption(
+    modal: Pick<ChoiceModal<ChoiceSpec>, "rows" | "selectedRow">,
+  ): void {
+    const lastUsableRow =
+      this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
+    const top = lastUsableRow - modal.rows(this.term.width) + 1;
+    this.term.moveTo(2, Math.min(modal.selectedRow(top, this.term.width), lastUsableRow));
+  }
+
   private placeCursor(): void {
     if (!this.started) {
       return;
     }
-    if (this.permissionPrompt) {
-      // Park cursor on the selected option line — visual feedback while the
-      // user navigates with arrows.
-      const rows = this.permissionRows();
-      const top =
-        this.term.height -
-        rows -
-        BANNER_ROWS -
-        BANNER_SEPARATOR_ROWS -
-        SESSIONBAR_ROWS +
-        1;
-      const optionRow = top + 3 + this.permissionPrompt.selectedIndex;
-      const lastUsableRow =
-        this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
-      this.term.moveTo(2, Math.min(optionRow, lastUsableRow));
+    if (this.permission.spec) {
+      this.parkOnSelectedOption(this.permission);
       return;
     }
     if (this.formPrompt) {
@@ -9247,23 +9105,8 @@ export class Screen {
       this.term.moveTo(Math.min(active.caretCol, this.term.width), row);
       return;
     }
-    if (this.compactionPrompt) {
-      // Park cursor on the selected option row — same as the permission
-      // prompt — so it reads as visual feedback for the selection
-      // rather than a stray cell overlapping the message text.
-      // Layout: top row = message, +1 = question, +2 = first option.
-      const rows = this.compactionRows();
-      const top =
-        this.term.height -
-        rows -
-        BANNER_ROWS -
-        BANNER_SEPARATOR_ROWS -
-        SESSIONBAR_ROWS +
-        1;
-      const optionRow = top + 2 + this.compactionPrompt.selectedIndex;
-      const lastUsableRow =
-        this.term.height - BANNER_ROWS - BANNER_SEPARATOR_ROWS - SESSIONBAR_ROWS;
-      this.term.moveTo(2, Math.min(optionRow, lastUsableRow));
+    if (this.compaction.spec) {
+      this.parkOnSelectedOption(this.compaction);
       return;
     }
     if (this.helpPrompt) {
@@ -9324,14 +9167,14 @@ export class Screen {
   }
 
   private promptRows(): number {
-    if (this.permissionPrompt) {
-      return this.permissionRows();
+    if (this.permission.spec) {
+      return this.permission.rows(this.term.width);
     }
     if (this.formPrompt) {
       return this.formRows();
     }
-    if (this.compactionPrompt) {
-      return this.compactionRows();
+    if (this.compaction.spec) {
+      return this.compaction.rows(this.term.width);
     }
     if (this.helpPrompt) {
       return this.helpRows();
@@ -9348,16 +9191,6 @@ export class Screen {
     return Math.min(MAX_PROMPT_ROWS, Math.max(1, visualRows.length));
   }
 
-  private permissionRows(): number {
-    if (!this.permissionPrompt) {
-      return 0;
-    }
-    // title + blank + question + N options + hint = 4 + N
-    return Math.min(
-      MAX_PERMISSION_ROWS,
-      4 + this.permissionPrompt.options.length,
-    );
-  }
 
   private formRows(): number {
     if (!this.formPrompt) {

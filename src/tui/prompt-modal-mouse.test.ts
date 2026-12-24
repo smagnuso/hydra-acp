@@ -41,9 +41,11 @@ function withCompaction(): {
   });
   const priv = screen as unknown as {
     started: boolean;
-    compactionRowHits: Map<number, number>;
-    compactionHintHits: Array<{ row: number }>;
-    compactionArmedAt: number;
+    compaction: {
+      rowHits: Map<number, number>;
+      hintHits: Array<{ row: number }>;
+      armedAt: number;
+    };
   };
   priv.started = true;
   screen.setCompactionPrompt({
@@ -56,23 +58,23 @@ function withCompaction(): {
   });
   screen.repaintNow();
   const byIndex = new Map<number, number>();
-  for (const [row, index] of priv.compactionRowHits) {
+  for (const [row, index] of priv.compaction.rowHits) {
     byIndex.set(index, row);
   }
   return {
     screen,
     clicks,
     rowOf: (index) => byIndex.get(index)!,
-    hintRow: priv.compactionHintHits[0]!.row,
+    hintRow: priv.compaction.hintHits[0]!.row,
     row: (n) => cap.row(n),
     arm: () => {
-      priv.compactionArmedAt = 0;
+      priv.compaction.armedAt = 0;
     },
     // The inverse. See the twin in permission-mouse.test.ts: the window
     // is real-clock, so a slow machine can spend it inside this harness
     // and arm a click a test needs dropped.
     justAppeared: () => {
-      priv.compactionArmedAt = Date.now();
+      priv.compaction.armedAt = Date.now();
     },
   };
 }
@@ -91,25 +93,25 @@ function click(screen: Screen, x: number, y: number): void {
 describe("compaction modal mouse", () => {
   it("hit-tests each option row and the hint words", () => {
     const c = withCompaction();
-    expect(c.screen.compactionHitAt(6, c.rowOf(0))).toEqual({
+    expect(c.screen.compaction.hitAt(6, c.rowOf(0))).toEqual({
       kind: "option",
       index: 0,
     });
-    expect(c.screen.compactionHitAt(6, c.rowOf(1))).toEqual({
+    expect(c.screen.compaction.hitAt(6, c.rowOf(1))).toEqual({
       kind: "option",
       index: 1,
     });
     // The message / question rows are inside the modal but inert.
-    expect(c.screen.isCompactionCell(c.rowOf(0) - 1)).toBe(true);
-    expect(c.screen.compactionHitAt(6, c.rowOf(0) - 1)).toBe(null);
+    expect(c.screen.compaction.isCell(c.rowOf(0) - 1)).toBe(true);
+    expect(c.screen.compaction.hitAt(6, c.rowOf(0) - 1)).toBe(null);
     const hint = c.row(c.hintRow);
     expect(
-      c.screen.compactionHitAt(hint.indexOf("Enter submit") + 1, c.hintRow),
+      c.screen.compaction.hitAt(hint.indexOf("Enter submit") + 1, c.hintRow),
     ).toEqual({ kind: "hint", action: "commit" });
     expect(
-      c.screen.compactionHitAt(hint.indexOf("Esc cancel") + 2, c.hintRow),
+      c.screen.compaction.hitAt(hint.indexOf("Esc cancel") + 2, c.hintRow),
     ).toEqual({ kind: "hint", action: "cancel" });
-    expect(c.screen.compactionHitAt(hint.indexOf("↑/↓") + 1, c.hintRow)).toBe(
+    expect(c.screen.compaction.hitAt(hint.indexOf("↑/↓") + 1, c.hintRow)).toBe(
       null,
     );
   });
@@ -173,8 +175,8 @@ describe("compaction modal mouse", () => {
     const c = withCompaction();
     const row = c.rowOf(0);
     c.screen.setCompactionPrompt(null);
-    expect(c.screen.isCompactionCell(row)).toBe(false);
-    expect(c.screen.compactionHitAt(6, row)).toBe(null);
+    expect(c.screen.compaction.isCell(row)).toBe(false);
+    expect(c.screen.compaction.hitAt(6, row)).toBe(null);
   });
 
   it("yields its click region to a permission prompt drawn on top", () => {
@@ -186,7 +188,7 @@ describe("compaction modal mouse", () => {
       selectedIndex: 0,
     });
     c.screen.repaintNow();
-    expect(c.screen.isCompactionCell(row)).toBe(false);
+    expect(c.screen.compaction.isCell(row)).toBe(false);
   });
 });
 

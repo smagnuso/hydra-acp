@@ -39,9 +39,11 @@ function withPermission(): {
   });
   const priv = screen as unknown as {
     started: boolean;
-    permissionRowHits: Map<number, number>;
-    permissionHintHits: Array<{ row: number }>;
-    permissionArmedAt: number;
+    permission: {
+      rowHits: Map<number, number>;
+      hintHits: Array<{ row: number }>;
+      armedAt: number;
+    };
   };
   priv.started = true;
   screen.setPermissionPrompt({
@@ -56,18 +58,18 @@ function withPermission(): {
   });
   screen.repaintNow();
   const byIndex = new Map<number, number>();
-  for (const [row, index] of priv.permissionRowHits) {
+  for (const [row, index] of priv.permission.rowHits) {
     byIndex.set(index, row);
   }
   return {
     screen,
     clicks,
     rowOf: (index) => byIndex.get(index)!,
-    hintRow: priv.permissionHintHits[0]!.row,
+    hintRow: priv.permission.hintHits[0]!.row,
     row: (n) => cap.row(n),
     // Pretend the modal has been up a while, so clicks are armed.
     arm: () => {
-      priv.permissionArmedAt = 0;
+      priv.permission.armedAt = 0;
     },
     // The inverse: pretend it appeared just now.
     //
@@ -80,7 +82,7 @@ function withPermission(): {
     // the measurement without mocking Date.now, which the click path
     // also reads for unrelated reasons.
     justAppeared: () => {
-      priv.permissionArmedAt = Date.now();
+      priv.permission.armedAt = Date.now();
     },
   };
 }
@@ -117,26 +119,26 @@ function click(screen: Screen, x: number, y: number): void {
 describe("permission modal mouse", () => {
   it("hit-tests each option row and the hint words", () => {
     const p = withPermission();
-    expect(p.screen.permissionHitAt(6, p.rowOf(0))).toEqual({
+    expect(p.screen.permission.hitAt(6, p.rowOf(0))).toEqual({
       kind: "option",
       index: 0,
     });
-    expect(p.screen.permissionHitAt(6, p.rowOf(2))).toEqual({
+    expect(p.screen.permission.hitAt(6, p.rowOf(2))).toEqual({
       kind: "option",
       index: 2,
     });
     // The title / detail / question rows are inside the modal but inert.
-    expect(p.screen.isPermissionCell(p.rowOf(0) - 1)).toBe(true);
-    expect(p.screen.permissionHitAt(6, p.rowOf(0) - 1)).toBe(null);
+    expect(p.screen.permission.isCell(p.rowOf(0) - 1)).toBe(true);
+    expect(p.screen.permission.hitAt(6, p.rowOf(0) - 1)).toBe(null);
     const hint = p.row(p.hintRow);
-    expect(p.screen.permissionHitAt(hint.indexOf("Enter submit") + 1, p.hintRow)).toEqual(
+    expect(p.screen.permission.hitAt(hint.indexOf("Enter submit") + 1, p.hintRow)).toEqual(
       { kind: "hint", action: "commit" },
     );
     expect(
-      p.screen.permissionHitAt(hint.indexOf("Esc cancel") + 2, p.hintRow),
+      p.screen.permission.hitAt(hint.indexOf("Esc cancel") + 2, p.hintRow),
     ).toEqual({ kind: "hint", action: "cancel" });
     // The inert legends are not targets.
-    expect(p.screen.permissionHitAt(hint.indexOf("↑/↓") + 1, p.hintRow)).toBe(null);
+    expect(p.screen.permission.hitAt(hint.indexOf("↑/↓") + 1, p.hintRow)).toBe(null);
   });
 
   it("hovering an option selects it without submitting", () => {
@@ -197,8 +199,8 @@ describe("permission modal mouse", () => {
     const p = withPermission();
     const row = p.rowOf(0);
     p.screen.setPermissionPrompt(null);
-    expect(p.screen.isPermissionCell(row)).toBe(false);
-    expect(p.screen.permissionHitAt(6, row)).toBe(null);
+    expect(p.screen.permission.isCell(row)).toBe(false);
+    expect(p.screen.permission.hitAt(6, row)).toBe(null);
   });
 });
 
@@ -208,15 +210,15 @@ describe("permission arm window", () => {
     // timer, the modal would stay unclickable for as long as you kept
     // navigating.
     const p = withPermission();
-    const priv = p.screen as unknown as { permissionArmedAt: number };
-    const armedAt = priv.permissionArmedAt;
+    const priv = p.screen as unknown as { permission: { armedAt: number } };
+    const armedAt = priv.permission.armedAt;
     vi.spyOn(Date, "now").mockReturnValue(armedAt + 5000);
     p.screen.setPermissionPrompt({
       title: "Bash(rm -rf build)",
       options: [{ label: "Allow once" }, { label: "Reject" }],
       selectedIndex: 1,
     });
-    expect(priv.permissionArmedAt).toBe(armedAt);
+    expect(priv.permission.armedAt).toBe(armedAt);
     vi.restoreAllMocks();
   });
 });
