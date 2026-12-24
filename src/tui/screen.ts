@@ -5304,6 +5304,53 @@ export class Screen {
     return { start, end };
   }
 
+  // Escape-stripped view of a source line with the given offset projected
+  // through the raw→clean map. Null when the line is missing or empty,
+  // and for syntax-highlighted bodies (cli-highlight CSI SGR spans densely
+  // interleaved with code): offsets there are untrustworthy, and content
+  // inside them is reachable via the enclosing block key. Link decoration
+  // no longer sets `ansi`, so that guard means only what it says.
+  //
+  // Stripping matters for styled bodies (agent/thought/etc.), which carry
+  // zero-width terminal-kit inline SGR spans around a `code` path: scanning
+  // the raw body directly lets the `C` in `^C` slip into a path token (it
+  // matches [A-Z]) and resolve to a bogus path. For plain bodies this is a
+  // no-op (stripEscapes returns the input unchanged when no `^` is present).
+  private cleanViewAt(pos: { sourceLineId: number; offset: number }): {
+    line: FormattedLine;
+    clean: string;
+    cleanOffset: number;
+  } | null {
+    const line = this.lineById(pos.sourceLineId);
+    if (line === null || line.ansi) {
+      return null;
+    }
+    const rawBody = line.body ?? "";
+    if (rawBody.length === 0) {
+      return null;
+    }
+    const { clean, rawToClean } = stripEscapesWithMap(rawBody);
+    if (clean.length === 0) {
+      return null;
+    }
+    const cleanOffset =
+      rawToClean[Math.min(pos.offset, rawToClean.length - 1)] ?? clean.length;
+    return { line, clean, cleanOffset };
+  }
+
+  // URL of the inline-markdown link span covering cleanOffset, if any.
+  private linkUrlAtOffset(
+    line: FormattedLine,
+    cleanOffset: number,
+  ): string | null {
+    for (const link of line.links ?? []) {
+      if (cleanOffset >= link.start && cleanOffset < link.end) {
+        return link.url;
+      }
+    }
+    return null;
+  }
+
   // Scan a path-like token around the given source-line offset. Walks
   // left/right while PATH_TOKEN_RE matches, then peeks at the trailing
   // ":<digits>" (and optional ":<digits>") suffix used by most compiler
@@ -5313,35 +5360,11 @@ export class Screen {
   private pathTokenAt(
     pos: { sourceLineId: number; offset: number },
   ): { raw: string; line: number | null } | null {
-    const line = this.lineById(pos.sourceLineId);
-    if (line === null) {
+    const view = this.cleanViewAt(pos);
+    if (view === null) {
       return null;
     }
-    // Syntax-highlighted bodies (cli-highlight CSI SGR spans densely
-    // interleaved with code) aren't worth scanning: offsets there are
-    // untrustworthy and a path inside highlighted code is reachable via
-    // the enclosing block key. Link decoration no longer sets `ansi`, so
-    // this guard is back to meaning only what it says.
-    if (line.ansi) {
-      return null;
-    }
-    const rawBody = line.body ?? "";
-    if (rawBody.length === 0) {
-      return null;
-    }
-    // Styled bodies (agent/thought/etc.) carry zero-width terminal-kit
-    // inline SGR spans around a `code` path. Scanning
-    // the raw body directly lets the `C` in `^C` slip into the path
-    // token (it matches [A-Z]), and the result resolves to a bogus
-    // path. Strip escapes to a clean view and project the click offset
-    // through, then scan there. For plain bodies this is a no-op
-    // (stripEscapes returns the input unchanged when no `^` is
-    // present).
-    const { clean, rawToClean } = stripEscapesWithMap(rawBody);
-    if (clean.length === 0) {
-      return null;
-    }
-    const cleanOffset = rawToClean[Math.min(pos.offset, rawToClean.length - 1)] ?? clean.length;
+    const { line, clean, cleanOffset } = view;
     // Inline-markdown link sidecar: if the click landed inside a
     // [text](url) span, hand back the URL as the token. The render
     // dropped the markdown syntax so the text alone (often a relative
@@ -5349,29 +5372,25 @@ export class Screen {
     // the authoritative pointer. file:// URLs collapse to their
     // absolute path here so the downstream stat/spawn path treats
     // them like any other absolute token.
-    if (line.links) {
-      for (const link of line.links) {
-        if (cleanOffset >= link.start && cleanOffset < link.end) {
-          const url = link.url;
-          let raw = url.startsWith("file://") ? url.slice("file://".length) : url;
-          // file:///C:/x leaves "/C:/x", which Windows resolves as a rooted
-          // path on the current drive, not as drive C.
-          if (process.platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(raw)) {
-            raw = raw.slice(1);
-          }
-          // GitHub-style "#L<start>[-L<end>]" fragment (from the file-links
-          // skill) → open at <start>. Strip it off the path so the token
-          // stats cleanly; the range end is ignored (editors jump to one
-          // line). A plain "#…" anchor with no line digits is left intact.
-          let lineNum: number | null = null;
-          const frag = raw.match(/^(.*?)#L(\d+)(?:-L?\d+)?$/);
-          if (frag) {
-            raw = frag[1]!;
-            lineNum = Number.parseInt(frag[2]!, 10);
-          }
-          return { raw, line: lineNum };
-        }
+    const url = this.linkUrlAtOffset(line, cleanOffset);
+    if (url !== null) {
+      let raw = url.startsWith("file://") ? url.slice("file://".length) : url;
+      // file:///C:/x leaves "/C:/x", which Windows resolves as a rooted
+      // path on the current drive, not as drive C.
+      if (process.platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(raw)) {
+        raw = raw.slice(1);
       }
+      // GitHub-style "#L<start>[-L<end>]" fragment (from the file-links
+      // skill) → open at <start>. Strip it off the path so the token
+      // stats cleanly; the range end is ignored (editors jump to one
+      // line). A plain "#…" anchor with no line digits is left intact.
+      let lineNum: number | null = null;
+      const frag = raw.match(/^(.*?)#L(\d+)(?:-L?\d+)?$/);
+      if (frag) {
+        raw = frag[1]!;
+        lineNum = Number.parseInt(frag[2]!, 10);
+      }
+      return { raw, line: lineNum };
     }
     let idx = Math.max(0, Math.min(clean.length - 1, cleanOffset));
     if (cleanOffset >= clean.length) {
@@ -5429,31 +5448,11 @@ export class Screen {
   findLinkUrlAt(
     pos: { sourceLineId: number; offset: number },
   ): string | null {
-    const line = this.lineById(pos.sourceLineId);
-    if (line === null || !line.links) {
+    const view = this.cleanViewAt(pos);
+    if (view === null) {
       return null;
     }
-    if (line.ansi) {
-      return null;
-    }
-    // Strip escapes to get the clean view, then project the
-    // click offset through the same raw→clean map used by pathTokenAt.
-    const rawBody = line.body ?? "";
-    if (rawBody.length === 0) {
-      return null;
-    }
-    const { clean, rawToClean } = stripEscapesWithMap(rawBody);
-    if (clean.length === 0) {
-      return null;
-    }
-    const cleanOffset =
-      rawToClean[Math.min(pos.offset, rawToClean.length - 1)] ?? clean.length;
-    for (const link of line.links) {
-      if (cleanOffset >= link.start && cleanOffset < link.end) {
-        return link.url;
-      }
-    }
-    return null;
+    return this.linkUrlAtOffset(view.line, view.cleanOffset);
   }
 
   // Resolve a token to an existing absolute filesystem path, or null if

@@ -33,6 +33,7 @@ import type {
 import { extractBearer } from "./bearer.js";
 import { buildExtensionServer } from "./build-extension-server.js";
 import { disposeBuiltPair, isStaleReinitialize } from "./helpers.js";
+import { awaitSession } from "./session-route.js";
 import type { McpTokenRegistry } from "./token-registry.js";
 
 // Control surface returned by registerExtensionMcpRoutes. Wired into
@@ -61,14 +62,6 @@ interface BuiltPair {
   server: Server;
   transport: StreamableHTTPServerTransport;
 }
-
-// Upper bound for awaiting sessionReady inside a tools/call. tools/list
-// and initialize don't await at all (they don't need a sessionId), so
-// the agent's session/new MCP handshake never blocks on the daemon's
-// session/new completing. tools/call only fires after the agent's
-// session/new has long since returned, so this timeout is effectively a
-// safety net for pathological cases (session abandoned mid-call).
-const SESSION_READY_TIMEOUT_MS = 10_000;
 
 export function registerExtensionMcpRoutes(
   app: FastifyInstance,
@@ -176,24 +169,11 @@ export function registerExtensionMcpRoutes(
       if (entry === undefined) {
         throw new Error("mcp token no longer bound");
       }
-      if (entry.session !== undefined) {
-        return entry.session.sessionId;
-      }
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), SESSION_READY_TIMEOUT_MS);
-      });
-      const resolved = await Promise.race([
-        entry.sessionReady.catch(() => undefined),
-        timeout,
-      ]);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      if (resolved === undefined) {
+      const session = await awaitSession(entry);
+      if (session === undefined) {
         throw new Error("session not ready");
       }
-      return resolved.sessionId;
+      return session.sessionId;
     };
 
     // Sync peek at the token's bound sessionId. Returns undefined

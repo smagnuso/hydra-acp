@@ -9,8 +9,7 @@ import {
 } from "../../core/daemon-pidfile.js";
 import { loadConfig, loadGlobalConfig } from "../../core/config.js";
 import { ensureServiceToken } from "../../core/service-token.js";
-import { shutdownDaemonProcess } from "../../daemon/process-shutdown.js";
-import { startDaemon, type DaemonHandle } from "../../daemon/server.js";
+import { becomeDaemonProcess } from "../../daemon/process-shutdown.js";
 import {
   realStopDeps,
   stopDaemonProcess,
@@ -47,32 +46,10 @@ export async function runDaemonStart(
   }
 
   if (flagBool(flags, "foreground")) {
-    // Only the foreground branch becomes the long-lived daemon — the
+    // Only the foreground branch becomes the long-lived daemon; the
     // non-foreground branch is a transient parent that spawns a
     // detached child which re-enters this function with --foreground.
-    // Rename here so `killall hydra-acp-daemon` finds the real daemon and
-    // `killall hydra-tui` leaves it alone.
-    process.title = "hydra-acp-daemon";
-    // The handle exists only once startDaemon returns, so the API route
-    // reaches the exit sequence through this slot.
-    let handle: DaemonHandle | undefined;
-    const stop = (): void => {
-      if (handle) {
-        void shutdownDaemonProcess(handle);
-      }
-    };
-    handle = await startDaemon(config, serviceToken, { requestShutdown: stop });
-    process.stdout.write(
-      `hydra-acp daemon listening on ${config.daemon.host}:${config.daemon.port}\n`,
-    );
-
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
-    // Ignore SIGHUP — the daemon must survive terminal closes. Terminal
-    // emulators (e.g. iTerm2) send SIGHUP to all descendant processes when
-    // a window closes, even across session boundaries; Node.js's default
-    // SIGHUP action is to terminate, which would orphan every live agent.
-    process.on("SIGHUP", () => undefined);
+    await becomeDaemonProcess(config, serviceToken);
     return;
   }
 

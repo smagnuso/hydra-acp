@@ -39,7 +39,10 @@ import {
   type SessionSummary,
 } from "../session-row.js";
 import type { FileEditAggregate } from "../../core/history-edits.js";
-import { workspacePathNormalizer } from "../../core/history-search.js";
+import {
+  pathMatchesSegments,
+  workspacePathNormalizer,
+} from "../../core/history-search.js";
 import { die } from "../die.js";
 
 export interface SessionsChangesOptions {
@@ -324,8 +327,9 @@ async function resolveFileLists(
           const files = (res.body as FileEditAggregate[])
             .filter(
               (f) =>
-                matchesQuery(f.path, query) ||
-                (normalize !== undefined && matchesQuery(normalize(f.path), query)),
+                pathMatchesSegments(f.path, query) ||
+                (normalize !== undefined &&
+                  pathMatchesSegments(normalize(f.path), query)),
             )
             .map((f) => ({
               path: f.path,
@@ -340,27 +344,6 @@ async function resolveFileLists(
   }
   await Promise.all(workers);
   return out;
-}
-
-// Client-side mirror of the edit: scope's segment matching, applied to
-// /diff output. Same rule, so --files can't show a different set than the
-// row it expands.
-function matchesQuery(p: string, query: string): boolean {
-  const hay = p.toLowerCase();
-  const nee = query.toLowerCase().replace(/\/+$/, "");
-  if (nee.startsWith("/")) {
-    return hay === nee || hay.startsWith(nee + "/");
-  }
-  const probe = "/" + nee;
-  let idx = hay.indexOf(probe);
-  while (idx !== -1) {
-    const after = idx + probe.length;
-    if (after === hay.length || hay[after] === "/") {
-      return true;
-    }
-    idx = hay.indexOf(probe, idx + 1);
-  }
-  return false;
 }
 
 // Fallback row source for a hit whose session left the list between the

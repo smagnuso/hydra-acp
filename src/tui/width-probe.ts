@@ -28,6 +28,8 @@
 // arriving after we stop listening, which is why installReplyFilter scrubs late
 // CPRs the same way it scrubs late OSC 11 replies.
 
+import type { SenseStreams } from "./theme/sense.js";
+
 /** How long to wait for the replies before giving up and falling back. */
 const DEFAULT_TIMEOUT_MS = 200;
 
@@ -158,20 +160,8 @@ export function isAmbiguousWide(widths: GlyphWidths): boolean {
 }
 
 interface ProbeStreams {
-  input: {
-    isTTY?: boolean;
-    setRawMode?: (mode: boolean) => unknown;
-    on: (event: "data", fn: (chunk: Buffer | string) => void) => unknown;
-    off?: (event: "data", fn: (chunk: Buffer | string) => void) => unknown;
-    removeListener?: (
-      event: "data",
-      fn: (chunk: Buffer | string) => void,
-    ) => unknown;
-    resume?: () => unknown;
-    pause?: () => unknown;
-    isPaused?: () => boolean;
-  };
-  output: { isTTY?: boolean; write: (s: string) => unknown; columns?: number };
+  input: SenseStreams["input"];
+  output: SenseStreams["output"] & { columns?: number };
 }
 
 /**

@@ -7,13 +7,12 @@
 // path via the `ancillary` flag.
 
 import { EventEmitter } from "node:events";
-import { WebSocket, type ClientOptions } from "ws";
-import { wsTlsOptions } from "../../core/tls-trust.js";
 import type { MessageStream } from "../../acp/framing.js";
 import type { RemoteTarget } from "../../core/remote-target.js";
 import { killSession, sideSession } from "../discovery.js";
 import { JsonRpcConnection } from "../../acp/connection.js";
 import { wsToMessageStream } from "../../acp/ws-stream.js";
+import { openWs } from "../../shim/open-ws.js";
 import { ACP_PROTOCOL_VERSION, HYDRA_META_KEY } from "../../acp/types.js";
 
 export interface SidechainOptions {
@@ -47,43 +46,13 @@ export type SidechainEvent =
 
 // Open a WebSocket connection to the daemon. Uses the standard subprotocol
 // negotiation (`acp.v1` + hydra-acp-token bearer) so it works against both
-// local and remote daemons.
-function defaultOpenWs(
+// local and remote daemons. openWs also brings the connect timeout, so a
+// socket stuck in CONNECTING fails the sidechain instead of hanging it.
+async function defaultOpenWs(
   url: string,
   subprotocols: string[],
 ): Promise<MessageStream> {
-  const tlsOpts: ClientOptions = {};
-  try {
-    const u = new URL(url);
-    if (u.protocol === "wss:") {
-      const pin = wsTlsOptions(u.hostname);
-      if (pin.rejectUnauthorized !== undefined) {
-        tlsOpts.rejectUnauthorized = pin.rejectUnauthorized;
-      }
-      if (pin.autoSelectFamily !== undefined) {
-        (tlsOpts as { autoSelectFamily?: boolean }).autoSelectFamily = pin.autoSelectFamily;
-      }
-      if (pin.checkServerIdentity !== undefined) {
-        tlsOpts.checkServerIdentity =
-          pin.checkServerIdentity as unknown as ClientOptions["checkServerIdentity"];
-      }
-    }
-  } catch {
-    // malformed url — ws will surface the error
-  }
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, subprotocols, tlsOpts);
-    const onOpen = (): void => {
-      ws.off("error", onError);
-      resolve(wsToMessageStream(ws));
-    };
-    const onError = (err: Error): void => {
-      ws.off("open", onOpen);
-      reject(err);
-    };
-    ws.once("open", onOpen);
-    ws.once("error", onError);
-  });
+  return wsToMessageStream(await openWs(url, subprotocols));
 }
 
 export function runBtwSidechain(

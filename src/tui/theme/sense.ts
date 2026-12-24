@@ -169,7 +169,7 @@ export function hasOsc11(data: string): boolean {
   return /\u001b\](?:10|11|4);/.test(data);
 }
 
-interface SenseStreams {
+export interface SenseStreams {
   input: {
     isTTY?: boolean;
     setRawMode?: (mode: boolean) => unknown;

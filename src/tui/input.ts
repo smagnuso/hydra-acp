@@ -1062,7 +1062,13 @@ export class InputDispatcher {
     this.buffer.splice(this.row + 1, 1);
   }
 
-  private killWord(): void {
+  // Backward kill with a pluggable word grammar: skip non-word characters
+  // left of the cursor, then the word they end. killWord (^W,
+  // unix-word-rubout) treats any non-whitespace run as the word;
+  // killWordAlpha (M-DEL / M-Backspace, readline's backward-kill-word)
+  // counts only alphanumerics-plus-underscore, so `foo/bar` +
+  // Alt-Backspace deletes `bar` and leaves `foo/`.
+  private killWordBack(isWordChar: (ch: string) => boolean): void {
     const line = this.currentLine();
     if (this.col === 0) {
       this.backspace();
@@ -1071,9 +1077,9 @@ export class InputDispatcher {
     const before = line.slice(0, this.col);
     const m = before.match(PASTE_TOKEN_LEFT_RE);
     if (m !== null) {
-      // Kill the whole placeholder as one word. The map entry stays
-      // alive so a subsequent ^Y yanks a working token, not a literal
-      // string that would be sent verbatim.
+      // The placeholder is one atomic unit whichever word grammar is in
+      // play. The map entry stays alive so a subsequent ^Y yanks a
+      // working token, not a literal string that would be sent verbatim.
       this.killBuffer = m[0];
       const i = this.col - m[0].length;
       this.setCurrentLine(line.slice(0, i) + line.slice(this.col));
@@ -1081,10 +1087,10 @@ export class InputDispatcher {
       return;
     }
     let i = this.col;
-    while (i > 0 && /\s/.test(line[i - 1] ?? "")) {
+    while (i > 0 && !isWordChar(line[i - 1] ?? "")) {
       i -= 1;
     }
-    while (i > 0 && !/\s/.test(line[i - 1] ?? "")) {
+    while (i > 0 && isWordChar(line[i - 1] ?? "")) {
       i -= 1;
     }
     const killed = line.slice(i, this.col);
@@ -1095,43 +1101,12 @@ export class InputDispatcher {
     this.col = i;
   }
 
-  // Readline's backward-kill-word (M-DEL / M-Backspace). Distinct from
-  // killWord (^W, unix-word-rubout): the "word" here is alphanumeric-
-  // plus-underscore only, so `foo/bar` + Alt-Backspace deletes `bar` and
-  // leaves `foo/` — a slash, dot, or dash acts as a word boundary. Same
-  // scan shape as killWord but with the word test flipped from /\s/ to
-  // /[A-Za-z0-9_]/.
+  private killWord(): void {
+    this.killWordBack((ch) => !/\s/.test(ch));
+  }
+
   private killWordAlpha(): void {
-    const line = this.currentLine();
-    if (this.col === 0) {
-      this.backspace();
-      return;
-    }
-    const before = line.slice(0, this.col);
-    const m = before.match(PASTE_TOKEN_LEFT_RE);
-    if (m !== null) {
-      // Placeholder is one atomic unit regardless of which word grammar
-      // is in play — same policy killWord uses.
-      this.killBuffer = m[0];
-      const i = this.col - m[0].length;
-      this.setCurrentLine(line.slice(0, i) + line.slice(this.col));
-      this.col = i;
-      return;
-    }
-    const WORD = /[A-Za-z0-9_]/;
-    let i = this.col;
-    while (i > 0 && !WORD.test(line[i - 1] ?? "")) {
-      i -= 1;
-    }
-    while (i > 0 && WORD.test(line[i - 1] ?? "")) {
-      i -= 1;
-    }
-    const killed = line.slice(i, this.col);
-    if (killed.length > 0) {
-      this.killBuffer = killed;
-    }
-    this.setCurrentLine(line.slice(0, i) + line.slice(this.col));
-    this.col = i;
+    this.killWordBack((ch) => /[A-Za-z0-9_]/.test(ch));
   }
 
   private yank(): void {

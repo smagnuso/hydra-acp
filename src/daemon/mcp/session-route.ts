@@ -31,7 +31,9 @@ interface BuiltPair {
 // initialize is well under a second in practice; 10s is conservative.
 const SESSION_READY_TIMEOUT_MS = 10_000;
 
-async function awaitSession(entry: TokenEntry): Promise<Session | undefined> {
+export async function awaitSession(
+  entry: TokenEntry,
+): Promise<Session | undefined> {
   if (entry.session !== undefined) {
     return entry.session;
   }

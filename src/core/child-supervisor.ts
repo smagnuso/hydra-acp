@@ -223,7 +223,7 @@ export class ChildSupervisor<TConfig extends BaseChildConfig> {
     return this.entries.has(name);
   }
 
-  async startByName(name: string): Promise<BaseChildInfo> {
+  private requireEntry(name: string): ChildEntry<TConfig> {
     const entry = this.entries.get(name);
     if (!entry) {
       throw withCode(
@@ -231,6 +231,25 @@ export class ChildSupervisor<TConfig extends BaseChildConfig> {
         "NOT_FOUND",
       );
     }
+    return entry;
+  }
+
+  // Mark manually stopped, cancel any pending restart, and end the child
+  // if one is running.
+  private async haltEntry(entry: ChildEntry<TConfig>): Promise<void> {
+    entry.manuallyStopped = true;
+    if (entry.restartTimer) {
+      clearTimeout(entry.restartTimer);
+      entry.restartTimer = undefined;
+    }
+    const child = entry.child;
+    if (child) {
+      await this.terminate(entry, child);
+    }
+  }
+
+  async startByName(name: string): Promise<BaseChildInfo> {
+    const entry = this.requireEntry(name);
     if (entry.child) {
       throw withCode(
         new Error(`${this.adapter.kind} ${name} already running`),
@@ -250,23 +269,8 @@ export class ChildSupervisor<TConfig extends BaseChildConfig> {
   }
 
   async stopByName(name: string): Promise<BaseChildInfo> {
-    const entry = this.entries.get(name);
-    if (!entry) {
-      throw withCode(
-        new Error(`unknown ${this.adapter.kind}: ${name}`),
-        "NOT_FOUND",
-      );
-    }
-    entry.manuallyStopped = true;
-    if (entry.restartTimer) {
-      clearTimeout(entry.restartTimer);
-      entry.restartTimer = undefined;
-    }
-    const child = entry.child;
-    if (!child) {
-      return this.infoFor(entry);
-    }
-    await this.terminate(entry, child);
+    const entry = this.requireEntry(name);
+    await this.haltEntry(entry);
     return this.infoFor(entry);
   }
 
@@ -306,22 +310,8 @@ export class ChildSupervisor<TConfig extends BaseChildConfig> {
   }
 
   async unregister(name: string): Promise<void> {
-    const entry = this.entries.get(name);
-    if (!entry) {
-      throw withCode(
-        new Error(`unknown ${this.adapter.kind}: ${name}`),
-        "NOT_FOUND",
-      );
-    }
-    entry.manuallyStopped = true;
-    if (entry.restartTimer) {
-      clearTimeout(entry.restartTimer);
-      entry.restartTimer = undefined;
-    }
-    const child = entry.child;
-    if (child) {
-      await this.terminate(entry, child);
-    }
+    const entry = this.requireEntry(name);
+    await this.haltEntry(entry);
     try {
       entry.logStream?.end();
     } catch {

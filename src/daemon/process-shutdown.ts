@@ -3,7 +3,8 @@
 // one copy each. Both reach it from a signal or, since Windows has no usable
 // SIGTERM, from POST /v1/daemon/shutdown.
 
-import type { DaemonHandle } from "./server.js";
+import type { HydraConfig } from "../core/config.js";
+import { startDaemon, type DaemonHandle } from "./server.js";
 
 const SHUTDOWN_HARD_TIMEOUT_MS = 10_000;
 
@@ -56,4 +57,35 @@ export async function shutdownDaemonProcess(
   }
   clearTimeout(killer);
   deps.exit(0);
+}
+
+// Become the long-lived daemon in this process, shared by the same two
+// callers as the exit sequence above. Renames the process so `killall
+// hydra-acp-daemon` finds the real daemon and `killall hydra-tui` leaves
+// it alone, starts the server, announces the port, and wires the exit
+// sequence to the signals. The API route and the signals reach the same
+// stop; the handle exists only once startDaemon returns, so the route
+// reaches it through the slot.
+export async function becomeDaemonProcess(
+  config: HydraConfig,
+  serviceToken: string,
+): Promise<void> {
+  process.title = "hydra-acp-daemon";
+  let handle: DaemonHandle | undefined;
+  const stop = (): void => {
+    if (handle) {
+      void shutdownDaemonProcess(handle);
+    }
+  };
+  handle = await startDaemon(config, serviceToken, { requestShutdown: stop });
+  process.stdout.write(
+    `hydra-acp daemon listening on ${config.daemon.host}:${config.daemon.port}\n`,
+  );
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  // Ignore SIGHUP: the daemon must survive terminal closes. Terminal
+  // emulators (e.g. iTerm2) send SIGHUP to all descendant processes when
+  // a window closes, even across session boundaries; Node.js's default
+  // SIGHUP action is to terminate, which would orphan every live agent.
+  process.on("SIGHUP", () => undefined);
 }

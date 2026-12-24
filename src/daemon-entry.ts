@@ -10,11 +10,9 @@
 import { loadGlobalConfig } from "./core/config.js";
 import { recordDaemonBootFailure } from "./core/daemon-boot-log.js";
 import { ensureServiceToken } from "./core/service-token.js";
-import { shutdownDaemonProcess } from "./daemon/process-shutdown.js";
-import { startDaemon, type DaemonHandle } from "./daemon/server.js";
+import { becomeDaemonProcess } from "./daemon/process-shutdown.js";
 
 async function main(): Promise<void> {
-  process.title = "hydra-acp-daemon";
   const { installGlobalTlsTrust } = await import("./core/tls-trust.js");
   installGlobalTlsTrust();
   // Global, never a directory overlay: the daemon outlives the cwd it was
@@ -24,24 +22,7 @@ async function main(): Promise<void> {
   // meant to cross the boundary.
   const config = await loadGlobalConfig();
   const serviceToken = await ensureServiceToken();
-  // The API route and the signals both reach the same exit sequence. The
-  // handle exists only once startDaemon returns, so the route reaches it
-  // through this slot.
-  let handle: DaemonHandle | undefined;
-  const stop = (): void => {
-    if (handle) {
-      void shutdownDaemonProcess(handle);
-    }
-  };
-  handle = await startDaemon(config, serviceToken, { requestShutdown: stop });
-  process.stdout.write(
-    `hydra-acp daemon listening on ${config.daemon.host}:${config.daemon.port}\n`,
-  );
-
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
-  // Ignore SIGHUP so terminal-window close doesn't orphan agents.
-  process.on("SIGHUP", () => undefined);
+  await becomeDaemonProcess(config, serviceToken);
 }
 
 main().catch((err) => {
