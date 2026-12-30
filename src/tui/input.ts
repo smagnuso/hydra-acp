@@ -55,6 +55,7 @@ export type KeyName =
   | "ctrl-w"
   | "ctrl-x"
   | "ctrl-x-ctrl-e"
+  | "ctrl-x-ctrl-n"
   | "ctrl-y"
   | "ctrl-underscore"
   | "alt-underscore"
@@ -66,7 +67,10 @@ export type KeyName =
 // ever reaches InputDispatcher.handleKey, so "ctrl-x" alone never surfaces
 // here; only the resolved "ctrl-x-ctrl-e" does.
 export const KEYNAME_CHORD_TABLE: ChordTable<KeyName> = buildChordTable(
-  [["ctrl-x", "ctrl-e", "ctrl-x-ctrl-e"]],
+  [
+    ["ctrl-x", "ctrl-e", "ctrl-x-ctrl-e"],
+    ["ctrl-x", "ctrl-n", "ctrl-x-ctrl-n"],
+  ],
   CHORD_TIMEOUT_MS,
 );
 
@@ -798,6 +802,8 @@ export class InputDispatcher {
         // ctrl-x while it waits for ctrl-e, so this KeyName never reaches
         // handleKey. Kept only so the switch stays exhaustive over KeyName.
         return [];
+      case "ctrl-x-ctrl-n":
+        return [{ type: "new-session-in-cwd" }];
       case "ctrl-x-ctrl-e":
         return [{ type: "edit-in-editor" }];
       case "ctrl-y":

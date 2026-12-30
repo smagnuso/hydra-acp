@@ -151,6 +151,12 @@ describe("InputDispatcher", () => {
     expect(d.state().buffer).toEqual(["second"]);
   });
 
+  it("Ctrl+X Ctrl+N asks for a new session even with lines below", () => {
+    const d = new InputDispatcher();
+    feed(d, [ch("a"), k("alt-enter"), ch("b"), k("up")]);
+    expect(feed(d, [k("ctrl-x-ctrl-n")])).toEqual([{ type: "new-session-in-cwd" }]);
+  });
+
   it("Ctrl+G emits show-help without mutating the buffer", () => {
     const d = new InputDispatcher();
     feed(d, [ch("h"), ch("i")]);

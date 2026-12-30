@@ -2146,6 +2146,39 @@ describe("^O re-resolves the composer's agent•model", () => {
     expect(drv.output()).not.toContain("opus");
   });
 
+  it("^X ^N starts a new session in the picked cwd from the session list", async () => {
+    nextCwdPick = "/home/me/work/other";
+    const drv = makePicker({
+      sessions: [session({})],
+      composerAgentId: "opencode",
+      onCwdChange: async () => ({ agentId: "claude-acp" }),
+    });
+    drv.type("draft");
+    drv.press("DOWN");
+    drv.press("CTRL_X");
+    drv.press("CTRL_N");
+    await expect(drv.resolveOnce).resolves.toMatchObject({
+      kind: "new",
+      cwd: "/home/me/work/other",
+      agentId: "claude-acp",
+      prompt: "draft",
+    });
+  });
+
+  it("stays in the picker when the ^X ^N prompt is cancelled", async () => {
+    nextCwdPick = null;
+    const drv = makePicker({ sessions: [session({ sessionId: "hydra-aaa" })] });
+    drv.press("CTRL_X");
+    drv.press("CTRL_N");
+    await flush();
+    drv.press("DOWN");
+    drv.press("ENTER");
+    await expect(drv.resolveOnce).resolves.toMatchObject({
+      kind: "attach",
+      sessionId: "hydra-aaa",
+    });
+  });
+
   it("does not ask when the cwd is unchanged", async () => {
     let calls = 0;
     nextCwdPick = "/home/me/work/project";

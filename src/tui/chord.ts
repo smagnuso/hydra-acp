@@ -133,6 +133,9 @@ export const CHORD_TIMEOUT_MS = 1500;
 // an InputDispatcher via the normal raw-name -> KeyName path (see how
 // picker.ts's composer/findComposer translate raw names today).
 export const RAW_KEY_CHORD_TABLE: ChordTable<string> = buildChordTable(
-  [["CTRL_X", "CTRL_E", "CTRL_X_CTRL_E"]],
+  [
+    ["CTRL_X", "CTRL_E", "CTRL_X_CTRL_E"],
+    ["CTRL_X", "CTRL_N", "CTRL_X_CTRL_N"],
+  ],
   CHORD_TIMEOUT_MS,
 );

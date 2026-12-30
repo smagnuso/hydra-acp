@@ -383,6 +383,7 @@ const HELP_ENTRIES: ReadonlyArray<HelpEntry> = [
   ["o", "toggle cwd-only filter"],
   ["h", "cycle host filter (local / <peer> / all)"],
   ["^o", "change cwd (for the picker and any new sessions)"],
+  ["^x ^n", "new session in a cwd you pick"],
   ["i", "show info for the selected session"],
   ["I", "toggle include-cat filter"],
   ["r", "refresh from daemon"],
@@ -2571,19 +2572,18 @@ export async function pickSession(
     // Esc, cwd is unchanged. The prompt manages its own grabInput / key
     // listeners, so we have to detach the picker's grab while it runs
     // and re-attach after.
-    const openCwdPrompt = async (): Promise<void> => {
+    const promptForCwdOverPicker = async (title: string, intro: string) => {
       uninstallGrab();
       painter.clearCache();
       // Layer the modal on top of the picker frame — no eraseDisplayBelow,
       // the picker's rows stay visible around the box.
       const cwdLayer: FocusLayer = { onKey: () => {}, onResize: () => {} };
       pushLayer(cwdLayer);
-      let result;
       try {
-        result = await promptForImportCwd(term, undefined, {
+        return await promptForImportCwd(term, undefined, {
           defaultCwd: currentCwd,
-          title: "Change cwd",
-          intro: "New cwd for the picker and any new sessions:",
+          title,
+          intro,
           overlay: true,
           repaintBehind: () => {
             painter.clearCache();
@@ -2594,6 +2594,13 @@ export async function pickSession(
         popLayer();
         installGrab();
       }
+    };
+
+    const openCwdPrompt = async (): Promise<void> => {
+      const result = await promptForCwdOverPicker(
+        "Change cwd",
+        "New cwd for the picker and any new sessions:",
+      );
       if (result.kind === "ok" && result.path !== currentCwd) {
         currentCwd = result.path;
         const keepId =
@@ -2608,6 +2615,30 @@ export async function pickSession(
       if (!resolved) {
         renderFromScratch();
       }
+    };
+
+    // Any composer draft goes along as the first prompt, as with Enter.
+    const openNewSessionPrompt = async (): Promise<void> => {
+      const picked = await promptForCwdOverPicker(
+        "New session",
+        "Start a new session in:",
+      );
+      if (resolved) {
+        return;
+      }
+      if (picked.kind !== "ok") {
+        renderFromScratch();
+        return;
+      }
+      currentCwd = picked.path;
+      await refreshComposerAgentForCwd();
+      const out = makeNewResult();
+      const text = composer.expandedText();
+      if (text.trim().length > 0) {
+        out.prompt = text;
+      }
+      out.installStatus = makePickerInstallStatus();
+      resolve(out);
     };
     // Sibling to openCwdPrompt: opened by clicking the composer's top-right
     // "agent•model" label or the host label beside it. One popup covers
@@ -4247,6 +4278,11 @@ export async function pickSession(
       // ^F opens the find layer only when focus is in the session list.
       // In the composer it falls through to the InputDispatcher so it
       // behaves as the readline "forward-character" binding.
+      if (name === "CTRL_X_CTRL_N") {
+        pickerCompleter.reset();
+        void openNewSessionPrompt();
+        return;
+      }
       if (name === "CTRL_F" && selectedIdx !== 0) {
         openFindLayer();
         return;

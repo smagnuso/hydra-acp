@@ -121,7 +121,7 @@ export function hotkeyLabel(spec: string): string {
     .split(" ")
     .map((key) =>
       key
-        .replace(/^ctrl-x-ctrl-e$/, "^X ^E")
+        .replace(/^ctrl-x-ctrl-([a-z])$/, (_, letter: string) => `^X ^${letter.toUpperCase()}`)
         .replace(/^ctrl-([a-z])$/, (_, letter: string) => `^${letter.toUpperCase()}`)
         .replace(/^alt-([a-z])$/, (_, letter: string) => `Alt+${letter.toUpperCase()}`),
     )

@@ -10905,6 +10905,8 @@ export function mapKeyName(name: string): KeyName | null {
     // own KeyName-space chord matcher.
     case "CTRL_X_CTRL_E":
       return "ctrl-x-ctrl-e";
+    case "CTRL_X_CTRL_N":
+      return "ctrl-x-ctrl-n";
     case "CTRL_Y":
       return "ctrl-y";
     case "ESCAPE":
