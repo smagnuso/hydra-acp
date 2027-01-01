@@ -174,7 +174,7 @@ function makePicker(opts: {
   composerModel?: string;
   availableAgents?: Array<{ id: string; extendsChain?: string[] }>;
   sessionDefaults?: Record<string, Record<string, string>>;
-  hotkeys?: Record<string, { command: string | string[] }>;
+  hotkeys?: Record<string, { command?: string | string[]; action?: string }>;
   onCwdChange?: (
     cwd: string,
   ) => Promise<{ agentId?: string; model?: string; notice?: string }>;
@@ -2163,6 +2163,33 @@ describe("^O re-resolves the composer's agent•model", () => {
       agentId: "claude-acp",
       prompt: "draft",
     });
+  });
+
+  it.each([
+    ["ctrl-n", ["CTRL_N"]],
+    ["ctrl-o n", ["CTRL_O", "n"]],
+  ])("opens it from a %s action hotkey, in the composer and the list", async (spec, keys) => {
+    for (const inList of [false, true]) {
+      nextCwdPick = "/home/me/work/other";
+      const drv = makePicker({
+        sessions: [session({})],
+        hotkeys: { [spec]: { action: "new-session-in-cwd" } },
+      });
+      if (inList) {
+        drv.press("DOWN");
+      }
+      for (const key of keys) {
+        if (key.length === 1) {
+          drv.type(key);
+        } else {
+          drv.press(key);
+        }
+      }
+      await expect(drv.resolveOnce).resolves.toMatchObject({
+        kind: "new",
+        cwd: "/home/me/work/other",
+      });
+    }
   });
 
   it("stays in the picker when the ^X ^N prompt is cancelled", async () => {

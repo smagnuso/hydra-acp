@@ -243,6 +243,7 @@ const TUI_HOTKEY_KEY_NAMES = z.enum([
   "ctrl-w",
   "ctrl-x",
   "ctrl-x-ctrl-e",
+  "ctrl-x-ctrl-n",
   "ctrl-y",
   "ctrl-underscore",
   "alt-underscore",
@@ -258,7 +259,7 @@ function isChordKey(name: string): boolean {
   return (
     isKeyName(name) &&
     !name.endsWith("underscore") &&
-    name !== "ctrl-x-ctrl-e"
+    !name.startsWith("ctrl-x-ctrl-")
   );
 }
 
@@ -867,7 +868,8 @@ const TuiConfig = z.object({
   // A key may also be a chord, "ctrl-x e" or "ctrl-o p": any ctrl-/alt-
   // key can be the prefix; pressing it twice then does its old job.
   // Instead of "command", "action" runs a built-in (TUI_HOTKEY_ACTIONS), in a
-  // session only: the picker ignores those entries.
+  // session only: the picker ignores those entries, apart from
+  // "new-session-in-cwd".
   // Example:
   //   { "ctrl-x e": { "command": "/home/me/bin/hydra-to-emacs.sh %s" },
   //     "ctrl-o ctrl-o": { "action": "toggle-options" } }

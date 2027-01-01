@@ -2756,9 +2756,13 @@ export async function pickSession(
     const chordMatcher = new ChordMatcher<string>(
       withUserChords(
         RAW_KEY_CHORD_TABLE,
-        // Action chords are session-only, so they leave picker keys alone.
+        // Other action chords are session-only, so they leave picker keys alone.
         Object.entries(opts.config.tui.hotkeys)
-          .filter(([, hotkey]) => hotkey.command !== undefined)
+          .filter(
+            ([, hotkey]) =>
+              hotkey.command !== undefined ||
+              hotkey.action === "new-session-in-cwd",
+          )
           .map(([key]) => key),
         rawKeyName,
       ),
@@ -4278,7 +4282,18 @@ export async function pickSession(
       // ^F opens the find layer only when focus is in the session list.
       // In the composer it falls through to the InputDispatcher so it
       // behaves as the readline "forward-character" binding.
-      if (name === "CTRL_X_CTRL_N") {
+      // User chords arrive as their spec, other keys as raw names.
+      const keyName = data?.isCharacter
+        ? null
+        : name.includes(" ")
+          ? name
+          : mapKeyName(name);
+      const hotkey =
+        keyName === null ? undefined : opts.config.tui.hotkeys[keyName];
+      if (
+        hotkey?.command === undefined &&
+        (name === "CTRL_X_CTRL_N" || hotkey?.action === "new-session-in-cwd")
+      ) {
         pickerCompleter.reset();
         void openNewSessionPrompt();
         return;
